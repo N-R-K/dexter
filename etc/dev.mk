@@ -1,6 +1,6 @@
 include Makefile
 
-WARNINGS += -Wshadow -Wconversion -Wno-sign-conversion
+WARNINGS += -Wshadow -Wconversion
 # Each binary is one translation unit that #includes its parts, so only the
 # compiler knows what it is built from: -MMD -MP makes it write that list to
 # <unit>.d, which this file includes back at the end.
