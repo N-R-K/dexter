@@ -102,7 +102,7 @@ the store is chosen so the same files serve both.
 
 ### Layout
 
-`$XDG_CACHE_HOME/vim-treesitter/<hash64(absolute root)>/` (fallback `~/.cache`):
+`$XDG_CACHE_HOME/dexter/<hash64(absolute root)>/` (fallback `~/.cache`):
 
 - `root` — absolute project root.
 - `format` — format version; a mismatch with the binary wipes and rebuilds.
@@ -152,7 +152,7 @@ Unsaved buffer content is never indexed — only files on disk.
 
 ### Sync (the only writer)
 
-`cindex sync --root R` derives the file list, stats each file, reparses only files
+`dexter sync --root R` derives the file list, stats each file, reparses only files
 whose size/mtime differ from their segment header (or that have none), writes only
 those segments, and unlinks segments whose source file is gone. `flock` on `lock`
 (non-blocking): a second sync exits immediately. There is no global manifest —

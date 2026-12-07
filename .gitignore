@@ -1,0 +1,6 @@
+/dexter
+/dexter-debug
+/dexter-debug.d
+/tests/test
+/tests/posix-test
+/tests/*.d

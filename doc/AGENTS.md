@@ -1,0 +1,126 @@
+# dexter architecture
+
+Only the program skeleton and the platform seam exist: `dexter` prints usage and
+exits 2. There is no parser, no index, no query and no Vim glue yet. The stages
+and their decisions are in [PLAN.md](PLAN.md).
+
+## Unity build
+
+```
+src/main_posix.c -> src/dexter.c
+tests/test.c       -> src/dexter.c        + its own fake os_* + tests/harness.c
+tests/posix-test.c -> src/main_posix.c    + tests/harness.c
+```
+
+One translation unit per binary, no internal headers, every internal symbol
+`static`. `src/dexter.c` is included, never compiled alone. A test binary is its
+own entry point: `tests/posix-test.c` includes `main_posix.c` under
+`#define main dexter_main`, and `tests/test.c` provides its own `struct Os` and
+`os_*` so the core runs with no syscalls.
+
+**The core never touches libc.** `src/dexter.c` includes only `<stdbool.h>`,
+`<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All
+system access goes through the seam below, so a new platform is one
+`main_<platform>.c` and the core stays testable.
+
+## Startup handoff
+
+`main` builds one `AppCtx` and hands it to `dexter_run`:
+
+| Field | Meaning |
+| --- | --- |
+| `mem` | the platform's arena over one 1 GiB anonymous mapping; copy it by value for scratch |
+| `args` | `argv[1..]`, borrowed from the platform |
+| `cwd` | absolute path, borrowed; `s == NULL` if `getcwd` failed |
+| `ncpu` | logical processors, at least 1 |
+| `env.HOME`, `env.XDG_CACHE_HOME` | the raw environment values, `s == NULL` when unset |
+
+The environment is passed raw: `$XDG_CACHE_HOME` else `$HOME/.cache`, and the
+per-root index path built from it, are the sync stage's logic, not the
+platform's. Nothing resolves paths or reads the environment again after startup.
+
+The 1 GiB mapping has no `MAP_NORESERVE` (it only changes commit accounting);
+pages cost memory when touched. In `DEBUG`, `main` unmaps the block after
+`dexter_run` returns so the leak checker sees a clean process. There is no
+teardown otherwise: the OS reclaims the process.
+
+`oom()` is the one non-local exit: the platform writes one line to fd 2 and
+`_exit(1)`. Everything else reports failure in the returned value.
+
+## The `os_*` seam
+
+`struct Os` is opaque to the core and empty today: every primitive is a
+stateless syscall. It grows when a primitive needs platform state, and a test
+platform defines its own.
+
+Every primitive returns a small struct holding the payload plus `bool ok`. A
+failure sets `ok = false` and `err` to a static, lower-case clause (no errno, no
+enums, no out-parameters, no allocation); success leaves `err = {0}`. The
+payload is not meaningful on failure: `os_listing` keeps the entries it had
+already pushed and the caller ignores them.
+
+A path arrives as `Arena scratch` **by value**: the platform copies it into a
+NUL-terminated string that dies with the copy, so the caller's arena is never
+grown by a call that returns no data. Primitives that return arena data take
+`Arena *a` instead. Pass the arena as it is *at the call*: a copy taken before
+other allocations starts behind the arena's live front, and the platform then
+writes the path over live data.
+
+| Primitive | Contract |
+| --- | --- |
+| `os_read_file(os, a, path)` | the whole regular file into `a`; a file larger than the arena's free space is an error, never `oom()`; opening a FIFO cannot block |
+| `os_stat(os, scratch, path)` | `lstat` semantics with size, `mtime_ns` and kind; a symlink is `OS_OTHER` |
+| `os_listing(os, a, path)` | one level; `"."`/`".."` skipped; names copied into `a`; filesystem order, no sorting; an error after some entries leaves the partial data arena-owned and ignored |
+| `os_create(os, scratch, path)` | `0600`, truncating, never follows a symlink |
+| `os_write(os, fd, buf, len)` | all the bytes or an error; retries `EINTR` |
+| `os_close(os, fd)` | `close`, with its error reported |
+| `os_rename(os, scratch, from, to)` | replaces the target |
+| `os_unlink(os, scratch, path)` | removes one name |
+| `os_mkdir(os, scratch, path)` | one level, `0700`; an existing directory is success, anything else at the path is an error |
+
+Directories are one primitive on purpose: `os_listing` returns `{name, kind}` and
+the **core** does the recursion, the `.c`/`.h` filter and the hidden-directory
+skip.
+
+## Deferred
+
+| Thing | Lands in |
+| --- | --- |
+| cache directory fallback and the per-root index path | sync stage |
+| `os_parallel`, `Worker`, `pthread` (threading) | sync stage |
+| `os_spawn` (git ls-files), `os_lock` (flock) | sync stage |
+| raw `os_open`/`os_read`/`os_pread` (segment reads) | query stage |
+| `os_exit` (a fatal path that must flush first) | with that path |
+| `OptCtx`, `--help`, `sync --root` | the first real command |
+| tree-sitter link flags, parsing, segments, Vim glue | later stages |
+
+## Conventions
+
+- Tabs indent, spaces align; every `if`/`for`/`while` body is braced; `static`
+  and the return type on the line above the function name.
+- `Size` (`ptrdiff_t`) for lengths, counts and indices; `CAST(T, x)` at API
+  boundaries and for every narrowing or signed/unsigned change.
+- `Str` is counted and not NUL-terminated; `S("...")`/`SC("...")` build
+  literals, `s == NULL` means absent, and `str_to_cstr` is the platform's way
+  across the boundary.
+- `Arena` bump-allocates and never frees; pass `Arena *a` for results that
+  outlive the call, `Arena scratch` by value for temporaries.
+- Output goes through `Out` (`out_str`, `out_strv`, `out_i64`, `out_flush`),
+  which keeps the first write error in a sticky `err`; `fd == -2` is a silent
+  sink.
+- No `atexit`, no signal handlers, no teardown beyond the `DEBUG` `munmap`.
+
+## Tests
+
+`tests/harness.c` is included after the code under test: `checks`/`failures`,
+`CHECK`, `CHECK_ROW`, `check_str`, `fresh_arena` (one 1 MiB block filled with
+`0x55`) and `test_result`, which every `main` ends on. Counts are printed only
+when something failed.
+
+| Suite | Covers |
+| --- | --- |
+| `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the usage text, all over a fake platform |
+| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, so `make -j test` is safe |
+
+Prefer the fake platform; reach for `posix-test` only for what only the real
+syscalls show (kinds, `lstat`, I/O errors, listing).

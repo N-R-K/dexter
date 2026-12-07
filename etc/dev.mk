@@ -1,0 +1,53 @@
+include Makefile
+
+WARNINGS += -Wshadow -Wconversion -Wno-sign-conversion
+# Each binary is one translation unit that #includes its parts, so only the
+# compiler knows what it is built from: -MMD -MP makes it write that list to
+# <unit>.d, which this file includes back at the end.
+DEPS = -MMD -MP
+# Tests and the debug binary always carry sanitizers and a trap on undefined
+# behavior; none of them is a benchmark, so nothing gets a release build.
+DEBUG = -O0 -g3 -DDEBUG -fsanitize=address,undefined -fsanitize-trap=undefined -fno-omit-frame-pointer
+# one target per suite, so `make -j test` runs them together
+SUITES = tests/test tests/posix-test
+
+.PHONY: test dev-clean smoke $(addsuffix .run,$(SUITES))
+
+dexter-debug: src/main_posix.c src/dexter.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
+
+tests/test: tests/test.c src/dexter.c tests/harness.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/test.c $(LDLIBS)
+
+tests/posix-test: tests/posix-test.c src/main_posix.c src/dexter.c tests/harness.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/posix-test.c $(LDLIBS)
+
+# the first suite runs the core over a fake platform, the second the real POSIX
+# seam against a temporary directory of its own, so -j is safe
+test: $(addsuffix .run,$(SUITES)) smoke
+
+# one rule for all of them: make skips implicit rule search for a .PHONY target,
+# so a plain `%.run: %` would quietly run nothing
+$(addsuffix .run,$(SUITES)): %.run: %
+	./$*
+
+# no command exists yet: the usage text on stderr and exit 2 are all there is
+smoke: dexter-debug
+	@msg=$$(./dexter-debug 2>&1 >/dev/null); status=$$?; \
+	if [ $$status -ne 2 ]; then \
+		echo "FAIL smoke: exit $$status, want 2"; exit 1; \
+	fi; \
+	case "$$msg" in \
+	"usage: dexter"*) ;; \
+	*) echo "FAIL smoke: no usage text on stderr"; exit 1;; \
+	esac
+
+dev-clean:
+	rm -f dexter-debug $(SUITES)
+	rm -f dexter-debug.d tests/*.d
+
+clean: dev-clean
+
+# dependency files from the compiler: an edit to dexter.c rebuilds exactly the
+# binaries built from it, and nothing above lists that by hand
+-include dexter-debug.d $(wildcard tests/*.d)
