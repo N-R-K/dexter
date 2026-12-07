@@ -13,6 +13,7 @@ typedef int16_t    i16;
 typedef int32_t    i32;
 typedef int64_t    i64;
 typedef ptrdiff_t  Size;
+typedef intptr_t   iptr; // a file handle: an int on POSIX, a HANDLE elsewhere
 
 #define SIZEOF(...)  ((Size)sizeof(__VA_ARGS__))
 #define ARRLEN(...)  (SIZEOF(__VA_ARGS__) / SIZEOF(0[__VA_ARGS__]))
@@ -37,7 +38,7 @@ typedef ptrdiff_t  Size;
 		: (u64)0 - (u64)(X) <= (u64)0 - (u64)MINOF(T) \
 	), (T)(X))
 
-//// Str
+//// declarations
 
 typedef struct {
 	u8  *s;
@@ -46,6 +47,80 @@ typedef struct {
 
 #define ASSERT_VALID_STR(X) \
 	ASSERT((X).len >= 0 && ((X).s != NULL || (X).len == 0))
+
+typedef struct {
+	u8 *beg;
+	u8 *end;
+} Arena;
+
+enum { ARENA_ZERO = 0x1, ARENA_SOFTFAIL = 0x2 };
+
+// opaque: main_posix.c defines it, a test platform defines its own
+typedef struct Os Os;
+
+enum { OS_FILE = 1, OS_DIR, OS_OTHER };
+
+// every primitive returns its payload with `ok`; a failure carries a static,
+// lower case clause in `err`, and the payload is not meaningful then (os_listing
+// keeps the entries it had already pushed: ignore them). no errno escapes.
+typedef struct { bool ok; Str err; } OsErr;
+typedef struct { iptr fd; bool ok; Str err; } OsFd;
+typedef struct { Str text; bool ok; Str err; } OsFile;
+typedef struct { i64 size; i64 mtime_ns; u8 kind; bool ok; Str err; } OsStat;
+typedef struct { Str name; u8 kind; } OsEnt;
+typedef struct { OsEnt *data; Size len, cap; bool ok; Str err; } OsListing;
+
+typedef struct {
+	u8  *buf;
+	u8  *off;
+	u8  *end;
+	Os  *os;
+	iptr fd;
+	bool err; // sticky: the first failed write turns every later one into a no-op
+} Out;
+
+// what the platform knows and the core needs; shiba's shape
+typedef struct {
+	Arena mem;   // the platform's block; copy it by value for scratch
+	Str  *args;  // argv[1..], borrowed from the platform
+	Size  nargs;
+	Str   cwd;   // absolute, borrowed
+	i32   ncpu;  // logical processors, at least 1
+	struct {
+		Str HOME;           // $HOME, empty (`s == NULL`) when unset
+		Str XDG_CACHE_HOME; // $XDG_CACHE_HOME, empty (`s == NULL`) when unset
+	} env;
+} AppCtx;
+
+//// platform seam: declared here, implemented by main_posix.c or a test
+
+// running out is non-local: the platform writes one line and exits
+_Noreturn static void oom(void);
+
+// A path comes as `Arena scratch` by value: the platform copies it to a
+// NUL-terminated string that dies with the copy. `Arena *a` is for results the
+// caller keeps. Primitives without a path take neither. Pass the arena as it is
+// at the call: an older copy starts behind the live front and overwrites it.
+//   os_read_file: the whole regular file into `a`; a file larger than the
+//     arena's free space is an error, never oom()
+//   os_listing: one level, "." and ".." skipped, names copied into `a`,
+//     filesystem order, no sorting
+//   os_stat: lstat, so a symlink is OS_OTHER
+//   os_create: 0600, truncating, never follows a symlink
+//   os_mkdir: one level, 0700; an existing directory is success, anything else
+//     already at the path is an error
+//   os_write: all the bytes or an error
+static OsFile    os_read_file(Os *os, Arena *a, Str path);
+static OsListing os_listing(Os *os, Arena *a, Str path);
+static OsStat    os_stat(Os *os, Arena scratch, Str path);
+static OsFd      os_create(Os *os, Arena scratch, Str path);
+static OsErr     os_write(Os *os, iptr fd, u8 *buf, Size len);
+static OsErr     os_close(Os *os, iptr fd);
+static OsErr     os_rename(Os *os, Arena scratch, Str from, Str to);
+static OsErr     os_unlink(Os *os, Arena scratch, Str path);
+static OsErr     os_mkdir(Os *os, Arena scratch, Str path);
+
+//// Str
 
 static Str
 str_from_span(u8 *beg, u8 *end)
@@ -84,16 +159,6 @@ str_eq(Str a, Str b)
 }
 
 //// Arena
-
-typedef struct {
-	u8 *beg;
-	u8 *end;
-} Arena;
-
-enum { ARENA_ZERO = 0x1, ARENA_SOFTFAIL = 0x2 };
-
-// running out is non-local: the platform writes one line and exits
-_Noreturn static void oom(void);
 
 static Arena
 arena_create(u8 *start, Size size)
@@ -171,59 +236,10 @@ str_to_cstr(Str s, Arena *a)
 	return (char *)str_cat(a, s, S("\0")).s;
 }
 
-//// platform seam: declared here, implemented by main_posix.c or a test
-
-// opaque: main_posix.c defines it, a test platform defines its own
-typedef struct Os Os;
-
-enum { OS_FILE = 1, OS_DIR, OS_OTHER };
-
-// every primitive returns its payload with `ok`; a failure carries a static,
-// lower case clause in `err`, and the payload is not meaningful then (os_listing
-// keeps the entries it had already pushed: ignore them). no errno escapes.
-typedef struct { bool ok; Str err; } OsErr;
-typedef struct { i32 fd; bool ok; Str err; } OsFd;
-typedef struct { Str text; bool ok; Str err; } OsFile;
-typedef struct { i64 size; i64 mtime_ns; u8 kind; bool ok; Str err; } OsStat;
-typedef struct { Str name; u8 kind; } OsEnt;
-typedef struct { OsEnt *data; Size len, cap; bool ok; Str err; } OsListing;
-
-// A path comes as `Arena scratch` by value: the platform copies it to a
-// NUL-terminated string that dies with the copy. `Arena *a` is for results the
-// caller keeps. Primitives without a path take neither. Pass the arena as it is
-// at the call: an older copy starts behind the live front and overwrites it.
-//   os_read_file: the whole regular file into `a`; a file larger than the
-//     arena's free space is an error, never oom()
-//   os_listing: one level, "." and ".." skipped, names copied into `a`,
-//     filesystem order, no sorting
-//   os_stat: lstat, so a symlink is OS_OTHER
-//   os_create: 0600, truncating, never follows a symlink
-//   os_mkdir: one level, 0700; an existing directory is success, anything else
-//     already at the path is an error
-//   os_write: all the bytes or an error
-static OsFile    os_read_file(Os *os, Arena *a, Str path);
-static OsListing os_listing(Os *os, Arena *a, Str path);
-static OsStat    os_stat(Os *os, Arena scratch, Str path);
-static OsFd      os_create(Os *os, Arena scratch, Str path);
-static OsErr     os_write(Os *os, i32 fd, u8 *buf, Size len);
-static OsErr     os_close(Os *os, i32 fd);
-static OsErr     os_rename(Os *os, Arena scratch, Str from, Str to);
-static OsErr     os_unlink(Os *os, Arena scratch, Str path);
-static OsErr     os_mkdir(Os *os, Arena scratch, Str path);
-
 //// Out
 
-typedef struct {
-	u8  *buf;
-	u8  *off;
-	u8  *end;
-	Os  *os;
-	i32  fd;
-	bool err; // sticky: the first failed write turns every later one into a no-op
-} Out;
-
 static Out *
-out_create(Arena *a, Os *os, i32 fd, Size bufsize)
+out_create(Arena *a, Os *os, iptr fd, Size bufsize)
 {
 	ASSERT(bufsize > 0);
 	Out *ret = arena_item(a, Out);
@@ -328,21 +344,6 @@ vec__grow(Arena *a, void *data, Size *cap, Size elemsize, Size align)
 		(V)->data), \
 	(V)->data + (V)->len++ \
 )
-
-//// startup handoff
-
-// what the platform knows and the core needs; shiba's shape
-typedef struct {
-	Arena mem;   // the platform's block; copy it by value for scratch
-	Str  *args;  // argv[1..], borrowed from the platform
-	Size  nargs;
-	Str   cwd;   // absolute, borrowed
-	i32   ncpu;  // logical processors, at least 1
-	struct {
-		Str HOME;           // $HOME, empty (`s == NULL`) when unset
-		Str XDG_CACHE_HOME; // $XDG_CACHE_HOME, empty (`s == NULL`) when unset
-	} env;
-} AppCtx;
 
 //// entry
 

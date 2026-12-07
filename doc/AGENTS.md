@@ -57,7 +57,9 @@ Every primitive returns a small struct holding the payload plus `bool ok`. A
 failure sets `ok = false` and `err` to a static, lower-case clause (no errno, no
 enums, no out-parameters, no allocation); success leaves `err = {0}`. The
 payload is not meaningful on failure: `os_listing` keeps the entries it had
-already pushed and the caller ignores them.
+already pushed and the caller ignores them. A file handle is `iptr`
+(`intptr_t`): a descriptor on POSIX, a pointer-sized HANDLE on Windows, and
+`Out` holds the same type.
 
 A path arrives as `Arena scratch` **by value**: the platform copies it into a
 NUL-terminated string that dies with the copy, so the caller's arena is never
@@ -98,6 +100,8 @@ skip.
 
 - Tabs indent, spaces align; every `if`/`for`/`while` body is braced; `static`
   and the return type on the line above the function name.
+- Declarations (types and prototypes) sit in one `declarations` block at the top
+  of a module; every definition follows it.
 - `Size` (`ptrdiff_t`) for lengths, counts and indices; `CAST(T, x)` at API
   boundaries and for every narrowing or signed/unsigned change.
 - `Str` is counted and not NUL-terminated; `S("...")`/`SC("...")` build

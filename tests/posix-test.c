@@ -136,7 +136,7 @@ main(void)
 	// a file bigger than the arena's free space is an error, never oom()
 	OsFd b = os_create(&os, a, big);
 	CHECK(b.ok);
-	CHECK(ftruncate(b.fd, 8192) == 0);
+	CHECK(ftruncate(CAST(int, b.fd), 8192) == 0);
 	CHECK(os_close(&os, b.fd).ok);
 	Arena small = arena_create(small_mem, SIZEOF(small_mem));
 	OsFile huge = os_read_file(&os, &small, big);

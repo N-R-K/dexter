@@ -199,9 +199,7 @@ os_listing(Os *os, Arena *a, Str path)
 			kind = OS_OTHER;
 		}
 		Str copy = str_dup(a, name);
-		OsEnt *e = vec_push(&ret, a);
-		e->name = copy;
-		e->kind = kind;
+		*vec_push(&ret, a) = (OsEnt){ .name = copy, .kind = kind };
 	}
 	closedir(dir);
 	return ret;
@@ -216,15 +214,15 @@ os_create(Os *os, Arena scratch, Str path)
 	if (fd < 0) {
 		return (OsFd){ .err = err_text(errno) };
 	}
-	return (OsFd){ .fd = fd, .ok = true };
+	return (OsFd){ .fd = CAST(iptr, fd), .ok = true };
 }
 
 static OsErr
-os_write(Os *os, i32 fd, u8 *buf, Size len)
+os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
 	(void)os;
 	for (Size cur = 0; cur < len;) {
-		ssize_t w = write(fd, buf + cur, CAST(size_t, len - cur));
+		ssize_t w = write(CAST(int, fd), buf + cur, CAST(size_t, len - cur));
 		if (w < 0) {
 			if (errno == EINTR) {
 				continue;
@@ -240,10 +238,10 @@ os_write(Os *os, i32 fd, u8 *buf, Size len)
 }
 
 static OsErr
-os_close(Os *os, i32 fd)
+os_close(Os *os, iptr fd)
 {
 	(void)os;
-	if (close(fd) != 0) {
+	if (close(CAST(int, fd)) != 0) {
 		return (OsErr){ .err = err_text(errno) };
 	}
 	return (OsErr){ .ok = true };

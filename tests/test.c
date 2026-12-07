@@ -20,7 +20,7 @@ oom(void)
 }
 
 static OsErr
-os_write(Os *os, i32 fd, u8 *buf, Size len)
+os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
 	if (fd != 2 || os->fail_write) {
 		return (OsErr){ .err = S("fake: write failed") };
@@ -64,7 +64,7 @@ os_create(Os *os, Arena scratch, Str path)
 }
 
 static OsErr
-os_close(Os *os, i32 fd)
+os_close(Os *os, iptr fd)
 {
 	(void)os; (void)fd;
 	return (OsErr){ .err = S("fake: not implemented") };
