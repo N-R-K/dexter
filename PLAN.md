@@ -1,0 +1,248 @@
+# Plan (ground facts / parsing + extraction schema)
+
+## Goal (from IDEA)
+
+Replace cscope + quickr_cscope + `.semHighlight.vim` for C navigation/highlight in Vim.
+Required operations (must keep): go-to-definition (`Ctrl+]`), all occurrences of a symbol (quickfix), callers of a function (quickfix). Current script also emits `cDefine`/`cType` highlight keywords from `cscope.out`.
+
+Constraints: C11 + NRK style, fast fresh indexing (multi-core), fast Vim startup (lazy), small/simple Vim(9)script glue.
+
+## Verified ground facts
+
+- Repo is only `IDEA.md` (`e7e348c init`). Env: Vim 9.2 present; no cscope/ctags/quicktags/nvim installed.
+- **tree-sitter (lib + tree-sitter-c built locally, probes run):**
+  - Allocator: `ts_set_allocator(malloc,calloc,realloc,free)` = 4 fn ptrs, **no context pointer**, global mutable state (`ts_current_*`). Doc: set before any other API call; replace only when no live objects or allocators share state. Not NRK-arena/context friendly (and no safe per-parse arena shim because core uses realloc/free semantics).
+  - Lifetimes: explicit create/delete (`TSParser`/`TSTree`/query/cursor). `TSNode` is a 32B handle into tree (no alloc, valid only while tree lives). Not arena-owned.
+  - C parsing works (small sample parsed cleanly; defs/calls walkable). `parser.c` for C is generated (118k LOC) + ~19k LOC runtime. Parse speed (this box, release): ~5.9ms/25KB, ~11.8ms/52KB, but 641ms for the 3.8MB generated `parser.c` (pathological large file). C++-style sources parse with errors under C grammar (expected).
+  - Fit: gives syntax trees, but **no symbol index / xref DB**; index/query/storage still our problem. Vim 9 has no native tree-sitter runtime, so integration is an external CLI anyway.
+- **quicktags (read/built attempt):** public-domain ~16k LOC ctags-compatible C/C++/Fortran tagger; NRK-adjacent arena style but C++ subset. Emits **definitions/tags only** — no reference tags, no callers, no xref (spec `EX-6`; no xref/json output). Forking solves defs/highlight, not callers/occurrences.
+- **cscope model:** covers defs + calls/callers + symbol occurrences (+ assignments) in one DB — maps directly to the 3 required bindings; ctags/quicktags do not.
+
+Implication: the real choice is a cscope-like C indexer (defs+refs+callers, C-only, NRK-native) vs a tree-sitter-backed indexer (better parse fidelity, but non-NRK allocator/global lifetime + big generated grammar/runtime, and we still build index/query). tree-sitter is viable only if confined behind a boundary and treated as an internal impl detail.
+
+## Parsing boundary (decided/prototyped)
+
+A wrapper **can** hide tree-sitter lifetime/ergonomics; it **cannot** make it arena/ctx-allocator friendly. Acceptable compromise (confirmed): let the parser use libc malloc/free internally; application code never sees TS* types; copy only needed facts into arena-owned structs, then destroy parser objects.
+
+Prototype (compiled & ran): one TS-free function, no thread-locals, `Os*` threaded (unused for now), no `ts_` names in app code:
+
+```c
+bool parse_source(Os *os, Arena *a, Lang lang, Str path, Str src, ParseResult *out);
+/* out = arena-owned symbol/reference records; no dangling pointers */
+```
+
+Behavior: create parser + set language -> full parse of buffer -> walk nodes -> copy name bytes/kinds/lines into arena-owned records -> delete tree/parser -> return. Only static node-type/field strings cross the boundary. `Lang` selects grammar (`tree_sitter_c()` now; more langs = link `tree_sitter_x()` and extend `lang_impl`, same API). A per-file parser create/destroy is fine for now (one-shot full parse); reuse is an optimization, not an API concern.
+
+Demo (small C sample): `parse_error=0 syms=5 refs=3` (add/mul/main/x/y + calls add/mul/printf).
+
+Known prototype shortcuts (throwaway): naive collection layout (replace later); rough C extraction (globals/locals/params/macros/typedef edge cases incomplete); no def/ref resolution; no caller index; reads whole file into memory; demo `main` uses libc.
+
+## Extraction schema (validated on real C)
+
+Candidate record shape kept as arena-owned POD facts (containers/layout still open). Throwaway prototype captured on branch `prototype/extraction-schema` (out of main, as primary source; needs a locally built tree-sitter + tree-sitter-c to compile).
+```c
+Sym { name, path, scope, line, col, kind, role }
+Ref { name, path, scope, line, col, kind }
+```
+
+- `kind` (Sym): func, type, var, field, enum, macro, param (labels not yet).
+- `role` (Sym): def, decl. Plain uses are Refs, not Syms.
+- `kind` (Ref): call, use, assign.
+- `scope`: enclosing function name for params/locals/calls/uses/assigns; struct/union/typedef name for members; empty for file-scope globals, tags, typedefs, macros. For a Ref it is the function containing the reference; `(path, scope)` identifies the enclosing function definition within a file.
+
+Why these fields answer the 3 ops:
+- **go-to-def:** choose `Sym` with `role=def` by name, disambiguate locals/params/members by `(path, scope)`.
+- **all occurrences:** union of Syms (def+decl) and Refs with the same name (cscope is name-based; kind/scope can filter later).
+- **callers:** Refs with `kind=call` grouped by `(path, scope)`; resolve `scope` to the enclosing function def.
+
+Validated by querying a ~290KB real C file (0.16s with naive extraction):
+- `clamp`, `imin`: single def + all call sites + distinct caller functions.
+- `control`: prototype `decl` at 3531 vs definition `def` at 3808, plus calls and callers.
+- macros `countof`, `S`: def + call sites + callers (macro invocations parse as `call_expression`).
+- enum constant `ST_GROUND`: def + uses.
+- fields `attr` disambiguated as `Cell.attr` vs `Pen.attr`, `wrapnext` as `Cursor.wrapnext` vs `Anchor.wrapnext` once anonymous `typedef struct {...} T;` fields are scoped to `T`.
+
+Extraction rules confirmed while validating:
+- A function declarator without a body (prototype, incl. `static`) is `role=decl`; only `function_definition` is `role=def`.
+- Anonymous `typedef struct {...} T;` members get `scope=T`; named tags scope to the tag.
+- Enum constants are ordinary identifiers: do **not** scope them to an enum/typedef.
+- `extern` variables are `decl`; other declarations are `def` (tentative at file scope, real for locals).
+- Multiple declarators in one declaration and function-pointer typedefs are handled.
+- `parse_error` is advisory, not fatal: real files reported errors from `MISSING`/preprocessor quirks and still extracted usefully.
+
+Schema/extraction open issues (decide next):
+- **C namespaces:** tags vs typedef names vs members vs ordinary identifiers are merged by name. `typedef struct Point {...} Point;` yields two `type` defs named `Point` (tag + typedef). May need a namespace/tag distinction on Sym/Ref and to note `struct/union/enum` keyword context on type uses.
+- **Member resolution:** `p->x`, `q.y`, `s->fn()` are name-based; no struct type inference, so field go-to-def can be ambiguous across structs (cscope-like). Optionally capture the qualifier for heuristics.
+- **Indirect calls:** `cb(...)` via a function-pointer variable is recorded as a call to `cb`; DB must resolve whether the callee name is a func/var/macro.
+- **Preprocessor:** conditionals are not evaluated; both branches may contribute defs/refs and system-header macros can yield `MISSING`/`ERROR`. Decide whether to filter branches or accept name-based union.
+- **Labels:** `goto`/label symbols not extracted yet.
+- **Block scope:** `scope` is function-level, so shadowing within a function is not distinguished.
+- Schema is per-file; cross-file identity/merge is DB work (not a parse-schema concern).
+
+## Memory (measured; ~290KB dense C file, 18.7k records)
+
+- Peak RSS was ~17.4MB parsing alone vs ~20.6MB with extraction: the tree-sitter
+tree dominates and is freed before `parse_source` returns. Its cost tracks node
+count, not file bytes (a same-size file peaked at ~7.3MB where this one hit ~17MB).
+- After the call the extraction arena held 3.7MB, roughly: ~1.3MB of actual
+records (Sym 72B, Ref 64B), ~1.5MB thrown away by the prototype's naive
+grow-by-doubling (abandoned blocks), ~0.3MB the name-dedup mark set, and only
+~78KB of name text (18,671 occurrences, but just 954 unique names ≈ 7.4KB).
+- So names are not the per-file problem: interning saves ~71KB here. It pays off
+in a persistent multi-file index (shared name table + name ids), while per-record
+size pays off now: file id / scope id instead of `Str`, `u8` kind/role, `u32`
+line/col, and pre-sizing instead of doubling (≈4x smaller records).
+
+## Caching & storage (decided)
+
+Index = a directory of per-file segments, queried by a one-shot CLI. No sqlite, no
+global index, no global merge, and no cscope database-format or protocol
+compatibility (only the end result matters). A long-lived daemon is a later option;
+the store is chosen so the same files serve both.
+
+### Layout
+
+`$XDG_CACHE_HOME/vim-treesitter/<hash64(absolute root)>/` (fallback `~/.cache`):
+
+- `root` — absolute project root.
+- `format` — format version; a mismatch with the binary wipes and rebuilds.
+- `lock` — `flock` target that serialises syncs.
+- `seg/<hash64(root-relative path)>.seg` — one segment per source file.
+
+Root = nearest ancestor with `.git`/`.hg`/`.svn`, else the file's own directory;
+overridable. Files indexed = `git ls-files -co --exclude-standard '*.c' '*.h'`
+(prospero: 13 files/0.1MB, shiba: 30, where those trees hold 94 and 1086 `.c/.h` on
+disk). Non-VCS dirs: walk `*.c/*.h` skipping `.git`, `.hg`, `.svn` and hidden dirs.
+
+### Segment format
+
+Header {magic, format version, codec (0 = none), root-relative path, size, mtime in
+ns, content hash, record count, unique-name count, name-blob size, offsets of name
+table and records}, then a sorted name table (NUL-terminated names blob + one u32
+offset per name), then fixed 12-byte records {u32 name offset, u32 line, u16 col,
+u8 kind, u8 attr}. `attr` is the symbol role (def/decl) for symbols and the ref kind
+(call/use/assign) for references. Paths are stored root-relative and made absolute at
+query time; the file-name hash is over the same path, and the header keeps the path
+so a collision can be detected.
+
+Segment bytes are the budget: measured 6.0MB for 11.5MB of source and 439k records,
+median segment 2KB, largest 1.83MB — about half the source size. A query needs no
+line text: the line text for quickfix/tag lists is read from the source file at query
+time (as cscope does), so no source text is duplicated in the index.
+
+Segments are read with `pread`, never `mmap`. A query reads each segment's header
+plus name table in one small read (median segment 2KB) and `pread`s only the matching
+record ranges. Writes are temp file + `rename`, so a query racing a sync sees the old
+or the new segment; queries never lock and never write. Known scaling limit of having
+no global index: query cost grows with the number of source files (name tables total
+~0.5MB for the 93 files here; ~5MB and a few ms for 1000 files).
+
+`codec` is reserved for zstd (measured: zstd -3 = 3.15x, 1.9MB total, 0.11s to
+compress the whole tree, 3.0ms to decode the largest segment; lz4's 1.79x is not
+worth the plumbing; xz -9's 5.46x costs 1.7s and is cold-storage only). If it is
+used, the name table stays uncompressed (every query binary-searches it) and the
+payload is block-framed so a one-hit query decodes one block.
+
+### Invalidation
+
+Each segment records its source file's size, mtime (ns) and content hash. The hash is
+free at index time because parsing reads the bytes anyway. The default gate is
+size+mtime; hash-based checking is a later config option that needs no reindex.
+Unsaved buffer content is never indexed — only files on disk.
+
+### Sync (the only writer)
+
+`cindex sync --root R` derives the file list, stats each file, reparses only files
+whose size/mtime differ from their segment header (or that have none), writes only
+those segments, and unlinks segments whose source file is gone. `flock` on `lock`
+(non-blocking): a second sync exits immediately. There is no global manifest —
+file→segment is `hash64(path)` and orphans are found by `readdir`, so there is
+nothing to keep consistent and nothing to merge. A full rebuild is `rm -rf` of the
+index dir.
+
+### Rejected, with measurements
+
+- **SQLite** (flat schema, index on name): 0.79s to build, 42MB (≈15MB normalised),
+  1ms rare-name query, 23ms for a 22k-hit name. Rejected for the dependency, the
+  size, and a schema to own and version, for queries that are three name lookups.
+- **Single snapshot file** (sorted name index + postings): ~12MB, ~2ms queries, but
+  every save re-derives the whole file (~0.3s merge + 12MB rewrite). That is
+  cscope's model and the source of its manual-feeling `cscope -b` rebuild.
+- **Global name interning**: 22,093 project-wide unique names vs 33,621 per-segment
+  entries; the duplicated name bytes are a few hundred KB, not worth a global
+  structure.
+
+### Deferred
+
+zstd compression. Hash-based staleness checking. A parked thread pool, if job rate ever
+demands one (see above). Everything Vim-side: the `tagfunc`/`system()` glue, cold-start
+query behaviour, the generated highlight keyword list, and the daemon.
+
+## Threading (decided)
+
+Seam, from quicktags (its `src/ctags.cpp`; skeeto-style itself says nothing
+about threads):
+
+```c
+static i32  os_ncpu(Os *);   // logical processors, at least 1
+// Run fn(ws+i) for i in [0, n): ws+0 on the caller, the rest on new
+// threads, or on the caller if one cannot start. Returns when all end.
+static void os_parallel(Os *, Worker *ws, i32 n, void (*fn)(Worker *));
+```
+
+`Worker` holds that thread's own scratch arena (reset per file), its counters
+and its log. `n = min(os_ncpu(os), nfiles)`, and nothing is spawned when there
+is nothing to do.
+
+The file list is complete before the first thread starts (one serial stat pass,
+sorted by size descending), so the queue is an atomic counter, not a structure:
+each worker draws `i = __atomic_fetch_add(&j->next, 1, ...)` and exits when
+`i >= nfiles`. More files than threads needs nothing extra, and no worker ever
+waits, so no futex, mutex, condvar or backoff appears in the design.
+Size-descending order keeps one large file from starting last and finishing
+alone.
+
+Nothing is shared but the counter: whoever draws a file writes that file's
+segment (temp + rename), and per-worker counters and logs are summed after the
+join, so output does not depend on scheduling. Each worker keeps its own
+`TSParser` and tree, and `ts_set_allocator` is never called, so tree-sitter
+stays on thread-safe libc `malloc`.
+
+Job state lives in a struct passed in (no statics) and failures are results
+rather than `exit()`, so the same code serves a later daemon; a parked pool
+would be a separate seam. Tests run the workers one after another, without
+threads.
+
+Rejected: pathdup's futex hand-off, slave free-list and blocking master, which
+fit a dynamic producer feeding shared results; our list is known up front and
+each file owns its own output.
+
+## Build & language loading (decided)
+
+System libraries, nothing vendored: link `libtree-sitter` plus the grammars we
+speak, `-ltree-sitter-c -ltree-sitter-cpp`, declaring `tree_sitter_c()` and
+`tree_sitter_cpp()` ourselves — no grammar headers, and the flat system lib dir
+serves the distro layouts. Another language is another extern and another `-l`.
+
+Detection is an extension table: `.c`/`.h` → C, the C++ extensions → C++,
+anything else skipped. `.h` defaults to C; it still mostly parses.
+
+`libtree-sitter` cannot discover anything — there is no find-by-name call, and
+the only runtime query is `ts_parser_set_language` rejecting a grammar whose
+ABI is outside `[TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION,
+TREE_SITTER_LANGUAGE_VERSION]`. A rejection is a per-file result, reported, not
+a crash.
+
+Loading hides behind one function that returns the `const TSLanguage *` for a
+language name, so a later `dlopen` loader (`<lang>.so` or
+`libtree-sitter-<lang>.so`, symbol `tree_sitter_<lang>`, same validation)
+replaces it without touching the parser. Until then the CLI needs those grammar
+libs to run, and a distro that does not package them is answered by vendoring
+that grammar's `parser.c`, not by changing code.
+
+## Not investigated (next decisions)
+
+- **Query model:** how defs/occurrences/callers/assignments are answered from extracted facts; name resolution details above; exact output shape for quickfix/highlight.
+- **Vim9script glue:** smallest interface (CLI queries? socket? tags-like?) to drive the 3 bindings + lazy startup + highlight sourcing.
+- **C++ specifics:** the extraction schema was validated on C; qualified names, classes
+  and templates will test the query side.
