@@ -374,6 +374,14 @@ arena_alloc(Arena *a, Size cnt, Size size, Size align, int flags)
 	return ret;
 }
 
+// gives back everything allocated after `p`, which the caller must own
+static void
+arena_rewind(Arena *a, u8 *p)
+{
+	ASSERT(p <= a->beg);
+	a->beg = p;
+}
+
 #define arena_item(A, T)      ((T *)arena_alloc((A), 1, SIZEOF(T), (Size)_Alignof(T), ARENA_ZERO))
 #define arena_array(A, T, N)  ((T *)arena_alloc((A), (N), SIZEOF(T), (Size)_Alignof(T), 0))
 #define arena_array_zero(A, T, N) ((T *)arena_alloc((A), (N), SIZEOF(T), (Size)_Alignof(T), ARENA_ZERO))

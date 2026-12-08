@@ -55,6 +55,37 @@ path_canon_push(StrVec *parts, Arena *a, Str path)
 	}
 }
 
+// joins `path` onto `out`, which ends at the arena front: each part is appended
+// in place and a `..` gives the last one back
+static Str
+path_canon_join(Arena *a, Str out, Str path)
+{
+	Str rest = path;
+	for (;;) {
+		StrPair pair = str_chop(rest, '/', 0x0);
+		Str part = pair.head;
+		if (part.len == 0 || str_eq(part, S("."))) {
+			/* skip */
+		} else if (str_eq(part, S(".."))) {
+			if (out.len > 1) {
+				Size cut = str_index(out, '/', STR_REVERSE);
+				out.len = (cut > 0) ? cut : 1; // "/x" pops to the root
+				arena_rewind(a, out.s + out.len);
+			}
+		} else {
+			if (out.len > 1) {
+				out = str_cat(a, out, S("/"));
+			}
+			out = str_cat(a, out, part);
+		}
+		if (!pair.found) {
+			break;
+		}
+		rest = pair.tail;
+	}
+	return out;
+}
+
 static Str
 path_canon(Arena *a, Str base, Str p)
 {
@@ -62,20 +93,10 @@ path_canon(Arena *a, Str base, Str p)
 	if (!path_abs(p) && base.s == NULL) {
 		return (Str){0};
 	}
-	// `..` pops the last part, so the parts are collected before joining
-	StrVec parts = {0};
+	Str out = S("/");
 	if (!path_abs(p)) {
 		ASSERT_VALID_STR(base);
-		path_canon_push(&parts, a, base);
+		out = path_canon_join(a, out, base);
 	}
-	path_canon_push(&parts, a, p);
-
-	Str out = S("/");
-	for (Size i = 0; i < parts.len; ++i) {
-		if (i > 0) {
-			out = str_cat(a, out, S("/"));
-		}
-		out = str_cat(a, out, parts.data[i]);
-	}
-	return out;
+	return path_canon_join(a, out, p);
 }

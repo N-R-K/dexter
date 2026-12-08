@@ -58,7 +58,7 @@ stateless syscall. It grows when a primitive needs platform state, and a test
 platform defines its own.
 
 Every primitive returns a small struct holding the payload plus an `OsError`:
-`os_ok(err)` is success, and a failure carries a static, lower-case clause in
+`err_ok(err)` is success, and a failure carries a static, lower-case clause in
 `text` and a `code` saying what kind of refusal it was (no errno, no
 out-parameters, no allocation). `OS_ERR_MISSING` is the one the core acts on —
 sync drops the segment of a source that is gone; everything else is

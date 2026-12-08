@@ -319,6 +319,14 @@ test_path(Arena *a)
 	check_str(path_canon(a, S("/a/b"), S("../c")), S("/a/c"));
 	check_str(path_canon(a, S("/a/b"), S("/x//y/./z/..")), S("/x/y"));
 	check_str(path_canon(a, S("/a/b"), S("/")), S("/"));
+	check_str(path_canon(a, S("/a/../b"), S("c")), S("/b/c"));
+	check_str(path_canon(a, S("/a/b"), S("../../../../x")), S("/x"));
+	check_str(path_canon(a, S("/"), S("../..")), S("/"));
+	// the walk joins into the arena and pops in place: nothing is left behind
+	u8 *before = a->beg;
+	Str canon = path_canon(a, S("/a/b/c"), S("../../d/e/../f"));
+	CHECK(canon.s == before && canon.s + canon.len == a->beg);
+	check_str(canon, S("/a/d/f"));
 }
 
 static void
