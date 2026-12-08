@@ -11,7 +11,7 @@ DEBUG = -O0 -g3 -DDEBUG -fsanitize=address,undefined -fsanitize-trap=undefined -
 # one target per suite, so `make -j test` runs them together
 SUITES = tests/test tests/posix-test
 
-.PHONY: test dev-clean smoke $(addsuffix .run,$(SUITES))
+.PHONY: test lint dev-clean smoke $(addsuffix .run,$(SUITES))
 
 dexter-debug: $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
@@ -41,6 +41,11 @@ smoke: dexter-debug
 	"usage: dexter"*) ;; \
 	*) echo "FAIL smoke: no usage text on stderr"; exit 1;; \
 	esac
+
+# Reminders the compiler cannot give, over the change at hand: a clean run is
+# silent, and whatever it prints is worth acting on before a commit
+lint:
+	@./etc/lint.sh
 
 dev-clean:
 	rm -f dexter-debug $(SUITES)
