@@ -273,7 +273,7 @@ test_usage(Arena *a)
 		"  refs    NAME                list every occurrence of NAME\n"
 		"  callers NAME                list every caller of NAME\n"
 		"\n"
-		"only sync is implemented yet\n"));
+		"only sync and refs are implemented yet\n"));
 }
 
 static void

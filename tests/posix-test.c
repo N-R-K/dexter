@@ -34,6 +34,37 @@ cstr(Str p)
 	return buf;
 }
 
+// send stdout and stderr to two files while a command runs, so a case can check
+// each one; silence on success means expected messages have to be captured too
+static int cap_out, cap_err;
+
+static void
+capture2(Str out_path, Str err_path)
+{
+	int fd1 = open(cstr(out_path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	ASSERT(fd1 >= 0);
+	int fd2 = open(cstr(err_path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	ASSERT(fd2 >= 0);
+	cap_out = dup(1);
+	cap_err = dup(2);
+	ASSERT(cap_out >= 0 && cap_err >= 0);
+	ASSERT(dup2(fd1, 1) >= 0);
+	ASSERT(dup2(fd2, 2) >= 0);
+	close(fd1);
+	close(fd2);
+}
+
+static void
+capture_end(void)
+{
+	fflush(stdout);
+	fflush(stderr);
+	ASSERT(dup2(cap_out, 1) >= 0);
+	ASSERT(dup2(cap_err, 2) >= 0);
+	close(cap_out);
+	close(cap_err);
+}
+
 int
 main(void)
 {
@@ -631,6 +662,276 @@ main(void)
 				}
 				CHECK(seg_count == 0);
 			}
+		}
+	}
+
+	// end-to-end refs: a query reads the segments, answers and writes nothing
+	{
+		char rproj_c[ROOT_MAX + 32];
+		char rcache_c[ROOT_MAX + 32];
+		char rmain_c[ROOT_MAX + 64];
+		char rout_c[ROOT_MAX + 64];
+		char rerr_c[ROOT_MAX + 64];
+		snprintf(rproj_c, sizeof(rproj_c), "%s/rproj", root);
+		snprintf(rcache_c, sizeof(rcache_c), "%s/rcache", root);
+		snprintf(rmain_c, sizeof(rmain_c), "%s/rproj/main.c", root);
+		CHECK(mkdir(rproj_c, 0700) == 0);
+		CHECK(mkdir(rcache_c, 0700) == 0);
+		{
+			const char src[] =
+				"static int add(int x, int y) { return x + y; }\n"
+				"int main(void) { return add(1, 2); }\n";
+			int fd = open(rmain_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, src, SIZEOF(src) - 1) == SIZEOF(src) - 1);
+			close(fd);
+		}
+		Str rproj = str_from_cstr(rproj_c);
+		Str rcache = str_from_cstr(rcache_c);
+
+		/* sync it, then drop the lock: refs must not recreate it */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/out.txt", root);
+		{
+			Arena s1 = fresh_arena();
+			Str proj1 = str_dup(&s1, rproj);
+			Str cache1 = str_dup(&s1, rcache);
+			AppCtx ctx = {0};
+			ctx.mem = s1;
+			ctx.cwd = proj1;
+			ctx.env.XDG_CACHE_HOME = cache1;
+			ctx.ncpu = 1;
+			Str args1[] = { S("sync"), S("--root"), proj1 };
+			ctx.args = args1;
+			ctx.nargs = ARRLEN(args1);
+			int saved = dup(1);
+			CHECK(saved >= 0);
+			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s1 = fresh_arena();
+			Str cache1 = str_dup(&s1, rcache);
+			Str proj1 = str_dup(&s1, rproj);
+			Str index_dir = sync_index_dir(&s1, cache1, proj1);
+			Str lock_path = path_join(&s1, index_dir, S("lock"));
+			CHECK(err_ok(os_unlink(&os, s1, lock_path)));
+		}
+
+		/* both the definition and the call, absolute and in listing order */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/refs.txt", root);
+		{
+			Arena s2 = fresh_arena();
+			Str cwd2 = str_dup(&s2, rproj);
+			Str cache2 = str_dup(&s2, rcache);
+			AppCtx ctx = {0};
+			ctx.mem = s2;
+			ctx.cwd = cwd2; // no .git above the temp dir: the root falls back to the cwd
+			ctx.env.XDG_CACHE_HOME = cache2;
+			ctx.ncpu = 1;
+			Str args2[] = { S("refs"), S("add") };
+			ctx.args = args2;
+			ctx.nargs = ARRLEN(args2);
+			int saved = dup(1);
+			CHECK(saved >= 0);
+			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s2 = fresh_arena();
+			OsFile hits = os_read_file(&os, &s2, str_from_cstr(rout_c));
+			CHECK(err_ok(hits.err));
+			char want_c[ROOT_MAX + 64];
+			snprintf(want_c, sizeof(want_c), "%s/rproj/main.c:1:", root);
+			CHECK(str_index_str(hits.text, str_from_cstr(want_c), 0x0) >= 0);
+			CHECK(str_index_str(hits.text,
+				S("static int add(int x, int y) { return x + y; }"), 0x0) >= 0);
+			snprintf(want_c, sizeof(want_c), "%s/rproj/main.c:2:", root);
+			CHECK(str_index_str(hits.text, str_from_cstr(want_c), 0x0) >= 0);
+			CHECK(str_index_str(hits.text,
+				S("int main(void) { return add(1, 2); }"), 0x0) >= 0);
+			Str cache2 = str_dup(&s2, rcache);
+			Str proj2 = str_dup(&s2, rproj);
+			Str index_dir = sync_index_dir(&s2, cache2, proj2);
+			Str lock_path = path_join(&s2, index_dir, S("lock"));
+			CHECK(!err_ok(os_stat(&os, s2, lock_path).err));
+		}
+
+		/* no such name: an empty result is not an error */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/none.txt", root);
+		{
+			Arena s3 = fresh_arena();
+			Str cwd3 = str_dup(&s3, rproj);
+			Str cache3 = str_dup(&s3, rcache);
+			AppCtx ctx = {0};
+			ctx.mem = s3;
+			ctx.cwd = cwd3;
+			ctx.env.XDG_CACHE_HOME = cache3;
+			ctx.ncpu = 1;
+			Str args3[] = { S("refs"), S("nosuchname") };
+			ctx.args = args3;
+			ctx.nargs = ARRLEN(args3);
+			int saved = dup(1);
+			CHECK(saved >= 0);
+			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s3 = fresh_arena();
+			OsFile no_hits = os_read_file(&os, &s3, str_from_cstr(rout_c));
+			CHECK(err_ok(no_hits.err));
+			CHECK(no_hits.text.len == 0);
+		}
+
+		/* a damaged segment: one out-of-date line on stderr, no hits, exit 0 */
+		{
+			Arena s = fresh_arena();
+			Str cache1 = str_dup(&s, rcache);
+			Str proj1 = str_dup(&s, rproj);
+			Str index_dir = sync_index_dir(&s, cache1, proj1);
+			Str seg_dir = path_join(&s, index_dir, S("seg"));
+			OsListing segs = os_listing(&os, &s, seg_dir);
+			CHECK(err_ok(segs.err));
+			Str seg_name = {0};
+			for (Size i = 0; i < segs.len; ++i) {
+				if (str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
+					seg_name = segs.data[i].name;
+				}
+			}
+			CHECK(seg_name.s != NULL);
+			Str seg_path = path_join(&s, seg_dir, seg_name);
+			OsFile seg = os_read_file(&os, &s, seg_path);
+			CHECK(err_ok(seg.err));
+			SegHead h = segment_head(seg.text);
+			CHECK(h.ok);
+			// the first name-table offset, out of the blob it has to point into
+			Size off = SEG_HEADER_LEN + h.path.len + h.names_bytes;
+			CHECK(off + SIZEOF(i32) <= seg.text.len);
+			seg.text.s[off] = 0xff;
+			seg.text.s[off + 1] = 0xff;
+			seg.text.s[off + 2] = 0xff;
+			seg.text.s[off + 3] = 0xff;
+			{
+				int fd = open(cstr(seg_path), O_WRONLY | O_TRUNC | O_CLOEXEC);
+				CHECK(fd >= 0);
+				CHECK(write(fd, seg.text.s, CAST(size_t, seg.text.len)) == seg.text.len);
+				close(fd);
+			}
+		}
+		/* the damaged segment answers nothing and says why, exit 0 */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/damaged.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/damaged.err", root);
+		{
+			Arena s5 = fresh_arena();
+			Str cwd5 = str_dup(&s5, rproj);
+			Str cache5 = str_dup(&s5, rcache);
+			Str out5 = str_dup(&s5, str_from_cstr(rout_c));
+			Str err5 = str_dup(&s5, str_from_cstr(rerr_c));
+			AppCtx ctx = {0};
+			ctx.mem = s5;
+			ctx.cwd = cwd5;
+			ctx.env.XDG_CACHE_HOME = cache5;
+			ctx.ncpu = 1;
+			Str args5[] = { S("refs"), S("add") };
+			ctx.args = args5;
+			ctx.nargs = ARRLEN(args5);
+			capture2(out5, err5);
+			CHECK(dexter_run(&os, &ctx) == 0);
+			capture_end();
+		}
+		{
+			Arena s5 = fresh_arena();
+			OsFile hits = os_read_file(&os, &s5, str_from_cstr(rout_c));
+			CHECK(err_ok(hits.err));
+			CHECK(hits.text.len == 0);
+			OsFile note = os_read_file(&os, &s5, str_from_cstr(rerr_c));
+			CHECK(err_ok(note.err));
+			check_str(note.text, S("dexter: index out of date (run dexter sync)\n"));
+		}
+
+		/* no index at all: exit 1, and the message says what to run */
+		{
+			char nproj_c[ROOT_MAX + 32];
+			char ncache_c[ROOT_MAX + 32];
+			snprintf(nproj_c, sizeof(nproj_c), "%s/nproj", root);
+			snprintf(ncache_c, sizeof(ncache_c), "%s/ncache", root);
+			CHECK(mkdir(nproj_c, 0700) == 0);
+			CHECK(mkdir(ncache_c, 0700) == 0);
+			snprintf(rout_c, sizeof(rout_c), "%s/nproj/out.txt", root);
+			snprintf(rerr_c, sizeof(rerr_c), "%s/nproj/err.txt", root);
+			Arena s6 = fresh_arena();
+			Str cwd6 = str_dup(&s6, str_from_cstr(nproj_c));
+			Str cache6 = str_dup(&s6, str_from_cstr(ncache_c));
+			AppCtx ctx = {0};
+			ctx.mem = s6;
+			ctx.cwd = cwd6;
+			ctx.env.XDG_CACHE_HOME = cache6;
+			ctx.ncpu = 1;
+			Str args6[] = { S("refs"), S("add") };
+			ctx.args = args6;
+			ctx.nargs = ARRLEN(args6);
+			capture2(str_dup(&s6, str_from_cstr(rout_c)), str_dup(&s6, str_from_cstr(rerr_c)));
+			CHECK(dexter_run(&os, &ctx) == 1);
+			capture_end();
+			Arena s7 = fresh_arena();
+			OsFile msg = os_read_file(&os, &s7, str_from_cstr(rerr_c));
+			CHECK(err_ok(msg.err));
+			CHECK(str_index_str(msg.text, S("dexter: no index for "), 0x0) >= 0);
+		}
+
+		/* no NAME: exit 2 with its message on stderr, both captured here */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/usage.txt", root);
+		{
+			Arena s4 = fresh_arena();
+			AppCtx ctx = {0};
+			ctx.mem = s4;
+			ctx.env.XDG_CACHE_HOME = rcache;
+			ctx.ncpu = 1;
+			Str args4[] = { S("refs") };
+			ctx.args = args4;
+			ctx.nargs = ARRLEN(args4);
+			int saved_out = dup(1);
+			int saved_err = dup(2);
+			CHECK(saved_out >= 0 && saved_err >= 0);
+			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			CHECK(dup2(outfd, 2) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx);
+			fflush(stdout);
+			fflush(stderr);
+			CHECK(dup2(saved_out, 1) >= 0);
+			CHECK(dup2(saved_err, 2) >= 0);
+			close(saved_out);
+			close(saved_err);
+			CHECK(status == 2);
+		}
+		{
+			Arena s4 = fresh_arena();
+			OsFile msg = os_read_file(&os, &s4, str_from_cstr(rout_c));
+			CHECK(err_ok(msg.err));
+			check_str(msg.text, S("dexter: refs needs one NAME\n"));
 		}
 	}
 

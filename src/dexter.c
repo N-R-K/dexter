@@ -43,6 +43,7 @@ typedef intptr_t   iptr;
 #include "segment.c"
 #include "parse.c"
 #include "sync.c"
+#include "query.c"
 
 //// entry
 
@@ -61,7 +62,7 @@ dexter_run(Os *os, AppCtx *ctx)
 			"  refs    NAME                list every occurrence of NAME\n"
 			"  callers NAME                list every caller of NAME\n"
 			"\n"
-			"only sync is implemented yet\n"));
+			"only sync and refs are implemented yet\n"));
 		out_flush(err);
 		return 2;
 	}
@@ -71,6 +72,9 @@ dexter_run(Os *os, AppCtx *ctx)
 	Size nargs = ctx->nargs - 1;
 	if (str_eq(cmd, S("sync"))) {
 		return cmd_sync(os, ctx, args, nargs);
+	}
+	if (str_eq(cmd, S("refs"))) {
+		return cmd_refs(os, ctx, args, nargs);
 	}
 
 	out_str(err, S(
@@ -82,7 +86,7 @@ dexter_run(Os *os, AppCtx *ctx)
 		"  refs    NAME                list every occurrence of NAME\n"
 		"  callers NAME                list every caller of NAME\n"
 		"\n"
-		"only sync is implemented yet\n"));
+		"only sync and refs are implemented yet\n"));
 	out_flush(err);
 	return 2;
 }

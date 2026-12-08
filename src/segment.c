@@ -31,6 +31,7 @@ typedef struct {
 	Str  path;
 	u32  format;
 	i64  name_count;
+	i64  names_bytes;
 	i64  rec_count;
 	i64  src_size;
 	i64  mtime_ns;
@@ -281,7 +282,9 @@ segment_head(Str bytes)
 	// every length in the header is untrusted: take each one out of what the
 	// file has left before it is used
 	Size left = bytes.len - SEG_HEADER_LEN;
-	if (path_len < 0 || path_len > left) {
+	// a root-relative path is far shorter than this, and a reader that joins it
+	// allocates from the arena: a header claiming more is damaged, not a path
+	if (path_len < 0 || path_len > MIN(left, 1 << 12)) {
 		return ret;
 	}
 	left -= path_len;
@@ -302,6 +305,7 @@ segment_head(Str bytes)
 	ret.path = (Str){ bytes.s + SEG_HEADER_LEN, path_len };
 	ret.format = format;
 	ret.name_count = name_count;
+	ret.names_bytes = names_bytes;
 	ret.rec_count = rec_count;
 	ret.src_size = src_size;
 	ret.mtime_ns = mtime_ns;

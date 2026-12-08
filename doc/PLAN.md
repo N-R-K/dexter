@@ -140,10 +140,11 @@ time (as cscope does), so no source text is duplicated in the index.
 
 Segments are read with `pread`, never `mmap`. A query reads each segment's header
 plus name table in one small read (median segment 2KB) and `pread`s only the matching
-record ranges. Writes are temp file + `rename`, so a query racing a sync sees the old
-or the new segment; queries never lock and never write. Known scaling limit of having
-no global index: query cost grows with the number of source files (name tables total
-~0.5MB for the 93 files here; ~5MB and a few ms for 1000 files).
+record ranges (not yet: `refs` reads whole segments, see "Query (`refs`)"). Writes are
+temp file + `rename`, so a query racing a sync sees the old or the new segment;
+queries never lock and never write. Known scaling limit of having no global index:
+query cost grows with the number of source files (name tables total ~0.5MB for the 93
+files here; ~5MB and a few ms for 1000 files).
 
 `codec` is reserved for zstd (measured: zstd -3 = 3.15x, 1.9MB total, 0.11s to
 compress the whole tree, 3.0ms to decode the largest segment; lz4's 1.79x is not
@@ -167,6 +168,31 @@ those segments, and unlinks segments whose source file is gone. `flock` on `lock
 file→segment is `hash64(path)` and orphans are found by `readdir`, so there is
 nothing to keep consistent and nothing to merge. A full rebuild is `rm -rf` of the
 index dir.
+
+### Query (`refs`)
+
+`dexter refs NAME` walks `seg/` in `os_listing` order and reads each whole
+segment with `os_read_file`, deliberately not the `pread` model above: the
+median segment is 2 KB and the whole tree is ~6 MB, so a whole-file read is the
+shortest complete change and `os_open`/`os_pread` stay deferred. It
+binary-searches the segment's name table for NAME, then linearly scans that
+segment's records for the name's blob offset and prints
+`<absolute path>:<line>:<col>: <text>`, taking the text from the source file
+(empty when the source is gone or shorter than the record's line). Paths are
+absolute so a quickfix jump does not depend on the cwd. A query creates, writes,
+locks and unlinks nothing — sync's `lock` is untouched; hits come out in listing
+and record order, unsorted; an empty result exits 0. A segment that fails
+`segment_head` counts as stale and one `dexter: index out of date (run dexter
+sync)` line goes to stderr after the hits. `def` and `callers` still need the
+scope field on the record (the `SEG_FORMAT` bump below) before they can be
+answered.
+
+The line text is kept for now: it is what `cscope -L` prints and what a quickfix
+entry shows before any Vim glue exists, and it costs one source read per matched
+file plus `hits × line length` of output. Drop it once the glue fills entry text
+itself (`setqflist` + the buffer's own lines or `getbufline`): then a hit is
+`path:line:col`, the query opens no source file at all, and the output shrinks to
+coordinates.
 
 ### Rejected, with measurements
 
@@ -260,7 +286,7 @@ that grammar's `parser.c`, not by changing code.
 
 ## Not investigated (next decisions)
 
-- **Query model:** how defs/occurrences/callers/assignments are answered from extracted facts; name resolution details above; exact output shape for quickfix/highlight.
+- **Query model:** `refs` is answered by the name table (see "Query (`refs`)"); `def`/`callers` and assignments still need name resolution details above; exact output shape for quickfix/highlight.
 - **Vim9script glue:** smallest interface (CLI queries? socket? tags-like?) to drive the 3 bindings + lazy startup + highlight sourcing.
 - **C++ specifics:** the extraction schema was validated on C; qualified names, classes
   and templates will test the query side.

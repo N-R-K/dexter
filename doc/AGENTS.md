@@ -2,14 +2,15 @@
 
 `dexter sync` discovers the `.c`/`.h` sources under a root, parses each with
 tree-sitter into name and reference records, and writes one index segment per
-file. The other commands still print usage and exit 2: there is no query side
-(`def`/`refs`/`callers`) and no Vim glue yet. The stages and their decisions are
-in [PLAN.md](PLAN.md).
+file. `dexter refs NAME` reads those segments and prints every occurrence of the
+name; `def` and `callers` still print usage and exit 2, and there is no Vim glue
+yet. The stages and their decisions are in [PLAN.md](PLAN.md).
 
 ## Unity build
 
 ```
-src/main_posix.c   -> src/dexter.c -> core.c, utils.c, segment.c, parse.c, sync.c
+src/main_posix.c   -> src/dexter.c -> core.c, utils.c, segment.c, parse.c,
+                                     sync.c, query.c
 tests/test.c        -> src/dexter.c (same parts)  + its own fake os_* + tests/harness.c
 tests/posix-test.c  -> src/main_posix.c            + tests/harness.c
 ```
@@ -18,11 +19,12 @@ One translation unit per binary, no internal headers, every internal symbol
 `static`. `src/dexter.c` is the umbrella: base types, the `#include` chain and
 `dexter_run`; the parts are `core.c` (strings, arena, `Out`, vec, options, byte
 codecs, `strs_bsearch`), `utils.c` (`path_*`), `segment.c` (the `Rec` record, its
-comparator and sort, the on-disk format), `parse.c` (the tree-sitter boundary)
-and `sync.c` (the sync stage). It is included, never compiled alone. A test
-binary is its own entry point: `tests/posix-test.c` includes `main_posix.c`
-under `#define main dexter_main`, and `tests/test.c` provides its own `struct Os`
-and `os_*` so the core runs with no syscalls.
+comparator and sort, the on-disk format), `parse.c` (the tree-sitter boundary),
+`sync.c` (the sync stage) and `query.c` (the read path: `refs`). It is included,
+never compiled alone. A test binary is its own entry point:
+`tests/posix-test.c` includes `main_posix.c` under `#define main dexter_main`, and
+`tests/test.c` provides its own `struct Os` and `os_*` so the core runs with no
+syscalls.
 
 **The core never touches libc.** `src/dexter.c` includes only `<stdbool.h>`,
 `<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All
@@ -105,9 +107,9 @@ fast path (the listing walk is the fallback) and the index's `lock` file.
 | Thing | Lands in |
 | --- | --- |
 | `os_parallel`, `Worker`, `pthread` (threading) | sync stage |
-| raw `os_open`/`os_read`/`os_pread` (segment reads) | query stage |
+| raw `os_open`/`os_read`/`os_pread` (partial segment reads) | query stage: `refs` reads whole segments with `os_read_file` for now |
 | `os_exit` (a fatal path that must flush first) | with that path |
-| the query side (`def`/`refs`/`callers`), Vim glue | later stages |
+| the query side (`def`/`callers`), Vim glue | later stages |
 
 ## Conventions
 
@@ -137,7 +139,7 @@ when something failed.
 | Suite | Covers |
 | --- | --- |
 | `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the usage text and the C extraction, all over a fake platform |
-| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, so `make -j test` is safe |
+| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, plus end-to-end `sync` and `refs`, so `make -j test` is safe |
 
 Prefer the fake platform; reach for `posix-test` only for what only the real
 syscalls show (kinds, `lstat`, I/O errors, listing).
