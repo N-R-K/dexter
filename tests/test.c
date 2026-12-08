@@ -454,6 +454,131 @@ test_segment(Arena *a)
 	CHECK(!segment_head((Str){ bad, SEG_HEADER_LEN }).ok);
 }
 
+static bool
+parsed_find(Parsed p, Str name, u8 kind, u8 attr, u32 *line, u16 *col)
+{
+	for (Size i = 0; i < p.nrecs; ++i) {
+		Rec r = p.recs[i];
+		if (r.kind != kind || r.attr != attr || r.name < 0) {
+			continue;
+		}
+		if (CAST(Size, r.name) < p.nnames && str_eq(p.names[r.name], name)) {
+			if (line != NULL) { *line = r.line; }
+			if (col != NULL) { *col = r.col; }
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+parsed_has(Parsed p, Str name, u8 kind, u8 attr)
+{
+	return parsed_find(p, name, kind, attr, NULL, NULL);
+}
+
+// parse_source hands segment_write a name table that is sorted and unique
+static bool
+parsed_names_ok(Parsed p)
+{
+	for (Size i = 1; i < p.nnames; ++i) {
+		if (str_cmp(p.names[i - 1], p.names[i]) >= 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void
+test_parse_c(Arena *a)
+{
+	Os os = {0};
+	Arena s;
+
+	// a prototype, a definition with params and a local, and a call to it
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("add.c"), S(
+			"int add(int x, int y);\n"
+			"int add(int x, int y) { int z = x + y; return z; }\n"
+			"int main(void) { return add(1, 2); }\n"));
+		CHECK(p.nnames > 0 && p.nrecs > 0);
+		CHECK(parsed_names_ok(p));
+		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DECL));
+		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DEF));
+		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_CALL));
+		CHECK(parsed_has(p, S("x"),    PK_PARAM, PA_DEF));
+		CHECK(parsed_has(p, S("y"),    PK_PARAM, PA_DEF));
+		CHECK(parsed_has(p, S("z"),    PK_VAR,   PA_DEF));
+		CHECK(parsed_has(p, S("main"), PK_FUNC,  PA_DEF));
+		// the definition's own name is recorded once, not also as a plain use
+		CHECK(!parsed_has(p, S("add"), PK_NAME, PA_USE));
+		CHECK(parsed_has(p, S("x"), PK_NAME, PA_USE));
+	}
+
+	// a typedef'd struct with a field, and an enum with two constants
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("t.h"), S(
+			"typedef struct S { int n; } S;\n"
+			"enum E { A, B = 2 };\n"));
+		CHECK(parsed_names_ok(p));
+		CHECK(parsed_has(p, S("S"), PK_TYPE,  PA_DEF));
+		CHECK(parsed_has(p, S("n"), PK_FIELD, PA_DEF));
+		CHECK(parsed_has(p, S("E"), PK_TYPE,  PA_DEF));
+		CHECK(parsed_has(p, S("A"), PK_ENUM,  PA_DEF));
+		CHECK(parsed_has(p, S("B"), PK_ENUM,  PA_DEF));
+		// the field and enumerator names are definitions, not uses
+		CHECK(!parsed_has(p, S("n"), PK_NAME, PA_USE));
+		CHECK(!parsed_has(p, S("A"), PK_NAME, PA_USE));
+	}
+
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("m.c"), S(
+			"#define MAX(a, b) ((a) > (b) ? (a) : (b))\n"));
+		CHECK(parsed_has(p, S("MAX"), PK_MACRO, PA_DEF));
+		CHECK(!parsed_has(p, S("MAX"), PK_NAME, PA_USE));
+	}
+
+	// extern is a declaration, the following definition is the symbol
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("g.c"), S("extern int gvar;\nint gvar;\n"));
+		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DECL));
+		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DEF));
+	}
+
+	// a syntax error is advisory: the walk still extracts what parsed
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("bad.c"), S(
+			"int f(void) { return 0; }\n"
+			"int g(void) { return 1\n"));
+		CHECK(p.nrecs > 0);
+		CHECK(parsed_has(p, S("f"), PK_FUNC, PA_DEF));
+	}
+
+	// one-based line and byte column, from the identifier's start
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("pos.c"), S("int a;\nint b;\n"));
+		u32 line = 0;
+		u16 col = 0;
+		CHECK(parsed_find(p, S("b"), PK_VAR, PA_DEF, &line, &col));
+		CHECK(line == 2 && col == 5);
+	}
+
+	// unknown and not-yet-extracted languages index as empty, not as a crash
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("x.txt"), S("int x;\n"));
+		CHECK(p.nnames == 0 && p.nrecs == 0);
+		Parsed q = parse_source(&os, &s, S("x.cc"), S("int x;\n"));
+		CHECK(q.nnames == 0 && q.nrecs == 0);
+	}
+}
+
 int
 main(void)
 {
@@ -475,5 +600,7 @@ main(void)
 	test_sort(&a);
 	a = fresh_arena();
 	test_segment(&a);
+	a = fresh_arena();
+	test_parse_c(&a);
 	return test_result("test");
 }

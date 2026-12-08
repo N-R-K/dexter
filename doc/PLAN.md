@@ -182,6 +182,16 @@ zstd compression. Hash-based staleness checking. A parked thread pool, if job ra
 demands one (see above). Everything Vim-side: the `tagfunc`/`system()` glue, cold-start
 query behaviour, the generated highlight keyword list, and the daemon.
 
+- **Scope/namespace on the record:** the `SEG_FORMAT=2` record is
+  `{i32 name offset, u32 line, u16 col, u8 kind, u8 attr}` — no scope field, so
+  the parser extracts names only and a later segment-format bump has to carry
+  the enclosing scope (and any tag/namespace distinction) before scope
+  disambiguation can be answered.
+- **Grammar loading:** the C/C++ grammars are linked today
+  (`-ltree-sitter-c -ltree-sitter-cpp`) behind the selection seam; a `dlopen()`
+  loader by language name (see Build & language loading) replaces that without
+  touching the parser.
+
 ## Threading (decided)
 
 Seam, from quicktags (its `src/ctags.cpp`; skeeto-style itself says nothing
