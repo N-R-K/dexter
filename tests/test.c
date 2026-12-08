@@ -105,6 +105,12 @@ test_str(Arena *a)
 	check_str(c, S("hello"));
 	CHECK(str_from_cstr(NULL).s == NULL);
 
+	Arena empty = arena_create(NULL, 0);
+	CHECK(arena_array(&empty, max_align_t, 0) != NULL);
+	Str empty_dup = str_dup(&empty, S(""));
+	CHECK(empty_dup.s != NULL);
+	CHECK(empty_dup.len == 0);
+
 	Arena d = *a;
 	Str dup = str_dup(&d, c);
 	CHECK(dup.s != c.s);

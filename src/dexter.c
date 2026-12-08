@@ -13,7 +13,7 @@ typedef int16_t    i16;
 typedef int32_t    i32;
 typedef int64_t    i64;
 typedef ptrdiff_t  Size;
-typedef intptr_t   iptr; // a file handle: an int on POSIX, a HANDLE elsewhere
+typedef intptr_t   iptr;
 
 #define SIZEOF(...)  ((Size)sizeof(__VA_ARGS__))
 #define ARRLEN(...)  (SIZEOF(__VA_ARGS__) / SIZEOF(0[__VA_ARGS__]))
@@ -97,17 +97,13 @@ typedef struct {
 // running out is non-local: the platform writes one line and exits
 _Noreturn static void oom(void);
 
-// A path comes as `Arena scratch` by value: the platform copies it to a
-// NUL-terminated string that dies with the copy. `Arena *a` is for results the
-// caller keeps. Primitives without a path take neither. Pass the arena as it is
-// at the call: an older copy starts behind the live front and overwrites it.
 //   os_read_file: the whole regular file into `a`; a file larger than the
 //     arena's free space is an error, never oom()
 //   os_listing: one level, "." and ".." skipped, names copied into `a`,
 //     filesystem order, no sorting
-//   os_stat: lstat, so a symlink is OS_OTHER
-//   os_create: 0600, truncating, never follows a symlink
-//   os_mkdir: one level, 0700; an existing directory is success, anything else
+//   os_stat: does not follow symlinks, so a symlink is OS_OTHER
+//   os_create: truncating, never follows a symlink
+//   os_mkdir: one level; an existing directory is success, anything else
 //     already at the path is an error
 //   os_write: all the bytes or an error
 static OsFile    os_read_file(Os *os, Arena *a, Str path);
@@ -164,9 +160,10 @@ static Arena
 arena_create(u8 *start, Size size)
 {
 	ASSERT(size >= 0);
+	static _Alignas(max_align_t) u8 empty;
 	Arena ret = {0};
-	ret.beg = start;
-	ret.end = start ? start + size : NULL;
+	ret.beg = start ? start : &empty;
+	ret.end = start ? start + size : &empty;
 	return ret;
 }
 
@@ -176,12 +173,6 @@ arena_alloc(Arena *a, Size cnt, Size size, Size align, int flags)
 	ASSERT(size > 0);
 	ASSERT(cnt >= 0);
 	ASSERT(align > 0 && (align & (align - 1)) == 0);
-	if (a->beg == NULL) {
-		if (cnt == 0) {
-			return NULL;
-		}
-		oom();
-	}
 	Size pad = (Size)(-(uintptr_t)a->beg & (uintptr_t)(align - 1));
 	Size avail = (a->end - a->beg) - pad;
 	if (avail < 0 || cnt > avail / size) {

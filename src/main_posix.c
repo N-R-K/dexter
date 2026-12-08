@@ -288,19 +288,19 @@ os_mkdir(Os *os, Arena scratch, Str path)
 
 //// startup
 
-// grown on ERANGE; a retried size leaves one abandoned buffer in the arena,
-// which happens once per process
 static Str
 get_cwd(Arena *a)
 {
-	for (Size cap = 256; cap <= (1 << 20); cap *= 2) {
-		u8 *buf = arena_array(a, u8, cap);
+	Size cap = 256;
+	u8 *buf = arena_array(a, u8, cap);
+	for (;;) {
 		if (getcwd((char *)buf, CAST(size_t, cap))) {
 			return str_from_cstr((char *)buf);
 		}
-		if (errno != ERANGE) {
+		if (errno != ERANGE || cap >= (1 << 20)) {
 			break;
 		}
+		buf = vec__grow(a, buf, &cap, SIZEOF(*buf), (Size)_Alignof(*buf));
 	}
 	return (Str){0}; // absent: the caller must not trust a relative path then
 }
@@ -312,10 +312,7 @@ main(int argc, char **argv)
 	void *raw = mmap(NULL, CAST(size_t, cap), PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (raw == MAP_FAILED) {
-		Str msg = S("dexter: cannot reserve memory\n");
-		ssize_t _ = write(2, msg.s, CAST(size_t, msg.len));
-		(void)_;
-		return 1;
+		oom();
 	}
 
 	Os os = {0};
@@ -330,7 +327,7 @@ main(int argc, char **argv)
 	ctx.env.HOME = env_str("HOME");
 	ctx.env.XDG_CACHE_HOME = env_str("XDG_CACHE_HOME"); // raw: core picks the fallback
 	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-	ctx.ncpu = ncpu > 0 ? CAST(i32, ncpu) : 1;
+	ctx.ncpu = CAST(i32, MAX(1, MIN(ncpu, MAXOF(i32))));
 
 	int status = dexter_run(&os, &ctx);
 #if DEBUG
