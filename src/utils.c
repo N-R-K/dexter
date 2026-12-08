@@ -3,7 +3,7 @@
 static bool
 path_abs(Str p)
 {
-	return p.len > 0 && p.s != NULL && p.s[0] == '/';
+	return str_match(p, S("/"), STR_HEAD);
 }
 
 static Str
@@ -11,9 +11,9 @@ path_join(Arena *a, Str dir, Str name)
 {
 	ASSERT_VALID_STR(dir);
 	ASSERT_VALID_STR(name);
-	Str base = str_dup(a, dir);
-	if (!(dir.len > 0 && str_match(dir, S("/"), STR_TAIL))) {
-		base = str_cat(a, base, S("/"));
+	Str base = dir;
+	if (!str_match(dir, S("/"), STR_TAIL)) {
+		base = str_cat(a, dir, S("/"));
 	}
 	return str_cat(a, base, name);
 }
@@ -62,6 +62,7 @@ path_canon(Arena *a, Str base, Str p)
 	if (!path_abs(p) && base.s == NULL) {
 		return (Str){0};
 	}
+	// `..` pops the last part, so the parts are collected before joining
 	StrVec parts = {0};
 	if (!path_abs(p)) {
 		ASSERT_VALID_STR(base);
@@ -71,13 +72,10 @@ path_canon(Arena *a, Str base, Str p)
 
 	Str out = S("/");
 	for (Size i = 0; i < parts.len; ++i) {
-		if (i == 0) {
-			out = str_dup(a, S("/"));
-			out = str_cat(a, out, parts.data[i]);
-		} else {
+		if (i > 0) {
 			out = str_cat(a, out, S("/"));
-			out = str_cat(a, out, parts.data[i]);
 		}
+		out = str_cat(a, out, parts.data[i]);
 	}
 	return out;
 }

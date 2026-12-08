@@ -1,8 +1,10 @@
 // on-disk index segment format (included by dexter.c)
 
 // index record: sorted here, laid out by the segment format
+// 12 bytes on disk: an i32 name offset, u32 line, u16 col and the two one-byte
+// role fields (kind, attr)
 typedef struct {
-	u32 name; // name index while building, name-blob offset on disk
+	i32 name; // name index while building, name-blob offset on disk
 	u32 line;
 	u16 col;
 	u8  kind;
@@ -28,8 +30,8 @@ typedef struct {
 	bool ok;
 	Str  path;
 	u32  format;
-	u32  name_count;
-	u32  rec_count;
+	i64  name_count;
+	i64  rec_count;
 	i64  src_size;
 	i64  mtime_ns;
 	u64  src_hash;
@@ -57,12 +59,21 @@ rec_cmp(Rec a, Rec b)
 }
 
 static void
-sort_swap(u8 *a, u8 *b, Size item_size)
+sort_swap(u8 *a, u8 *b, int kind)
 {
-	for (Size i = 0; i < item_size; ++i) {
-		u8 t = a[i];
-		a[i] = b[i];
-		b[i] = t;
+	switch (kind) {
+	case SORT_STR: {
+		Str t = *(Str *)a;
+		*(Str *)a = *(Str *)b;
+		*(Str *)b = t;
+	} break;
+	case SORT_REC: {
+		Rec t = *(Rec *)a;
+		*(Rec *)a = *(Rec *)b;
+		*(Rec *)b = t;
+	} break;
+	default:
+		ASSERT(0);
 	}
 }
 
@@ -119,14 +130,14 @@ sort(void *v, Size n, int kind)
 			root -= skip ? (item_size * 2) : item_size;
 		} else if (size > (item_size * 4)) {
 			size -= item_size;
-			sort_swap(p, p + size, item_size);
+			sort_swap(p, p + size, kind);
 			skip = sort_cmp(p, item_size, item_size + item_size, kind) <= 0;
 			root = skip ? (item_size * 2) : item_size;
 			size -= item_size;
-			sort_swap(p + root, p + size, item_size);
+			sort_swap(p + root, p + size, kind);
 		} else if (size > 0) {
 			size -= item_size;
-			sort_swap(p, p + size, item_size);
+			sort_swap(p, p + size, kind);
 		} else {
 			break;
 		}
@@ -150,7 +161,7 @@ sort(void *v, Size n, int kind)
 		Size correct = pos;
 		while (pos != root) {
 			pos = sort_parent(pos, item_size, lsbit);
-			sort_swap(p + pos, p + correct, item_size);
+			sort_swap(p + pos, p + correct, kind);
 		}
 	}
 }
@@ -171,10 +182,12 @@ sort_rec(Rec *v, Size n)
 
 enum {
 	SEG_MAGIC_LEN = 8,
-	SEG_HEADER_LEN = 64,
-	SEG_FORMAT = 1,
+	SEG_HEADER_LEN = 80,
+	SEG_REC_LEN = 12,
+	SEG_FORMAT = 2,
 	SEG_CODEC = 0,
 };
+_Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 
 static OsErr
 segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
@@ -182,27 +195,22 @@ segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
 	for (Size i = 1; i < parsed.nnames; ++i) {
 		ASSERT(str_cmp(parsed.names[i - 1], parsed.names[i]) < 0);
 	}
+	// name-blob offsets are i32 on disk, so the blob has to stay inside one
 	Size names_bytes = 0;
-	for (Size i = 0; i < parsed.nnames; ++i) {
-		if (names_bytes > PTRDIFF_MAX - (parsed.names[i].len + 1)) {
-			oom();
-		}
-		names_bytes += parsed.names[i].len + 1;
-	}
-
-	u32 *noff = NULL;
+	i32 *noff = NULL;
 	if (parsed.nnames > 0) {
-		noff = arena_array(&scratch, u32, parsed.nnames);
-		u32 cur = 0;
+		noff = arena_array(&scratch, i32, parsed.nnames);
 		for (Size i = 0; i < parsed.nnames; ++i) {
-			noff[i] = cur;
 			Size n = parsed.names[i].len + 1;
-			ASSERT(n <= (Size)MAXOF(u32) - (Size)cur);
-			cur = (u32)((Size)cur + n);
+			if (n > MAXOF(i32) - names_bytes) {
+				return (OsErr){ .err = S("name table too large") };
+			}
+			noff[i] = CAST(i32, names_bytes);
+			names_bytes += n;
 		}
 	}
 	for (Size i = 0; i < parsed.nrecs; ++i) {
-		ASSERT(parsed.recs[i].name < (u32)parsed.nnames);
+		ASSERT(parsed.recs[i].name < parsed.nnames);
 		parsed.recs[i].name = noff[parsed.recs[i].name];
 	}
 	sort_rec(parsed.recs, parsed.nrecs);
@@ -211,10 +219,10 @@ segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
 	out_str(out, S("DXTRDEV1"));
 	out_u32le(out, SEG_FORMAT);
 	out_u32le(out, SEG_CODEC);
-	out_u32le(out, CAST(u32, meta.path.len));
-	out_u32le(out, CAST(u32, parsed.nnames));
-	out_u32le(out, CAST(u32, parsed.nrecs));
-	out_u32le(out, CAST(u32, names_bytes));
+	out_i64le(out, meta.path.len);
+	out_i64le(out, parsed.nnames);
+	out_i64le(out, parsed.nrecs);
+	out_i64le(out, names_bytes);
 	out_i64le(out, meta.src_size);
 	out_i64le(out, meta.mtime_ns);
 	out_u64le(out, meta.src_hash);
@@ -226,10 +234,10 @@ segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
 		out_str(out, S("\0"));
 	}
 	for (Size i = 0; i < parsed.nnames; ++i) {
-		out_u32le(out, noff[i]);
+		out_i32le(out, noff[i]);
 	}
 	for (Size i = 0; i < parsed.nrecs; ++i) {
-		out_u32le(out, parsed.recs[i].name);
+		out_i32le(out, parsed.recs[i].name);
 		out_u32le(out, parsed.recs[i].line);
 		out_u16le(out, parsed.recs[i].col);
 		{
@@ -259,43 +267,39 @@ segment_head(Str bytes)
 	const u8 *p = bytes.s;
 	u32 format = load_u32le(p + 8);
 	u32 codec = load_u32le(p + 12);
-	u32 path_len = load_u32le(p + 16);
-	u32 name_count = load_u32le(p + 20);
-	u32 rec_count = load_u32le(p + 24);
-	u32 names_bytes = load_u32le(p + 28);
-	i64 src_size = load_i64le(p + 32);
-	i64 mtime_ns = load_i64le(p + 40);
-	u64 src_hash = load_u64le(p + 48);
-	u64 path_hash = load_u64le(p + 56);
+	i64 path_len = load_i64le(p + 16);
+	i64 name_count = load_i64le(p + 24);
+	i64 rec_count = load_i64le(p + 32);
+	i64 names_bytes = load_i64le(p + 40);
+	i64 src_size = load_i64le(p + 48);
+	i64 mtime_ns = load_i64le(p + 56);
+	u64 src_hash = load_u64le(p + 64);
+	u64 path_hash = load_u64le(p + 72);
 	if (format != SEG_FORMAT || codec != SEG_CODEC) {
 		return ret;
 	}
-	if ((Size)path_len > bytes.len - SEG_HEADER_LEN) {
+	// every length in the header is untrusted: take each one out of what the
+	// file has left before it is used
+	Size left = bytes.len - SEG_HEADER_LEN;
+	if (path_len < 0 || path_len > left) {
 		return ret;
 	}
-	Size need = SEG_HEADER_LEN + (Size)path_len + (Size)names_bytes;
-	if (need < SEG_HEADER_LEN) {
+	left -= path_len;
+	if (names_bytes < 0 || names_bytes > left) {
 		return ret;
 	}
-	Size name_count_s = (Size)name_count;
-	Size rec_count_s = (Size)rec_count;
-	Size max_names = (Size)(MAXOF(Size) / (Size)SIZEOF(u32));
-	Size max_recs = (Size)(MAXOF(Size) / 12);
-	if (name_count_s > max_names || rec_count_s > max_recs) {
+	left -= names_bytes;
+	if (name_count < 0 || name_count > left / SIZEOF(i32)) {
 		return ret;
 	}
-	Size off_bytes = name_count_s * (Size)SIZEOF(u32);
-	Size rec_bytes = rec_count_s * 12;
-	if (need > bytes.len - off_bytes) {
+	left -= name_count * SIZEOF(i32);
+	if (rec_count < 0 || rec_count > left / SEG_REC_LEN) {
 		return ret;
 	}
-	need += off_bytes;
-	if (need > bytes.len - rec_bytes) {
-		return ret;
-	}
-
+	// the offsets in the name table and the records are not checked here: a
+	// reader that uses one has to require 0 <= off < names_bytes
 	ret.ok = true;
-	ret.path = (Str){ bytes.s + SEG_HEADER_LEN, (Size)path_len };
+	ret.path = (Str){ bytes.s + SEG_HEADER_LEN, path_len };
 	ret.format = format;
 	ret.name_count = name_count;
 	ret.rec_count = rec_count;
@@ -303,7 +307,6 @@ segment_head(Str bytes)
 	ret.mtime_ns = mtime_ns;
 	ret.src_hash = src_hash;
 	ret.path_hash = path_hash;
-	(void)names_bytes;
 	return ret;
 }
 

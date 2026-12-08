@@ -184,6 +184,25 @@ main(void)
 	}
 	{
 		Arena s = fresh_arena();
+		Str argv[] = { S("sh"), S("-c"), S("seq 1 2000") };
+		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		CHECK(sp.ok);
+		CHECK(sp.status == 0);
+		// 8893 bytes: the arena buffer has to grow past its first 4 KiB
+		CHECK(sp.out.len == 8893);
+		CHECK(sp.out.s[0] == '1');
+		CHECK(sp.out.s[sp.out.len - 1] == '\n');
+	}
+	{
+		// a listing the arena cannot hold is an error, not an oom()
+		Arena tiny = arena_create(small_mem, SIZEOF(small_mem));
+		Str argv[] = { S("sh"), S("-c"), S("seq 1 2000") };
+		OsSpawn sp = os_spawn(&os, &tiny, argv, ARRLEN(argv));
+		CHECK(!sp.ok);
+		CHECK(sp.err.len > 0);
+	}
+	{
+		Arena s = fresh_arena();
 		Str argv[] = { S("sh"), S("-c"), S("exit 3") };
 		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
 		CHECK(sp.ok);

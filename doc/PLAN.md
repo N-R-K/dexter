@@ -118,12 +118,15 @@ disk). Non-VCS dirs: walk `*.c/*.h` skipping `.git`, `.hg`, `.svn` and hidden di
 
 Header {magic, format version, codec (0 = none), root-relative path, size, mtime in
 ns, content hash, record count, unique-name count, name-blob size, offsets of name
-table and records}, then a sorted name table (NUL-terminated names blob + one u32
-offset per name), then fixed 12-byte records {u32 name offset, u32 line, u16 col,
-u8 kind, u8 attr}. `attr` is the symbol role (def/decl) for symbols and the ref kind
-(call/use/assign) for references. Paths are stored root-relative and made absolute at
-query time; the file-name hash is over the same path, and the header keeps the path
-so a collision can be detected.
+table and records}, then a sorted name table (NUL-terminated names blob + one i32
+offset per name), then fixed 12-byte records {i32 name offset, u32 line, u16 col,
+u8 kind, u8 attr}. The header's lengths are i64; the per-name offsets are i32,
+which bounds one file's name blob at 2 GiB (sqlite3.c's whole amalgamation needs
+232 KB), and a file that ever breaks that is reported and skipped, not fatal.
+`attr` is the symbol role (def/decl) for symbols and the ref kind (call/use/assign)
+for references. Paths are stored root-relative and made absolute at query time;
+the file-name hash is over the same path, and the header keeps the path so a
+collision can be detected.
 
 Segment bytes are the budget: measured 6.0MB for 11.5MB of source and 439k records,
 median segment 2KB, largest 1.83MB — about half the source size. A query needs no

@@ -297,121 +297,128 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 {
 	(void)os;
 	OsSpawn ret = {0};
-	Arena scratch = *a;
-	if (nargs <= 0) {
-		ret.err = S("empty argv");
-		return ret;
-	}
-
-	char **cargv = malloc(((size_t)nargs + 1) * sizeof(char *));
-	if (!cargv) {
-		ret.err = S("out of memory");
-		return ret;
-	}
-	for (Size i = 0; i < nargs; ++i) {
-		cargv[i] = str_to_cstr(argv[i], &scratch);
-	}
-	cargv[nargs] = NULL;
-
-	int pipefd[2];
-	if (pipe(pipefd) != 0) {
-		free(cargv);
-		ret.err = err_text(errno);
-		return ret;
-	}
-
-	posix_spawn_file_actions_t actions;
-	posix_spawn_file_actions_init(&actions);
-	posix_spawn_file_actions_adddup2(&actions, pipefd[1], 1);
-	posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
-	if (pipefd[0] != 1 && pipefd[0] != 2) {
-		posix_spawn_file_actions_addclose(&actions, pipefd[0]);
-	}
-	if (pipefd[1] != 1 && pipefd[1] != 2) {
-		posix_spawn_file_actions_addclose(&actions, pipefd[1]);
-	}
-
+	bool ok = nargs > 0;
+	bool spawned = false;
+	int fd = -1;
 	pid_t pid = -1;
-	int sp = posix_spawnp(&pid, cargv[0], &actions, NULL, cargv, environ);
-	posix_spawn_file_actions_destroy(&actions);
-	free(cargv);
-	close(pipefd[1]);
-	if (sp != 0) {
-		close(pipefd[0]);
-		ret.err = err_text(sp);
-		return ret;
+	if (!ok) {
+		ret.err = S("empty argv");
+	}
+
+	// the child's argv only has to live until posix_spawnp returns, so it is
+	// built in a copy of the arena and `a` keeps its front for the output
+	Arena scratch = *a;
+	if (ok) {
+		char **cargv = arena_array(&scratch, char *, nargs + 1);
+		for (Size i = 0; i < nargs; ++i) {
+			cargv[i] = str_to_cstr(argv[i], &scratch);
+		}
+		cargv[nargs] = NULL;
+
+		// one checklist: each step runs only if the ones before it worked,
+		// and `e` holds the first error
+		posix_spawn_file_actions_t actions;
+		int pipefd[2] = { -1, -1 };
+		int e = posix_spawn_file_actions_init(&actions);
+		bool have_actions = e == 0;
+		if (e == 0) {
+			e = pipe(pipefd) == 0 ? 0 : errno;
+		}
+		if (e == 0) {
+			e = posix_spawn_file_actions_adddup2(&actions, pipefd[1], 1);
+		}
+		if (e == 0) {
+			e = posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+		}
+		if (e == 0 && pipefd[0] != 1 && pipefd[0] != 2) {
+			e = posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+		}
+		if (e == 0 && pipefd[1] != 1 && pipefd[1] != 2) {
+			e = posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+		}
+		if (e == 0) {
+			e = posix_spawnp(&pid, cargv[0], &actions, NULL, cargv, environ);
+			spawned = e == 0;
+		}
+		if (have_actions) {
+			posix_spawn_file_actions_destroy(&actions);
+		}
+		if (pipefd[1] >= 0) {
+			close(pipefd[1]);
+		}
+		if (e != 0) {
+			ok = false;
+			ret.err = err_text(e);
+			if (pipefd[0] >= 0) {
+				close(pipefd[0]);
+			}
+		} else {
+			fd = pipefd[0];
+		}
 	}
 
 	Size cap = 4096;
-	u8 *buf = malloc((size_t)cap);
+	u8 *buf = NULL;
 	Size len = 0;
-	if (!buf) {
-		close(pipefd[0]);
-		(void)waitpid(pid, NULL, 0);
-		ret.err = S("out of memory");
-		return ret;
-	}
-	for (;;) {
-		if (len == cap) {
-			Size ncap = cap * 2;
-			u8 *nb = realloc(buf, (size_t)ncap);
-			if (!nb) {
-				free(buf);
-				close(pipefd[0]);
-				(void)waitpid(pid, NULL, 0);
-				ret.err = S("out of memory");
-				return ret;
+	if (ok) {
+		buf = arena_array(a, u8, cap);
+		for (;;) {
+			if (len == cap) {
+				// like os_read_file: free arena space is the only limit
+				if ((u64)cap > (u64)(a->end - a->beg)) {
+					ok = false;
+					ret.err = S("output too large");
+					break;
+				}
+				buf = vec__grow(a, buf, &cap, SIZEOF(u8), (Size)_Alignof(u8));
 			}
-			buf = nb;
-			cap = ncap;
+			ssize_t n = read(fd, buf + len, (size_t)(cap - len));
+			if (n < 0 && errno == EINTR) {
+				continue;
+			}
+			if (n < 0) {
+				ok = false;
+				ret.err = err_text(errno);
+				break;
+			}
+			if (n == 0) {
+				break;
+			}
+			len += (Size)n;
 		}
-		ssize_t n = read(pipefd[0], buf + len, (size_t)(cap - len));
-		if (n < 0 && errno == EINTR) {
-			continue;
-		}
-		if (n < 0) {
-			free(buf);
-			close(pipefd[0]);
-			(void)waitpid(pid, NULL, 0);
-			ret.err = err_text(errno);
-			return ret;
-		}
-		if (n == 0) {
-			break;
-		}
-		len += (Size)n;
+		close(fd);
 	}
-	close(pipefd[0]);
 
 	int status = 0;
-	for (;;) {
-		pid_t w = waitpid(pid, &status, 0);
-		if (w < 0 && errno == EINTR) {
-			continue;
+	if (ok) {
+		for (;;) {
+			pid_t w = waitpid(pid, &status, 0);
+			if (w < 0 && errno == EINTR) {
+				continue;
+			}
+			if (w < 0) {
+				ok = false;
+				ret.err = err_text(errno);
+			}
+			break;
 		}
-		if (w < 0) {
-			free(buf);
-			ret.err = err_text(errno);
-			return ret;
-		}
-		break;
+	} else if (spawned) {
+		// a child that ran has to be reaped either way; closing the pipe
+		// above is what ends it
+		(void)waitpid(pid, NULL, 0);
 	}
 
-	Str out = { arena_array(a, u8, len), len };
-	for (Size i = 0; i < len; ++i) {
-		out.s[i] = buf[i];
+	if (ok) {
+		ret.out = (Str){ buf, len };
+		if (WIFEXITED(status)) {
+			ret.status = CAST(i32, WEXITSTATUS(status));
+		} else if (WIFSIGNALED(status)) {
+			ret.status = CAST(i32, 128 + WTERMSIG(status));
+		} else {
+			ret.status = 1;
+		}
+		ret.ok = true;
 	}
-	free(buf);
-
-	if (WIFEXITED(status)) {
-		ret.status = CAST(i32, WEXITSTATUS(status));
-	} else if (WIFSIGNALED(status)) {
-		ret.status = CAST(i32, 128 + WTERMSIG(status));
-	} else {
-		ret.status = 1;
-	}
-	ret.out = out;
-	ret.ok = true;
 	return ret;
 }
 
@@ -429,7 +436,7 @@ os_lock(Os *os, Arena scratch, Str path)
 	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
 		int e = errno;
 		close(fd);
-		if (e == EWOULDBLOCK || e == EAGAIN) {
+		if (e == EWOULDBLOCK) {
 			ret.code = OS_LOCK_BUSY;
 			ret.err = S("already locked");
 		} else {

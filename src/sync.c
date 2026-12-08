@@ -193,7 +193,7 @@ sync_format(Os *os, Arena *a, Str index)
 	Str fmt_path = path_join(a, index, S("format"));
 	OsFile fmt = os_read_file(os, a, fmt_path);
 	bool stale = true;
-	if (fmt.ok && str_eq(fmt.text, S("1\n"))) {
+	if (fmt.ok && str_eq(fmt.text, S("2\n"))) {
 		stale = false;
 	}
 	if (!stale) {
@@ -216,7 +216,7 @@ sync_format(Os *os, Arena *a, Str index)
 		if (!f.ok) {
 			return (OsErr){ .err = f.err };
 		}
-		OsErr w = os_write(os, f.fd, (u8 *)"1\n", 2);
+		OsErr w = os_write(os, f.fd, (u8 *)"2\n", 2);
 		OsErr c = os_close(os, f.fd);
 		if (!w.ok) {
 			return w;
@@ -390,7 +390,7 @@ sync_sweep(Os *os, Arena *a, Str seg_dir, StrVec *files, SyncStats *st, Out *log
 			SegHead h = segment_head(seg.text);
 			if (!h.ok || h.format != SEG_FORMAT) {
 				remove = true;
-			} else if (!strs_has(files->data, files->len, h.path)) {
+			} else if (strs_bsearch(files->data, files->len, h.path) < 0) {
 				remove = true;
 				rpath = h.path;
 			}

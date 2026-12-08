@@ -531,9 +531,9 @@ hex_u64(u8 out[16], u64 x)
 	return (Str){ out, 16 };
 }
 
-
-static bool
-strs_has(Str *v, Size n, Str key)
+// binary search: the index of `key` in `v`, or -1
+static Size
+strs_bsearch(Str *v, Size n, Str key)
 {
 	Size lo = 0;
 	Size hi = n;
@@ -546,10 +546,10 @@ strs_has(Str *v, Size n, Str key)
 			hi = mid;
 		}
 	}
-	return lo < n && str_eq(v[lo], key);
+	return lo < n && str_eq(v[lo], key) ? lo : -1;
 }
 
-//// little-endian
+//// serialization
 
 static void
 out_u16le(Out *out, u16 v)
@@ -569,6 +569,12 @@ out_u32le(Out *out, u32 v)
 	b[2] = (u8)((v >> 16) & 0xff);
 	b[3] = (u8)((v >> 24) & 0xff);
 	out_str(out, (Str){ b, 4 });
+}
+
+static void
+out_i32le(Out *out, i32 v)
+{
+	out_u32le(out, (u32)v);
 }
 
 static void
@@ -599,6 +605,12 @@ load_u32le(const u8 *p)
 	return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
+static i32
+load_i32le(const u8 *p)
+{
+	return (i32)load_u32le(p);
+}
+
 static u64
 load_u64le(const u8 *p)
 {
@@ -612,17 +624,13 @@ load_u64le(const u8 *p)
 static i64
 load_i64le(const u8 *p)
 {
-	u64 u = load_u64le(p);
-	if (u <= (u64)MAXOF(i64)) {
-		return (i64)u;
-	}
-	return (i64)(u - ((u64)MAXOF(i64) + 1)) + MINOF(i64);
+	return (i64)load_u64le(p);
 }
 
 //// cli
 
 static const Str OPT_ERR_MSG[] = {
-	[OPT_ERR_UNKNOWN]   = SC("unknown flag"),
+	[OPT_ERR_UNKNOWN]    = SC("unknown flag"),
 	[OPT_ERR_TOO_MANY]   = SC("doesn't accept any argument"),
 	[OPT_ERR_NOT_ENOUGH] = SC("requires an argument"),
 };

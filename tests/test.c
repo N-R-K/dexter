@@ -356,7 +356,7 @@ test_sort(Arena *a)
 
 	Rec r2[9];
 	for (Size i = 0; i < ARRLEN(r2); ++i) {
-		r2[i] = (Rec){ (u32)(9 - i), (u32)(9 - i), (u16)i, 1, 0 };
+		r2[i] = (Rec){ CAST(i32, 9 - i), (u32)(9 - i), (u16)i, 1, 0 };
 	}
 	sort_rec(r2, ARRLEN(r2));
 	for (Size i = 1; i < ARRLEN(r2); ++i) {
@@ -398,33 +398,52 @@ test_segment(Arena *a)
 
 	SegHead h = segment_head((Str){ os.seg, os.seg_len });
 	CHECK(h.ok);
-	CHECK(h.format == 1);
+	CHECK(h.format == SEG_FORMAT);
 	CHECK(h.name_count == 2);
 	CHECK(h.rec_count == 3);
 	CHECK(h.src_size == 123);
 	CHECK(h.mtime_ns == 456);
 	CHECK(str_eq(h.path, S("src/main.c")));
+	CHECK(h.src_hash == meta.src_hash);
+	CHECK(h.path_hash == meta.path_hash);
 
 	Str bytes = { os.seg, os.seg_len };
 	const u8 *bp = bytes.s;
-	u32 path_len = load_u32le(bp + 16);
-	u32 names_bytes = load_u32le(bp + 28);
-	Size names_off = SEG_HEADER_LEN + (Size)path_len;
+	i64 path_len = load_i64le(bp + 16);
+	i64 names_bytes = load_i64le(bp + 40);
+	Size names_off = SEG_HEADER_LEN + path_len;
 	CHECK(str_eq((Str){ bytes.s + names_off, 3 }, S("bar")));
 	CHECK(bytes.s[names_off + 3] == 0);
 	CHECK(str_eq((Str){ bytes.s + names_off + 4, 3 }, S("foo")));
 
-	Size offs_off = names_off + (Size)names_bytes;
-	CHECK(load_u32le(bytes.s + offs_off + 0) == 0);
-	CHECK(load_u32le(bytes.s + offs_off + 4) == 4);
+	// the name table holds an i32 blob offset per name
+	Size offs_off = names_off + names_bytes;
+	CHECK(load_i32le(bytes.s + offs_off + 0) == 0);
+	CHECK(load_i32le(bytes.s + offs_off + 4) == 4);
 
-	Size recs_off = offs_off + 2 * 4;
-	CHECK(load_u32le(bytes.s + recs_off + 0) == 0);
-	CHECK(load_u32le(bytes.s + recs_off + 12) == 4);
+	// records are {i32 name offset, u32 line, u16 col, u8 kind, u8 attr}
+	Size recs_off = offs_off + 2 * SIZEOF(i32);
+	CHECK(load_i32le(bytes.s + recs_off + 0) == 0);
+	CHECK(load_i32le(bytes.s + recs_off + 12) == 4);
 	CHECK(load_u32le(bytes.s + recs_off + 16) == 5);
 	CHECK(load_u16le(bytes.s + recs_off + 20) == 3);
-	CHECK(load_u32le(bytes.s + recs_off + 24) == 4);
+	CHECK(load_i32le(bytes.s + recs_off + 24) == 4);
 	CHECK(load_u32le(bytes.s + recs_off + 28) == 30);
+
+	// a short file and a hostile header are rejected, not read past
+	CHECK(!segment_head((Str){ bytes.s, bytes.len - 1 }).ok);
+	CHECK(!segment_head((Str){ bytes.s, SEG_HEADER_LEN }).ok);
+	u8 bad[SEG_HEADER_LEN];
+	memcpy(bad, bytes.s, SEG_HEADER_LEN);
+	for (Size i = 0; i < 8; ++i) {
+		bad[16 + i] = 0xff; // path_len = -1
+	}
+	CHECK(!segment_head((Str){ bad, SEG_HEADER_LEN }).ok);
+	memcpy(bad, bytes.s, SEG_HEADER_LEN);
+	for (Size i = 0; i < 8; ++i) {
+		bad[24 + i] = 0xff; // name_count = -1
+	}
+	CHECK(!segment_head((Str){ bad, SEG_HEADER_LEN }).ok);
 }
 
 int
