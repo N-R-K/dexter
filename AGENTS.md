@@ -11,7 +11,7 @@ seam, the unity-build map and what is deliberately deferred.
 model and threading.
 
 Style: C11 / NRK conventions. Load the nrk-style skill for any new code, and
-before adding an interface, function or data type.
+before adding an interface, function or data type. ***DO NOT SKIP THIS.***
 
 ## Build and test
 

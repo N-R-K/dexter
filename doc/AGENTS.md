@@ -1,8 +1,10 @@
 # dexter architecture
 
-Only the program skeleton and the platform seam exist: `dexter` prints usage and
-exits 2. There is no parser, no index, no query and no Vim glue yet. The stages
-and their decisions are in [PLAN.md](PLAN.md).
+`dexter sync` discovers the `.c`/`.h` sources under a root, parses each with
+tree-sitter into name and reference records, and writes one index segment per
+file. The other commands still print usage and exit 2: there is no query side
+(`def`/`refs`/`callers`) and no Vim glue yet. The stages and their decisions are
+in [PLAN.md](PLAN.md).
 
 ## Unity build
 
@@ -25,7 +27,10 @@ and `os_*` so the core runs with no syscalls.
 **The core never touches libc.** `src/dexter.c` includes only `<stdbool.h>`,
 `<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All
 system access goes through the seam below, so a new platform is one
-`main_<platform>.c` and the core stays testable.
+`main_<platform>.c` and the core stays testable. The one exception is `parse.c`:
+it includes `<tree_sitter/api.h>` and links libtree-sitter, whose parser and tree
+sit on tree-sitter's own libc `malloc` and are freed before `parse_source`
+returns. No libc type or call leaks into the rest of the core.
 
 ## Startup handoff
 
@@ -85,22 +90,24 @@ writes the path over live data.
 | `os_rename(os, scratch, from, to)` | replaces the target |
 | `os_unlink(os, scratch, path)` | removes one name |
 | `os_mkdir(os, scratch, path)` | one level, `0700`; an existing directory is success, anything else at the path is an error |
+| `os_spawn(os, a, argv, nargs)` | `execvp`, no shell; stdout captured into `a`, stderr discarded |
+| `os_lock(os, scratch, path)` | non-blocking exclusive `flock`; the returned fd holds it until `os_close` |
 
 Directories are one primitive on purpose: `os_listing` returns `{name, kind}` and
 the **core** does the recursion, the `.c`/`.h` filter and the hidden-directory
 skip.
 
+`os_spawn` and `os_lock` serve sync alone: the optional `git ls-files -co`
+fast path (the listing walk is the fallback) and the index's `lock` file.
+
 ## Deferred
 
 | Thing | Lands in |
 | --- | --- |
-| cache directory fallback and the per-root index path | sync stage |
 | `os_parallel`, `Worker`, `pthread` (threading) | sync stage |
-| `os_spawn` (git ls-files), `os_lock` (flock) | sync stage |
 | raw `os_open`/`os_read`/`os_pread` (segment reads) | query stage |
 | `os_exit` (a fatal path that must flush first) | with that path |
-| `OptCtx`, `--help`, `sync --root` | the first real command |
-| tree-sitter link flags, parsing, segments, Vim glue | later stages |
+| the query side (`def`/`refs`/`callers`), Vim glue | later stages |
 
 ## Conventions
 
@@ -129,7 +136,7 @@ when something failed.
 
 | Suite | Covers |
 | --- | --- |
-| `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the usage text, all over a fake platform |
+| `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the usage text and the C extraction, all over a fake platform |
 | `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, so `make -j test` is safe |
 
 Prefer the fake platform; reach for `posix-test` only for what only the real

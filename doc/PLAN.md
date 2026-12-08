@@ -31,6 +31,10 @@ bool parse_source(Os *os, Arena *a, Lang lang, Str path, Str src, ParseResult *o
 /* out = arena-owned symbol/reference records; no dangling pointers */
 ```
 
+Shipped in `src/parse.c`: `static Parsed parse_source(Os *os, Arena *a, Str rel,
+Str src)`. It picks the grammar from the path and returns the arena-owned name
+table and records directly, so there is no `Lang` argument and no out-parameter.
+
 Behavior: create parser + set language -> full parse of buffer -> walk nodes -> copy name bytes/kinds/lines into arena-owned records -> delete tree/parser -> return. Only static node-type/field strings cross the boundary. `Lang` selects grammar (`tree_sitter_c()` now; more langs = link `tree_sitter_x()` and extend `lang_impl`, same API). A per-file parser create/destroy is fine for now (one-shot full parse); reuse is an optimization, not an API concern.
 
 Demo (small C sample): `parse_error=0 syms=5 refs=3` (add/mul/main/x/y + calls add/mul/printf).
