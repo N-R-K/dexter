@@ -154,7 +154,10 @@ the commands and the `<Plug>` a user maps, a query typed in the quickfix window
 itself, a diagnostic that is not a hit, and the sync on save. It pins Vim's own
 behaviour — `systemlist()` merging stderr, `tagfunc` `cmd` coordinates — so a
 query change that breaks the glue is caught here. Without `vim` it prints one
-note and exits 0: the core does not depend on it.
+note and exits 0: the core does not depend on it. `etc/vim.sh` does the same by
+hand for a real file: it runs Vim with `etc/vim/` on the runtimepath, with
+`g:dexter_cmd` at this checkout's own `./dexter` (building it if needed) and
+with IDEA.md's two keys, so the glue can be tried without installing anything.
 
 Prefer the fake platform; reach for `posix-test` only for what only the real
 syscalls show (kinds, `lstat`, I/O errors, listing).

@@ -87,12 +87,30 @@ callers asked for with |<Plug>(dexter-callers)|, and a definition with
 ==============================================================================
 5. MAPPINGS					*dexter-mappings*
 
-Nothing is mapped by default. The plugin defines <Plug> mappings, and these
-are the keys the dexter author uses, the ones the old cscope setup had: >
+Nothing is mapped by default: `Ctrl+]` already goes to the definition through
+'tagfunc', as it did with cscope. The rest of the plugin is behind <Plug>
+mappings, and these are the keys the author uses, the ones the old cscope setup
+had: >
 
-	nnoremap <c-\>g <Plug>(dexter-def)
 	nnoremap <c-\>s <Plug>(dexter-refs)
 	nnoremap <c-\>c <Plug>(dexter-callers)
+
+There is a <Plug> for the definition too, if `Ctrl+]` is not wanted: >
+
+	nnoremap <c-\>g <Plug>(dexter-def)
+
+`<c-\>` is the Ctrl-Bslash key as the kitty or modifyOtherKeys protocol
+reports it; a terminal that sends plain Ctrl-\ (the 0x1C byte) does not produce
+that key, so on such a terminal write the byte itself — CTRL-V CTRL-\ where the
+mapping is defined. Any other key will do as well: >
+
+	nnoremap <leader>s <Plug>(dexter-refs)
+	nnoremap <leader>c <Plug>(dexter-callers)
+
+Where the mapping is defined matters: one made in a `--cmd` argument, before
+the vimrc is read, `:verbose map` lists but a terminal never fires. Put it in
+your vimrc, or in a `-c` argument, which runs after the vimrc and so also lets
+`<leader>` follow your 'mapleader'.
 
 The same mapping with an argument, or from a place where a mapping cannot ask
 for one: >

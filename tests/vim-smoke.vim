@@ -54,6 +54,12 @@ try
   assert_equal(3, line('.'), 'DexterDef cword line')
   assert_equal(5, col('.'), 'DexterDef cword column')
 
+  # the <Plug> a user maps, driven the way a mapping is
+  cursor(10, 9)  # on `alpha`, whose four occurrences the previous list lacks
+  execute "normal \<Plug>(dexter-refs)"
+  assert_equal(4, len(getqflist()), '<Plug>(dexter-refs)')
+  win_gotoid(srcwin)
+
   # a name that occurs once
   dexter#Refs('lonely')
   assert_equal(['a.c:18:12'], Coords(getqflist()), 'single occurrence')
