@@ -4,8 +4,11 @@
 tree-sitter into name and reference records, and writes one index segment per
 file. `dexter def`, `refs` and `callers` read those segments and print the
 records whose attribute the command selects: definitions, every occurrence, or
-call sites. `dexter assign` and the Vim glue are still to come. The stages and
-their decisions are in [PLAN.md](PLAN.md).
+call sites. The Vim glue ships in `etc/vim/` (`plugin/`, `autoload/`, `doc/`):
+`'tagfunc'` drives `def` for `Ctrl+]`, `refs` and `callers` fill the quickfix
+list, and `dexter sync` runs on save and once for a query that finds no index.
+`dexter assign` and `dexter highlight` are still to come. The stages and their
+decisions are in [PLAN.md](PLAN.md).
 
 ## Unity build
 
@@ -112,7 +115,7 @@ fast path (the listing walk is the fallback) and the index's `lock` file.
 | raw `os_open`/`os_read`/`os_pread` (partial segment reads) | query stage: the queries read whole segments with `os_read_file` for now |
 | `os_exit` (a fatal path that must flush first) | with that path |
 | `dexter assign`, naming the *calling function* of a call site | later: the scope field, see PLAN.md |
-| the Vim glue | next stage |
+| the generated highlight keyword list | later: `dexter highlight`, see PLAN.md |
 
 ## Conventions
 
@@ -143,6 +146,14 @@ when something failed.
 | --- | --- |
 | `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the usage text and the C extraction, all over a fake platform |
 | `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, plus end-to-end `sync` and the `def`/`refs`/`callers` queries, so `make -j test` is safe |
+
+`tests/vim-smoke.sh` (the phony `vim-test`, part of `test`) runs the glue in a
+headless Vim over a fixture project: the `FileType` autocmd, `'tagfunc'`
+navigation through a lazy first sync, the `refs` and `callers` quickfix entries,
+a diagnostic that is not a hit, and the sync on save. It pins Vim's own
+behaviour — `systemlist()` merging stderr, `tagfunc` `cmd` coordinates — so a
+query change that breaks the glue is caught here. Without `vim` it prints one
+note and exits 0: the core does not depend on it.
 
 Prefer the fake platform; reach for `posix-test` only for what only the real
 syscalls show (kinds, `lstat`, I/O errors, listing).

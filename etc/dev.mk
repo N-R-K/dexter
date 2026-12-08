@@ -11,7 +11,7 @@ DEBUG = -O0 -g3 -DDEBUG -fsanitize=address,undefined -fsanitize-trap=undefined -
 # one target per suite, so `make -j test` runs them together
 SUITES = tests/test tests/posix-test
 
-.PHONY: test lint dev-clean smoke $(addsuffix .run,$(SUITES))
+.PHONY: test lint dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
 
 dexter-debug: $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
@@ -24,7 +24,7 @@ tests/posix-test: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
 
 # the first suite runs the core over a fake platform, the second the real POSIX
 # seam against a temporary directory of its own, so -j is safe
-test: $(addsuffix .run,$(SUITES)) smoke
+test: $(addsuffix .run,$(SUITES)) smoke vim-test
 
 # one rule for all of them: make skips implicit rule search for a .PHONY target,
 # so a plain `%.run: %` would quietly run nothing
@@ -41,6 +41,11 @@ smoke: dexter-debug
 	"usage: dexter"*) ;; \
 	*) echo "FAIL smoke: no usage text on stderr"; exit 1;; \
 	esac
+
+# the glue in etc/vim is Vim9script, so its check is a headless Vim rather than
+# a compiler; without vim on the box the script prints its one note and exits 0
+vim-test: dexter-debug
+	@./tests/vim-smoke.sh ./dexter-debug
 
 # Reminders the compiler cannot give, over the change at hand: a clean run is
 # silent, and whatever it prints is worth acting on before a commit

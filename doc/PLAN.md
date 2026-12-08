@@ -17,6 +17,7 @@ Constraints: C11 + NRK style, fast fresh indexing (multi-core), fast Vim startup
   - Fit: gives syntax trees, but **no symbol index / xref DB**; index/query/storage still our problem. Vim 9 has no native tree-sitter runtime, so integration is an external CLI anyway.
 - **quicktags (read/built attempt):** public-domain ~16k LOC ctags-compatible C/C++/Fortran tagger; NRK-adjacent arena style but C++ subset. Emits **definitions/tags only** — no reference tags, no callers, no xref (spec `EX-6`; no xref/json output). Forking solves defs/highlight, not callers/occurrences.
 - **cscope model:** covers defs + calls/callers + symbol occurrences (+ assignments) in one DB — maps directly to the 3 required bindings; ctags/quicktags do not.
+- **Vim (9.2, Alpine, +job +channel +vim9script), probed for the glue:** no `jobwait()`, so `job_start()` is asynchronous only. `systemlist()` takes no `cwd` argument, merges a child's stderr into stdout, runs a **List** argument as argv with no shell, reports the status in `v:shell_error`, and hands back `''` rather than `[]` when the command prints nothing. A `tagfunc` entry's `cmd` may be any Ex command — `call cursor(l, c)` lands exactly on that line and column — returning `v:null` falls back to the standard `'tags'` lookup, and window-local `:lcd` with a restore in `finally` is safe inside one. `job_start()` accepts `{'cwd': dir}`.
 
 Implication: the real choice is a cscope-like C indexer (defs+refs+callers, C-only, NRK-native) vs a tree-sitter-backed indexer (better parse fidelity, but non-NRK allocator/global lifetime + big generated grammar/runtime, and we still build index/query). tree-sitter is viable only if confined behind a boundary and treated as an internal impl detail.
 
@@ -218,8 +219,9 @@ coordinates.
 ### Deferred
 
 zstd compression. Hash-based staleness checking. A parked thread pool, if job rate ever
-demands one (see above). Everything Vim-side: the `tagfunc`/`system()` glue, cold-start
-query behaviour, the generated highlight keyword list, and the daemon.
+demands one (see above). Vim-side, the generated highlight keyword list
+(`dexter highlight`) and the daemon are what is left; the `tagfunc`/quickfix glue
+and the cold-start query behaviour landed in `etc/vim/`.
 
 - **Scope/namespace on the record:** the `SEG_FORMAT=2` record is
   `{i32 name offset, u32 line, u16 col, u8 kind, u8 attr}` — no scope field, so
@@ -296,6 +298,6 @@ that grammar's `parser.c`, not by changing code.
 ## Not investigated (next decisions)
 
 - **Query model:** the three answers are one read path over the record's `attr` mask (see "Query (`def`, `refs`, `callers`)"); `assign` is one more mask bit; naming the calling function and member/namespace resolution still need the scope/namespace fields above; exact output shape for quickfix/highlight.
-- **Vim9script glue:** smallest interface (CLI queries? socket? tags-like?) to drive the 3 bindings + lazy startup + highlight sourcing.
+- **Vim highlighting:** the generated keyword list is the one piece of the old cscope setup with no answer yet. The navigation interface itself is decided and built: one-shot CLI queries, `'tagfunc'` for definitions, the quickfix list for `refs`/`callers`, all in `etc/vim/`.
 - **C++ specifics:** the extraction schema was validated on C; qualified names, classes
   and templates will test the query side.

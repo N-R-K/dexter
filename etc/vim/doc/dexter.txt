@@ -1,0 +1,99 @@
+*dexter.txt*	Go to definition, occurrences and callers with the dexter CLI
+
+==============================================================================
+CONTENTS						*dexter* *dexter-contents*
+
+	1. Introduction		|dexter-intro|
+	2. Install		|dexter-install|
+	3. Options		|dexter-options|
+	4. Commands		|dexter-commands|
+	5. Mappings		|dexter-mappings|
+
+==============================================================================
+1. INTRODUCTION						*dexter-intro*
+
+dexter indexes C sources with tree-sitter and answers three questions: the
+definition of a name, every occurrence of a name, and the callers of a
+function. This plugin drives it from Vim:
+
+- `Ctrl+]` goes to a definition, through 'tagfunc'.
+- `:DexterRefs` fills the quickfix list with every occurrence.
+- `:DexterCallers` fills it with the call sites.
+
+The index is rebuilt by `dexter sync`: in the background on every save, and
+once by the first query in a project that has none.
+
+==============================================================================
+2. INSTALL					*dexter-install*
+
+The plugin ships in the dexter tree as `etc/vim/`; copy it by hand. With a
+flat `~/.vim`: >
+
+	cp -r etc/vim/{plugin,autoload,doc} ~/.vim/
+	vim -c 'helptags ~/.vim/doc'
+
+or as a package, which keeps it in one directory: >
+
+	mkdir -p ~/.vim/pack/dexter/start
+	cp -r etc/vim ~/.vim/pack/dexter/start/dexter
+
+Requires Vim 9.0 or later with `+job` and `+channel`. NOTE: the dexter binary
+must be on `$PATH`, or |g:dexter_cmd| must hold its path; queries run with the
+process cwd at the buffer's directory, so a relative path will not do.
+
+==============================================================================
+3. OPTIONS					*dexter-options*
+
+						*g:dexter_cmd*
+The dexter program to run. Default: `'dexter'`.
+
+						*g:dexter_sync*
+When 1, a save of an indexed file (`.c .h .cc .cpp .cxx .hh .hpp .hxx`) starts
+`dexter sync -q` in the background, and a query that finds no index syncs once
+in the foreground and asks again. When 0, only |:DexterSync| indexes.
+Default: 1.
+
+						*g:dexter_root*
+When non-empty, passed to dexter as `--root DIR`: the project root that dexter
+resolves the index from. Empty means dexter walks up from the buffer's
+directory, as `dexter sync` did. Default: `''`.
+
+==============================================================================
+4. COMMANDS					*dexter-commands*
+
+						*:DexterDef*
+:DexterDef NAME		Jump to the definition of NAME. Without NAME the word
+			under the cursor is used. See |g:dexter_cmd|.
+
+						*:DexterRefs*
+:DexterRefs [NAME]	Every occurrence of NAME (or of the word under the
+			cursor) in the quickfix list, and open it.
+
+						*:DexterCallers*
+:DexterCallers [NAME]	The call sites of NAME (or of the word under the
+			cursor) in the quickfix list, and open it.
+
+						*:DexterSync*
+:DexterSync		Rebuild the index of the current buffer's project,
+			in the foreground.
+
+NOTE: |:DexterRefs| and |:DexterCallers| take the name under the cursor and
+the project root from the current buffer, so run them from a source buffer:
+from the quickfix window there is neither a word nor a directory.
+
+==============================================================================
+5. MAPPINGS					*dexter-mappings*
+
+Nothing is mapped by default. The plugin defines <Plug> mappings, and these
+are the keys the dexter author uses, the ones the old cscope setup had: >
+
+	nnoremap <c-\>g <Plug>(dexter-def)
+	nnoremap <c-\>s <Plug>(dexter-refs)
+	nnoremap <c-\>c <Plug>(dexter-callers)
+
+The same mapping with an argument, or from a place where a mapping cannot ask
+for one: >
+
+	nnoremap <leader>d :DexterDef <C-r><C-w><CR>
+
+ vim:tw=78:ts=8:ft=help:norl:
