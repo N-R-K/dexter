@@ -283,7 +283,16 @@ test_hash_hex(void)
 	CHECK(a == b);
 	CHECK(a != c);
 
+	// chibihash64 v2 reference values (seed 0x67), one per length branch
 	u8 buf[16];
+	check_str(hex_u64(buf, str_hash(S(""))), S("B9CB361DFB5F5F0E"));
+	check_str(hex_u64(buf, str_hash(S("a"))), S("E6288B3DDA834A19"));
+	check_str(hex_u64(buf, str_hash(S("hello"))), S("18DE9AE6AE6086C0"));
+	check_str(hex_u64(buf, str_hash(S("abcdefgh"))), S("6CC413201C472BAA"));
+	check_str(hex_u64(buf, str_hash(S("0123456789abcdef0123456789abcdef"))),
+	          S("394AB99DC5E1C811"));
+	check_str(hex_u64(buf, str_hash(S("0123456789abcdef0123456789abcdefg"))),
+	          S("0B3C5B53C7A01340"));
 	check_str(hex_u64(buf, 0xdeadbeefULL), S("00000000DEADBEEF"));
 }
 

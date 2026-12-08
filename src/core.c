@@ -527,23 +527,7 @@ vec__grow(Arena *a, void *data, Size *cap, Size elemsize, Size align)
 	(V)->data + (V)->len++ \
 )
 
-//// hash / hex
-
-static u64
-str_hash(Str s)
-{
-	ASSERT_VALID_STR(s);
-	u64 h = 55555;
-	for (Size i = 0; i < s.len; ++i) {
-		h ^= s.s[i];
-		h *= 1111111111111111111u;
-	}
-	h ^= (u64)s.len;
-	h *= 1111111111111111111u;
-	h ^= h >> 33;
-	return h;
-}
-
+//// hex
 static Str
 hex_u64(u8 out[16], u64 x)
 {
@@ -649,6 +633,64 @@ static i64
 load_i64le(const u8 *p)
 {
 	return (i64)load_u64le(p);
+}
+
+//// chibihash64 v2
+
+static u64
+rotl64(u64 x, int n)
+{
+	return (x << n) | (x >> (-n & 63));
+}
+
+static u64
+str_hash(Str s)
+{
+	ASSERT_VALID_STR(s);
+	u8 *p = s.s;
+	Size l = s.len;
+
+	const u64 K = UINT64_C(0x2B7E151628AED2A7); // digits of e
+	u64 seed = 0x67;
+	u64 seed2 = rotl64(seed-K, 15) + rotl64(seed-K, 47);
+	u64 h[4] = { seed, seed+K, seed2, seed2+(K*K^K) };
+
+	for (; l >= 32; l -= 32) {
+		for (int i = 0; i < 4; ++i, p += 8) {
+			u64 stripe = load_u64le(p);
+			h[i] = (stripe + h[i]) * K;
+			h[(i+1)&3] += rotl64(stripe, 27);
+		}
+	}
+
+	for (; l >= 8; l -= 8, p += 8) {
+		h[0] ^= load_u32le(p+0); h[0] *= K;
+		h[1] ^= load_u32le(p+4); h[1] *= K;
+	}
+
+	if (l >= 4) {
+		h[2] ^= load_u32le(p);
+		h[3] ^= load_u32le(p + l - 4);
+	} else if (l > 0) {
+		h[2] ^= p[0];
+		h[3] ^= p[l/2] | ((u64)p[l-1] << 8);
+	}
+
+	h[0] += rotl64(h[2] * K, 31) ^ (h[2] >> 31);
+	h[1] += rotl64(h[3] * K, 31) ^ (h[3] >> 31);
+	h[0] *= K; h[0] ^= h[0] >> 31;
+	h[1] += h[0];
+
+	u64 x = (u64)s.len * K;
+	x ^= rotl64(x, 29);
+	x += seed;
+	x ^= h[1];
+
+	x ^= rotl64(x, 15) ^ rotl64(x, 42);
+	x *= K;
+	x ^= rotl64(x, 13) ^ rotl64(x, 31);
+
+	return x;
 }
 
 //// cli
