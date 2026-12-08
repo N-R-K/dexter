@@ -33,4 +33,7 @@ augroup dexter
   endif
   # the string form resolves the autoload function on first use
   autocmd FileType c,cpp setlocal tagfunc=dexter#Def
+  # the quickfix window has no file of its own: its entries name theirs, so a
+  # definition can be asked for from the list as well as from a source buffer
+  autocmd FileType qf setlocal tagfunc=dexter#Def
 augroup END

@@ -77,12 +77,12 @@ directory, as `dexter sync` did. Default: `''`.
 :DexterSync		Rebuild the index of the current buffer's project,
 			in the foreground.
 
-NOTE: |:DexterDef|, |:DexterRefs| and |:DexterCallers| take the name from the
-word under the cursor and the project root from the buffer's file. In the
-quickfix window the word is the one under the cursor in the listed line and the
-file is the one that entry points at, so a list can be browsed and asked about
-further: put the cursor on a name inside a listed line and use
-|<Plug>(dexter-callers)|.
+NOTE: |:DexterRefs| and |:DexterCallers| take the name from the word under the
+cursor and the project root from the buffer's file. In the quickfix window the
+cursor comes to rest on the entry's file name rather than on the listed line, so
+both come from the entry under it instead: a list can be browsed, its entries'
+callers asked for with |<Plug>(dexter-callers)|, and a definition with
+|:DexterDef|.
 
 ==============================================================================
 5. MAPPINGS					*dexter-mappings*

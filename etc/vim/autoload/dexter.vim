@@ -20,9 +20,22 @@ def Argv(args: list<string>): list<string>
   return root == '' ? [Cmd()] + args : [Cmd(), args[0], '--root', root] + args[1 :]
 enddef
 
+# the name a query runs on when none is given: the word under the cursor, or in
+# the quickfix window the name of the entry under it, since the cursor there
+# rests on the entry's file name and not on the listed line. The recorded column
+# is 1-based and points at the name in that line
+def Word(): string
+  var entries = getqflist()
+  var i = line('.') - 1
+  if &buftype == 'quickfix' && i >= 0 && i < len(entries)
+    return matchstr(strpart(entries[i].text, entries[i].col - 1), '^\k\+')
+  endif
+  return expand('<cword>')
+enddef
+
 # the file a query belongs to: the current buffer, or the quickfix entry under
-# the cursor when the query is typed in the quickfix window, which has neither a
-# directory of its own nor a name to look up
+# the cursor when the query is typed in the quickfix window, which has no
+# directory of its own
 def File(): string
   var entries = getqflist()
   if &buftype == 'quickfix' && line('.') <= len(entries)
@@ -121,10 +134,11 @@ export def SyncHere()
   Sync(dir)
 enddef
 
-# :DexterDef jumps through 'tagfunc' exactly as Ctrl+] does; an empty NAME is the
-# word under the cursor, which `:tag` with no argument would not see
+# :DexterDef goes through 'tagfunc' as Ctrl+] does, so Vim opens the file the
+# definition is in; an empty NAME would make `:tag` pop the tag stack, so the
+# word under the cursor is spelled out here
 export def DefCmd(name: string)
-  var n = name == '' ? expand('<cword>') : name
+  var n = name == '' ? Word() : name
   if n == ''
     echomsg 'dexter: no name under the cursor'
     return
@@ -163,7 +177,7 @@ enddef
 # :DexterRefs and :DexterCallers: the hits are the quickfix list. With no hits
 # the previous list stays, so a mistyped name does not lose the last one.
 def Qf(cmd: string, name: string)
-  var n = name == '' ? expand('<cword>') : name
+  var n = name == '' ? Word() : name
   if n == ''
     echomsg 'dexter: no name under the cursor'
     return
