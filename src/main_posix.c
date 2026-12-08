@@ -8,11 +8,17 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdio.h> // rename
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 // every primitive below is a stateless syscall, so there is no state to hold
 // yet; it grows when one needs a handle or a flag of its own
@@ -284,6 +290,157 @@ os_mkdir(Os *os, Arena scratch, Str path)
 		}
 	}
 	return (OsErr){ .ok = true };
+}
+
+static OsSpawn
+os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
+{
+	(void)os;
+	OsSpawn ret = {0};
+	Arena scratch = *a;
+	if (nargs <= 0) {
+		ret.err = S("empty argv");
+		return ret;
+	}
+
+	char **cargv = malloc(((size_t)nargs + 1) * sizeof(char *));
+	if (!cargv) {
+		ret.err = S("out of memory");
+		return ret;
+	}
+	for (Size i = 0; i < nargs; ++i) {
+		cargv[i] = str_to_cstr(argv[i], &scratch);
+	}
+	cargv[nargs] = NULL;
+
+	int pipefd[2];
+	if (pipe(pipefd) != 0) {
+		free(cargv);
+		ret.err = err_text(errno);
+		return ret;
+	}
+
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	posix_spawn_file_actions_adddup2(&actions, pipefd[1], 1);
+	posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+	if (pipefd[0] != 1 && pipefd[0] != 2) {
+		posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+	}
+	if (pipefd[1] != 1 && pipefd[1] != 2) {
+		posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+	}
+
+	pid_t pid = -1;
+	int sp = posix_spawnp(&pid, cargv[0], &actions, NULL, cargv, environ);
+	posix_spawn_file_actions_destroy(&actions);
+	free(cargv);
+	close(pipefd[1]);
+	if (sp != 0) {
+		close(pipefd[0]);
+		ret.err = err_text(sp);
+		return ret;
+	}
+
+	Size cap = 4096;
+	u8 *buf = malloc((size_t)cap);
+	Size len = 0;
+	if (!buf) {
+		close(pipefd[0]);
+		(void)waitpid(pid, NULL, 0);
+		ret.err = S("out of memory");
+		return ret;
+	}
+	for (;;) {
+		if (len == cap) {
+			Size ncap = cap * 2;
+			u8 *nb = realloc(buf, (size_t)ncap);
+			if (!nb) {
+				free(buf);
+				close(pipefd[0]);
+				(void)waitpid(pid, NULL, 0);
+				ret.err = S("out of memory");
+				return ret;
+			}
+			buf = nb;
+			cap = ncap;
+		}
+		ssize_t n = read(pipefd[0], buf + len, (size_t)(cap - len));
+		if (n < 0 && errno == EINTR) {
+			continue;
+		}
+		if (n < 0) {
+			free(buf);
+			close(pipefd[0]);
+			(void)waitpid(pid, NULL, 0);
+			ret.err = err_text(errno);
+			return ret;
+		}
+		if (n == 0) {
+			break;
+		}
+		len += (Size)n;
+	}
+	close(pipefd[0]);
+
+	int status = 0;
+	for (;;) {
+		pid_t w = waitpid(pid, &status, 0);
+		if (w < 0 && errno == EINTR) {
+			continue;
+		}
+		if (w < 0) {
+			free(buf);
+			ret.err = err_text(errno);
+			return ret;
+		}
+		break;
+	}
+
+	Str out = { arena_array(a, u8, len), len };
+	for (Size i = 0; i < len; ++i) {
+		out.s[i] = buf[i];
+	}
+	free(buf);
+
+	if (WIFEXITED(status)) {
+		ret.status = CAST(i32, WEXITSTATUS(status));
+	} else if (WIFSIGNALED(status)) {
+		ret.status = CAST(i32, 128 + WTERMSIG(status));
+	} else {
+		ret.status = 1;
+	}
+	ret.out = out;
+	ret.ok = true;
+	return ret;
+}
+
+static OsLock
+os_lock(Os *os, Arena scratch, Str path)
+{
+	(void)os;
+	OsLock ret = {0};
+	int fd = open(str_to_cstr(path, &scratch), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		ret.code = OS_LOCK_FAIL;
+		ret.err = err_text(errno);
+		return ret;
+	}
+	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		int e = errno;
+		close(fd);
+		if (e == EWOULDBLOCK || e == EAGAIN) {
+			ret.code = OS_LOCK_BUSY;
+			ret.err = S("already locked");
+		} else {
+			ret.code = OS_LOCK_FAIL;
+			ret.err = err_text(e);
+		}
+		return ret;
+	}
+	ret.fd = CAST(iptr, fd);
+	ret.code = OS_LOCK_OK;
+	return ret;
 }
 
 //// startup

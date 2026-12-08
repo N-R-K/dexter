@@ -173,6 +173,384 @@ main(void)
 	CHECK(!w.ok);
 	CHECK(w.err.len > 0);
 
+	// os_spawn captures stdout and reports exit status
+	{
+		Arena s = fresh_arena();
+		Str argv[] = { S("sh"), S("-c"), S("printf 'a\\nb\\n'") };
+		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		CHECK(sp.ok);
+		CHECK(sp.status == 0);
+		check_str(sp.out, S("a\nb\n"));
+	}
+	{
+		Arena s = fresh_arena();
+		Str argv[] = { S("sh"), S("-c"), S("exit 3") };
+		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		CHECK(sp.ok);
+		CHECK(sp.status == 3);
+	}
+	{
+		Arena s = fresh_arena();
+		Str argv[] = { S("/no/such/command-definitely") };
+		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		CHECK(!sp.ok);
+	}
+
+	// os_lock: busy then relock after close
+	{
+		Arena s = fresh_arena();
+		Str lock_path = under(&s, "dir/lock");
+		OsLock l1 = os_lock(&os, s, lock_path);
+		CHECK(l1.code == OS_LOCK_OK);
+		OsLock l2 = os_lock(&os, s, lock_path);
+		CHECK(l2.code == OS_LOCK_BUSY);
+		CHECK(os_close(&os, l1.fd).ok);
+		OsLock l3 = os_lock(&os, s, lock_path);
+		CHECK(l3.code == OS_LOCK_OK);
+		CHECK(os_close(&os, l3.fd).ok);
+		os_unlink(&os, s, lock_path);
+	}
+
+	// end-to-end sync
+	{
+		char proj_c[ROOT_MAX + 32];
+		char proj_src_c[ROOT_MAX + 32];
+		char cache_c[ROOT_MAX + 32];
+		char a_c_path[ROOT_MAX + 64];
+		char b_h_path[ROOT_MAX + 64];
+		char note_path[ROOT_MAX + 64];
+		char outpath_c[ROOT_MAX + 64];
+		snprintf(proj_c, sizeof(proj_c), "%s/proj", root);
+		snprintf(proj_src_c, sizeof(proj_src_c), "%s/proj/src", root);
+		snprintf(cache_c, sizeof(cache_c), "%s/cache", root);
+		snprintf(a_c_path, sizeof(a_c_path), "%s/proj/src/a.c", root);
+		snprintf(b_h_path, sizeof(b_h_path), "%s/proj/src/b.h", root);
+		snprintf(note_path, sizeof(note_path), "%s/proj/note.txt", root);
+
+		CHECK(mkdir(proj_c, 0700) == 0);
+		CHECK(mkdir(proj_src_c, 0700) == 0);
+		CHECK(mkdir(cache_c, 0700) == 0);
+		{
+			int fd = open(a_c_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, "int a;\n", 7) == 7);
+			close(fd);
+		}
+		{
+			int fd = open(b_h_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, "#define B 1\n", 12) == 12);
+			close(fd);
+		}
+		{
+			int fd = open(note_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, "ignore\n", 7) == 7);
+			close(fd);
+		}
+
+		Str proj = str_from_cstr(proj_c);
+		Str cache = str_from_cstr(cache_c);
+
+		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out.txt", root);
+		{
+			Arena s1 = fresh_arena();
+			Str proj1 = str_dup(&s1, proj);
+			Str cache1 = str_dup(&s1, cache);
+			AppCtx ctx = {0};
+			ctx.mem = s1;
+			ctx.cwd = proj1;
+			ctx.env.XDG_CACHE_HOME = cache1;
+			ctx.ncpu = 1;
+			Str args1[] = { S("sync"), S("--root"), proj1 };
+			ctx.args = args1;
+			ctx.nargs = ARRLEN(args1);
+
+			int saved = dup(1);
+			CHECK(saved >= 0);
+			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s1 = fresh_arena();
+			OsFile out1 = os_read_file(&os, &s1, str_from_cstr(outpath_c));
+			CHECK(out1.ok);
+			CHECK(str_index_str(out1.text, S("indexed src/a.c"), 0x0) >= 0);
+			CHECK(str_index_str(out1.text, S("indexed src/b.h"), 0x0) >= 0);
+			CHECK(str_index_str(out1.text, S("files=2 indexed=2"), 0x0) >= 0);
+		}
+		{
+			Arena s1 = fresh_arena();
+			Str proj1 = str_dup(&s1, proj);
+			Str cache1 = str_dup(&s1, cache);
+			Str index_dir = sync_index_dir(&s1, cache1, proj1);
+			Str seg_dir = path_join(&s1, index_dir, S("seg"));
+			OsListing segs = os_listing(&os, &s1, seg_dir);
+			CHECK(segs.ok);
+			Size seg_count = 0;
+			for (Size i = 0; i < segs.len; ++i) {
+				if (str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
+					seg_count++;
+				}
+			}
+			CHECK(seg_count == 2);
+		}
+
+		/* rerun -> skipped */
+		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out2.txt", root);
+		{
+			Arena s2 = fresh_arena();
+			Str proj2 = str_dup(&s2, proj);
+			Str cache2 = str_dup(&s2, cache);
+			AppCtx ctx2 = {0};
+			ctx2.mem = s2;
+			ctx2.cwd = proj2;
+			ctx2.env.XDG_CACHE_HOME = cache2;
+			ctx2.ncpu = 1;
+			Str args2[] = { S("sync"), S("--root"), proj2 };
+			ctx2.args = args2;
+			ctx2.nargs = ARRLEN(args2);
+			int saved = dup(1);
+			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx2);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s2 = fresh_arena();
+			OsFile out2 = os_read_file(&os, &s2, str_from_cstr(outpath_c));
+			CHECK(out2.ok);
+			CHECK(str_index_str(out2.text, S("skipped=2"), 0x0) >= 0);
+			CHECK(str_index_str(out2.text, S("indexed=0"), 0x0) >= 0);
+		}
+
+		/* change a.c */
+		{
+			int fd = open(a_c_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, "int a = 1;\n", 11) == 11);
+			close(fd);
+		}
+		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out3.txt", root);
+		{
+			Arena s3 = fresh_arena();
+			Str proj3 = str_dup(&s3, proj);
+			Str cache3 = str_dup(&s3, cache);
+			AppCtx ctx3 = {0};
+			ctx3.mem = s3;
+			ctx3.cwd = proj3;
+			ctx3.env.XDG_CACHE_HOME = cache3;
+			ctx3.ncpu = 1;
+			Str args3[] = { S("sync"), S("--root"), proj3 };
+			ctx3.args = args3;
+			ctx3.nargs = ARRLEN(args3);
+			int saved = dup(1);
+			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx3);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s3 = fresh_arena();
+			OsFile out3 = os_read_file(&os, &s3, str_from_cstr(outpath_c));
+			CHECK(out3.ok);
+			CHECK(str_index_str(out3.text, S("indexed=1"), 0x0) >= 0);
+		}
+
+		/* remove b.h */
+		CHECK(unlink(b_h_path) == 0);
+		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out4.txt", root);
+		{
+			Arena s4 = fresh_arena();
+			Str proj4 = str_dup(&s4, proj);
+			Str cache4 = str_dup(&s4, cache);
+			AppCtx ctx4 = {0};
+			ctx4.mem = s4;
+			ctx4.cwd = proj4;
+			ctx4.env.XDG_CACHE_HOME = cache4;
+			ctx4.ncpu = 1;
+			Str args4[] = { S("sync"), S("--root"), proj4 };
+			ctx4.args = args4;
+			ctx4.nargs = ARRLEN(args4);
+			int saved = dup(1);
+			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx4);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s4 = fresh_arena();
+			OsFile out4 = os_read_file(&os, &s4, str_from_cstr(outpath_c));
+			CHECK(out4.ok);
+			CHECK(str_index_str(out4.text, S("removed=1"), 0x0) >= 0);
+		}
+		{
+			Arena s4 = fresh_arena();
+			Str proj4 = str_dup(&s4, proj);
+			Str cache4 = str_dup(&s4, cache);
+			Str index_dir = sync_index_dir(&s4, cache4, proj4);
+			Str seg_dir = path_join(&s4, index_dir, S("seg"));
+			OsListing segs2 = os_listing(&os, &s4, seg_dir);
+			CHECK(segs2.ok);
+			Size seg_count = 0;
+			for (Size i = 0; i < segs2.len; ++i) {
+				if (str_match(segs2.data[i].name, S(".seg"), STR_TAIL)) {
+					seg_count++;
+				}
+			}
+			CHECK(seg_count == 1);
+		}
+
+		/* quiet */
+		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out6.txt", root);
+		{
+			Arena s6 = fresh_arena();
+			Str proj6 = str_dup(&s6, proj);
+			Str cache6 = str_dup(&s6, cache);
+			AppCtx ctx6 = {0};
+			ctx6.mem = s6;
+			ctx6.cwd = proj6;
+			ctx6.env.XDG_CACHE_HOME = cache6;
+			ctx6.ncpu = 1;
+			Str args6[] = { S("sync"), S("-q"), S("--root"), proj6 };
+			ctx6.args = args6;
+			ctx6.nargs = ARRLEN(args6);
+			int saved = dup(1);
+			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(outfd >= 0);
+			CHECK(dup2(outfd, 1) >= 0);
+			close(outfd);
+			int status = dexter_run(&os, &ctx6);
+			fflush(stdout);
+			CHECK(dup2(saved, 1) >= 0);
+			close(saved);
+			CHECK(status == 0);
+		}
+		{
+			Arena s6 = fresh_arena();
+			OsFile out6 = os_read_file(&os, &s6, str_from_cstr(outpath_c));
+			CHECK(out6.ok);
+			CHECK(out6.text.len == 0);
+		}
+
+		/* deleted-but-tracked source: git ls-files still lists it */
+		{
+			char gproj_c[ROOT_MAX + 64];
+			char gcache_c[ROOT_MAX + 64];
+			char gsrc_c[ROOT_MAX + 64];
+			char ga_c[ROOT_MAX + 96];
+			snprintf(gproj_c, sizeof(gproj_c), "%s/gproj", root);
+			snprintf(gcache_c, sizeof(gcache_c), "%s/gcache", root);
+			snprintf(gsrc_c, sizeof(gsrc_c), "%s/gproj/src", root);
+			snprintf(ga_c, sizeof(ga_c), "%s/gproj/src/a.c", root);
+			CHECK(mkdir(gproj_c, 0700) == 0);
+			CHECK(mkdir(gsrc_c, 0700) == 0);
+			CHECK(mkdir(gcache_c, 0700) == 0);
+			{
+				int fd = open(ga_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+				CHECK(fd >= 0);
+				CHECK(write(fd, "int a;\n", 7) == 7);
+				close(fd);
+			}
+			{
+				Arena sg = fresh_arena();
+				Str argv0[] = { S("git"), S("-C"), str_from_cstr(gproj_c), S("init"), S("-q") };
+				OsSpawn sp = os_spawn(&os, &sg, argv0, ARRLEN(argv0));
+				CHECK(sp.ok && sp.status == 0);
+				Str argv1[] = { S("git"), S("-C"), str_from_cstr(gproj_c), S("add"), S("src/a.c") };
+				sp = os_spawn(&os, &sg, argv1, ARRLEN(argv1));
+				CHECK(sp.ok && sp.status == 0);
+			}
+
+			snprintf(outpath_c, sizeof(outpath_c), "%s/gproj/out1.txt", root);
+			{
+				Arena sg = fresh_arena();
+				Str gproj = str_dup(&sg, str_from_cstr(gproj_c));
+				Str gcache = str_dup(&sg, str_from_cstr(gcache_c));
+				AppCtx ctx = {0};
+				ctx.mem = sg; ctx.cwd = gproj; ctx.env.XDG_CACHE_HOME = gcache; ctx.ncpu = 1;
+				Str args[] = { S("sync"), S("--root"), gproj };
+				ctx.args = args; ctx.nargs = ARRLEN(args);
+				int saved = dup(1);
+				int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+				CHECK(outfd >= 0);
+				CHECK(dup2(outfd, 1) >= 0);
+				close(outfd);
+				int status = dexter_run(&os, &ctx);
+				fflush(stdout);
+				CHECK(dup2(saved, 1) >= 0);
+				close(saved);
+				CHECK(status == 0);
+			}
+
+			CHECK(unlink(ga_c) == 0);
+
+			snprintf(outpath_c, sizeof(outpath_c), "%s/gproj/out2.txt", root);
+			{
+				Arena sg = fresh_arena();
+				Str gproj = str_dup(&sg, str_from_cstr(gproj_c));
+				Str gcache = str_dup(&sg, str_from_cstr(gcache_c));
+				AppCtx ctx = {0};
+				ctx.mem = sg; ctx.cwd = gproj; ctx.env.XDG_CACHE_HOME = gcache; ctx.ncpu = 1;
+				Str args[] = { S("sync"), S("--root"), gproj };
+				ctx.args = args; ctx.nargs = ARRLEN(args);
+				int saved = dup(1);
+				int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+				CHECK(outfd >= 0);
+				CHECK(dup2(outfd, 1) >= 0);
+				close(outfd);
+				int status = dexter_run(&os, &ctx);
+				fflush(stdout);
+				CHECK(dup2(saved, 1) >= 0);
+				close(saved);
+				CHECK(status == 0);
+			}
+			{
+				Arena sg = fresh_arena();
+				OsFile out = os_read_file(&os, &sg, str_from_cstr(outpath_c));
+				CHECK(out.ok);
+				CHECK(str_index_str(out.text, S("errors=0"), 0x0) >= 0);
+				CHECK(str_index_str(out.text, S("removed=1"), 0x0) >= 0);
+
+				Str gproj = str_dup(&sg, str_from_cstr(gproj_c));
+				Str gcache = str_dup(&sg, str_from_cstr(gcache_c));
+				Str index_dir = sync_index_dir(&sg, gcache, gproj);
+				Str seg_dir = path_join(&sg, index_dir, S("seg"));
+				OsListing segs = os_listing(&os, &sg, seg_dir);
+				CHECK(segs.ok);
+				Size seg_count = 0;
+				for (Size i = 0; i < segs.len; ++i) {
+					if (str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
+						seg_count++;
+					}
+				}
+				CHECK(seg_count == 0);
+			}
+		}
+	}
+
 	// clean up what the cases made, then the directory itself
 	os_unlink(&os, a, empty);
 	os_unlink(&os, a, big);

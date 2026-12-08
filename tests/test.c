@@ -5,11 +5,13 @@
 // The fake platform: os_write captures what the core prints (fd 2 is the only
 // stream the core has), and every other primitive is a stub until a core path
 // calls it.
-enum { FAKE_CAP = 1 << 13 };
+enum { FAKE_CAP = 1 << 13, FAKE_SEG_FD = 7 };
 
 struct Os {
 	u8   capture[FAKE_CAP];
 	Size captured;
+	u8   seg[FAKE_CAP];
+	Size seg_len;
 	bool fail_write;
 };
 
@@ -22,17 +24,30 @@ oom(void)
 static OsErr
 os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
-	if (fd != 2 || os->fail_write) {
+	if (os->fail_write) {
 		return (OsErr){ .err = S("fake: write failed") };
 	}
-	if (len > FAKE_CAP - os->captured) {
-		return (OsErr){ .err = S("fake: capture full") };
+	if (fd == 2) {
+		if (len > FAKE_CAP - os->captured) {
+			return (OsErr){ .err = S("fake: capture full") };
+		}
+		for (Size i = 0; i < len; ++i) {
+			os->capture[os->captured + i] = buf[i];
+		}
+		os->captured += len;
+		return (OsErr){ .ok = true };
 	}
-	for (Size i = 0; i < len; ++i) {
-		os->capture[os->captured + i] = buf[i];
+	if (fd == FAKE_SEG_FD) {
+		if (len > FAKE_CAP - os->seg_len) {
+			return (OsErr){ .err = S("fake: segment full") };
+		}
+		for (Size i = 0; i < len; ++i) {
+			os->seg[os->seg_len + i] = buf[i];
+		}
+		os->seg_len += len;
+		return (OsErr){ .ok = true };
 	}
-	os->captured += len;
-	return (OsErr){ .ok = true };
+	return (OsErr){ .err = S("fake: write failed") };
 }
 
 static OsFile
@@ -89,6 +104,20 @@ os_mkdir(Os *os, Arena scratch, Str path)
 {
 	(void)os; (void)scratch; (void)path;
 	return (OsErr){ .err = S("fake: not implemented") };
+}
+
+static OsSpawn
+os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
+{
+	(void)os; (void)a; (void)argv; (void)nargs;
+	return (OsSpawn){ .err = S("fake: not implemented") };
+}
+
+static OsLock
+os_lock(Os *os, Arena scratch, Str path)
+{
+	(void)os; (void)scratch; (void)path;
+	return (OsLock){ .code = OS_LOCK_FAIL, .err = S("fake: not implemented") };
 }
 
 #include "harness.c"
@@ -239,12 +268,163 @@ test_usage(Arena *a)
 		"usage: dexter <command> [options]\n"
 		"\n"
 		"commands:\n"
-		"  sync    [--root DIR]   reindex the sources under DIR\n"
-		"  def     NAME           jump to the definition of NAME\n"
-		"  refs    NAME           list every occurrence of NAME\n"
-		"  callers NAME           list every caller of NAME\n"
+		"  sync    [-q] [--root DIR]   reindex the sources under DIR\n"
+		"  def     NAME                jump to the definition of NAME\n"
+		"  refs    NAME                list every occurrence of NAME\n"
+		"  callers NAME                list every caller of NAME\n"
 		"\n"
-		"no command is implemented yet\n"));
+		"only sync is implemented yet\n"));
+}
+
+static void
+test_hash_hex(void)
+{
+	u64 a = str_hash(S("hello"));
+	u64 b = str_hash(S("hello"));
+	u64 c = str_hash(S("hello!"));
+	CHECK(a == b);
+	CHECK(a != c);
+
+	u8 buf[16];
+	check_str(hex_u64(buf, 0xdeadbeefULL), S("00000000DEADBEEF"));
+}
+
+static void
+test_str_more(Arena *a)
+{
+	(void)a;
+	CHECK(str_match(S("foo.c"), S(".c"), STR_TAIL));
+	CHECK(!str_match(S("foo.cc"), S(".c"), STR_TAIL));
+	CHECK(str_cmp(S("abc"), S("abd")) < 0);
+	CHECK(str_cmp(S("abc"), S("abc")) == 0);
+	CHECK(str_cmp(S("abcd"), S("abc")) > 0);
+
+	StrPair p = str_chop(S("a/b/c"), '/', STR_REVERSE);
+	check_str(p.head, S("a/b"));
+	check_str(p.tail, S("c"));
+	CHECK(p.found);
+	check_str(path_parent(S("/a/b/c")), S("/a/b"));
+	check_str(path_parent(S("foo.c")), S("."));
+	check_str(path_parent(S("/foo.c")), S("/"));
+}
+
+static void
+test_path(Arena *a)
+{
+	check_str(path_join(a, S("/tmp"), S("x")), S("/tmp/x"));
+	check_str(path_join(a, S("/tmp/"), S("x")), S("/tmp/x"));
+
+	check_str(path_canon(a, S("/a/b"), S("c")), S("/a/b/c"));
+	check_str(path_canon(a, S("/a/b"), S("./c")), S("/a/b/c"));
+	check_str(path_canon(a, S("/a/b"), S("../c")), S("/a/c"));
+	check_str(path_canon(a, S("/a/b"), S("/x//y/./z/..")), S("/x/y"));
+	check_str(path_canon(a, S("/a/b"), S("/")), S("/"));
+}
+
+static void
+test_sort(Arena *a)
+{
+	Str s[] = { S("b"), S("a"), S("d"), S("c") };
+	sort_str(s, ARRLEN(s));
+	CHECK(str_eq(s[0], S("a")));
+	CHECK(str_eq(s[1], S("b")));
+	CHECK(str_eq(s[2], S("c")));
+	CHECK(str_eq(s[3], S("d")));
+
+	Str s2[] = { S("g"), S("a"), S("f"), S("d"), S("c"), S("b"), S("e"), S("a") };
+	sort_str(s2, ARRLEN(s2));
+	check_str(s2[0], S("a"));
+	check_str(s2[1], S("a"));
+	check_str(s2[2], S("b"));
+	check_str(s2[3], S("c"));
+	check_str(s2[4], S("d"));
+	check_str(s2[5], S("e"));
+	check_str(s2[6], S("f"));
+	check_str(s2[7], S("g"));
+
+	Rec r[] = {
+		{ 2, 10, 1, 1, 0 },
+		{ 1, 20, 2, 1, 0 },
+		{ 1, 5,  9, 1, 0 },
+		{ 1, 5,  1, 2, 0 },
+	};
+	sort_rec(r, ARRLEN(r));
+	CHECK(r[0].name == 1 && r[0].line == 5 && r[0].col == 1);
+	CHECK(r[1].name == 1 && r[1].line == 5 && r[1].col == 9);
+	CHECK(r[2].name == 1 && r[2].line == 20);
+	CHECK(r[3].name == 2);
+
+	Rec r2[9];
+	for (Size i = 0; i < ARRLEN(r2); ++i) {
+		r2[i] = (Rec){ (u32)(9 - i), (u32)(9 - i), (u16)i, 1, 0 };
+	}
+	sort_rec(r2, ARRLEN(r2));
+	for (Size i = 1; i < ARRLEN(r2); ++i) {
+		CHECK(rec_cmp(r2[i - 1], r2[i]) <= 0);
+	}
+	(void)a;
+}
+
+static void
+test_segment(Arena *a)
+{
+	Os os = {0};
+	Parsed p = {0};
+	Str names[2] = { S("bar"), S("foo") };
+	Rec recs[3] = {
+		{ 1, 30, 2, 2, 0 },
+		{ 0, 10, 1, 1, 0 },
+		{ 1, 5,  3, 2, 0 },
+	};
+	p.names = names;
+	p.nnames = 2;
+	p.recs = arena_array(a, Rec, 3);
+	for (Size i = 0; i < 3; ++i) {
+		p.recs[i] = recs[i];
+	}
+	p.nrecs = 3;
+
+	SegMeta meta = {0};
+	meta.path = S("src/main.c");
+	meta.src_size = 123;
+	meta.mtime_ns = 456;
+	meta.src_hash = str_hash(S("src"));
+	meta.path_hash = str_hash(meta.path);
+
+	Arena scratch = *a;
+	OsErr err = segment_write(&os, scratch, FAKE_SEG_FD, p, meta);
+	CHECK(err.ok);
+	CHECK(os.seg_len > SEG_HEADER_LEN);
+
+	SegHead h = segment_head((Str){ os.seg, os.seg_len });
+	CHECK(h.ok);
+	CHECK(h.format == 1);
+	CHECK(h.name_count == 2);
+	CHECK(h.rec_count == 3);
+	CHECK(h.src_size == 123);
+	CHECK(h.mtime_ns == 456);
+	CHECK(str_eq(h.path, S("src/main.c")));
+
+	Str bytes = { os.seg, os.seg_len };
+	const u8 *bp = bytes.s;
+	u32 path_len = load_u32le(bp + 16);
+	u32 names_bytes = load_u32le(bp + 28);
+	Size names_off = SEG_HEADER_LEN + (Size)path_len;
+	CHECK(str_eq((Str){ bytes.s + names_off, 3 }, S("bar")));
+	CHECK(bytes.s[names_off + 3] == 0);
+	CHECK(str_eq((Str){ bytes.s + names_off + 4, 3 }, S("foo")));
+
+	Size offs_off = names_off + (Size)names_bytes;
+	CHECK(load_u32le(bytes.s + offs_off + 0) == 0);
+	CHECK(load_u32le(bytes.s + offs_off + 4) == 4);
+
+	Size recs_off = offs_off + 2 * 4;
+	CHECK(load_u32le(bytes.s + recs_off + 0) == 0);
+	CHECK(load_u32le(bytes.s + recs_off + 12) == 4);
+	CHECK(load_u32le(bytes.s + recs_off + 16) == 5);
+	CHECK(load_u16le(bytes.s + recs_off + 20) == 3);
+	CHECK(load_u32le(bytes.s + recs_off + 24) == 4);
+	CHECK(load_u32le(bytes.s + recs_off + 28) == 30);
 }
 
 int
@@ -258,5 +438,15 @@ main(void)
 	test_out(&a);
 	a = fresh_arena();
 	test_usage(&a);
+	a = fresh_arena();
+	test_hash_hex();
+	a = fresh_arena();
+	test_str_more(&a);
+	a = fresh_arena();
+	test_path(&a);
+	a = fresh_arena();
+	test_sort(&a);
+	a = fresh_arena();
+	test_segment(&a);
 	return test_result("test");
 }
