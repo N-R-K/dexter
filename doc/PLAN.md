@@ -105,7 +105,8 @@ the store is chosen so the same files serve both.
 `$XDG_CACHE_HOME/dexter/<hash64(absolute root)>/` (fallback `~/.cache`):
 
 - `root` — absolute project root.
-- `format` — format version; a mismatch with the binary wipes and rebuilds.
+- `format` — the segment format (`SEG_FORMAT`) in hex; a mismatch with the binary
+  wipes `seg/` and rebuilds.
 - `lock` — `flock` target that serialises syncs.
 - `seg/<hash64(root-relative path)>.seg` — one segment per source file.
 

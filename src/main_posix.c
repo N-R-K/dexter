@@ -26,26 +26,33 @@ struct Os {
 	int unused;
 };
 
-static Str
-err_text(int err)
+// the one place errno becomes a clause, with a code for the refusals the core
+// has to tell apart
+static OsError
+err_of(int err)
 {
+	OsError ret = { .code = OS_ERR_FAIL }; // every errno here is a refusal
 	switch (err) {
-	case ENOENT:       return S("no such file or directory");
-	case ENOTDIR:      return S("not a directory");
-	case EISDIR:       return S("is a directory");
-	case EACCES:       return S("permission denied");
-	case EPERM:        return S("operation not permitted");
-	case EEXIST:       return S("already exists");
-	case ENOSPC:       return S("no space left");
-	case EROFS:        return S("read-only filesystem");
-	case ENAMETOOLONG: return S("file name too long");
-	case ELOOP:        return S("too many levels of symbolic links");
-	case EMFILE:       return S("too many open files");
-	case ENFILE:       return S("too many open files in system");
-	case EXDEV:        return S("cross-device link");
-	case EBADF:        return S("bad file descriptor");
-	default:           return S("file operation failed");
+	case ENOENT:
+		ret.text = S("no such file or directory");
+		ret.code = OS_ERR_MISSING;
+		break;
+	case ENOTDIR:      ret.text = S("not a directory"); break;
+	case EISDIR:       ret.text = S("is a directory"); break;
+	case EACCES:       ret.text = S("permission denied"); break;
+	case EPERM:        ret.text = S("operation not permitted"); break;
+	case EEXIST:       ret.text = S("already exists"); break;
+	case ENOSPC:       ret.text = S("no space left"); break;
+	case EROFS:        ret.text = S("read-only filesystem"); break;
+	case ENAMETOOLONG: ret.text = S("file name too long"); break;
+	case ELOOP:        ret.text = S("too many levels of symbolic links"); break;
+	case EMFILE:       ret.text = S("too many open files"); break;
+	case ENFILE:       ret.text = S("too many open files in system"); break;
+	case EXDEV:        ret.text = S("cross-device link"); break;
+	case EBADF:        ret.text = S("bad file descriptor"); break;
+	default:           ret.text = S("file operation failed"); break;
 	}
+	return ret;
 }
 
 static Str
@@ -79,22 +86,22 @@ os_read_file(Os *os, Arena *a, Str path)
 	// file ignores it
 	int fd = open(cpath, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
 	if (fd < 0) {
-		ret.err = err_text(errno);
+		ret.err = err_of(errno);
 		return ret;
 	}
 	struct stat st;
 	if (fstat(fd, &st) != 0) {
-		ret.err = err_text(errno);
+		ret.err = err_of(errno);
 		close(fd);
 		return ret;
 	}
 	if (!S_ISREG(st.st_mode)) {
-		ret.err = S("not a regular file");
+		ret.err = err_fail(S("not a regular file"));
 		close(fd);
 		return ret;
 	}
 	if (st.st_size < 0 || (u64)st.st_size > (u64)(a->end - a->beg)) {
-		ret.err = S("file too large"); // the arena's free space is the only limit
+		ret.err = err_fail(S("file too large")); // the arena's free space is the only limit
 		close(fd);
 		return ret;
 	}
@@ -107,17 +114,16 @@ os_read_file(Os *os, Arena *a, Str path)
 			continue;
 		}
 		if (n <= 0) {
-			ret.err = S("cannot read the file"); // an error, or a file that shrank
+			ret.err = err_fail(S("cannot read the file")); // an error, or a file that shrank
 			break;
 		}
 		cur += n;
 	}
 	close(fd);
-	if (ret.err.s != NULL) {
+	if (!err_ok(ret.err)) {
 		return ret;
 	}
 	ret.text = (Str){ buf, cur };
-	ret.ok = true;
 	return ret;
 }
 
@@ -128,11 +134,11 @@ os_stat(Os *os, Arena scratch, Str path)
 	OsStat ret = {0};
 	struct stat st;
 	if (lstat(str_to_cstr(path, &scratch), &st) != 0) {
-		ret.err = err_text(errno);
+		ret.err = err_of(errno);
 		return ret;
 	}
 	if (st.st_size < 0) {
-		ret.err = S("negative file size");
+		ret.err = err_fail(S("negative file size"));
 		return ret;
 	}
 	ret.size = CAST(i64, st.st_size);
@@ -145,7 +151,6 @@ os_stat(Os *os, Arena scratch, Str path)
 	} else {
 		ret.kind = OS_OTHER; // lstat: a symlink is never followed here
 	}
-	ret.ok = true;
 	return ret;
 }
 
@@ -158,14 +163,14 @@ os_listing(Os *os, Arena *a, Str path)
 	int fd = open(str_to_cstr(path, &scratch),
 		O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) {
-		ret.err = err_text(errno);
+		ret.err = err_of(errno);
 		return ret;
 	}
 	DIR *dir = fdopendir(fd);
 	if (!dir) {
 		int err = errno;
 		close(fd);
-		ret.err = err_text(err);
+		ret.err = err_of(err);
 		return ret;
 	}
 	for (;;) {
@@ -173,10 +178,9 @@ os_listing(Os *os, Arena *a, Str path)
 		struct dirent *de = readdir(dir);
 		if (!de) {
 			if (errno != 0) {
-				ret.err = err_text(errno);
+				ret.err = err_of(errno);
 				break; // whatever was collected stays arena-owned and ignored
 			}
-			ret.ok = true;
 			break;
 		}
 		Str name = str_from_cstr(de->d_name);
@@ -187,7 +191,7 @@ os_listing(Os *os, Arena *a, Str path)
 		if (de->d_type == DT_UNKNOWN) {
 			struct stat st;
 			if (fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-				ret.err = err_text(errno);
+				ret.err = err_of(errno);
 				break;
 			}
 			if (S_ISREG(st.st_mode)) {
@@ -218,12 +222,12 @@ os_create(Os *os, Arena scratch, Str path)
 	int fd = open(str_to_cstr(path, &scratch),
 		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd < 0) {
-		return (OsFd){ .err = err_text(errno) };
+		return (OsFd){ .err = err_of(errno) };
 	}
-	return (OsFd){ .fd = CAST(iptr, fd), .ok = true };
+	return (OsFd){ .fd = CAST(iptr, fd) };
 }
 
-static OsErr
+static OsError
 os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
 	(void)os;
@@ -233,63 +237,63 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 			if (errno == EINTR) {
 				continue;
 			}
-			return (OsErr){ .err = err_text(errno) };
+			return err_of(errno);
 		}
 		if (w == 0) {
-			return (OsErr){ .err = S("write made no progress") };
+			return err_fail(S("write made no progress"));
 		}
 		cur += w;
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
-static OsErr
+static OsError
 os_close(Os *os, iptr fd)
 {
 	(void)os;
 	if (close(CAST(int, fd)) != 0) {
-		return (OsErr){ .err = err_text(errno) };
+		return err_of(errno);
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
-static OsErr
+static OsError
 os_rename(Os *os, Arena scratch, Str from, Str to)
 {
 	(void)os;
 	char *cfrom = str_to_cstr(from, &scratch);
 	char *cto = str_to_cstr(to, &scratch);
 	if (rename(cfrom, cto) != 0) {
-		return (OsErr){ .err = err_text(errno) };
+		return err_of(errno);
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
-static OsErr
+static OsError
 os_unlink(Os *os, Arena scratch, Str path)
 {
 	(void)os;
 	if (unlink(str_to_cstr(path, &scratch)) != 0) {
-		return (OsErr){ .err = err_text(errno) };
+		return err_of(errno);
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
-static OsErr
+static OsError
 os_mkdir(Os *os, Arena scratch, Str path)
 {
 	(void)os;
 	char *cpath = str_to_cstr(path, &scratch);
 	if (mkdir(cpath, 0700) != 0) {
 		if (errno != EEXIST) {
-			return (OsErr){ .err = err_text(errno) };
+			return err_of(errno);
 		}
 		struct stat st;
 		if (lstat(cpath, &st) != 0 || !S_ISDIR(st.st_mode)) {
-			return (OsErr){ .err = S("a non-directory is in the way") };
+			return err_fail(S("a non-directory is in the way"));
 		}
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
 static OsSpawn
@@ -297,18 +301,17 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 {
 	(void)os;
 	OsSpawn ret = {0};
-	bool ok = nargs > 0;
 	bool spawned = false;
 	int fd = -1;
 	pid_t pid = -1;
-	if (!ok) {
-		ret.err = S("empty argv");
+	if (nargs == 0) {
+		ret.err = err_fail(S("empty argv"));
 	}
 
 	// the child's argv only has to live until posix_spawnp returns, so it is
 	// built in a copy of the arena and `a` keeps its front for the output
 	Arena scratch = *a;
-	if (ok) {
+	if (err_ok(ret.err)) {
 		char **cargv = arena_array(&scratch, char *, nargs + 1);
 		for (Size i = 0; i < nargs; ++i) {
 			cargv[i] = str_to_cstr(argv[i], &scratch);
@@ -347,8 +350,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 			close(pipefd[1]);
 		}
 		if (e != 0) {
-			ok = false;
-			ret.err = err_text(e);
+			ret.err = err_of(e);
 			if (pipefd[0] >= 0) {
 				close(pipefd[0]);
 			}
@@ -360,14 +362,13 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 	Size cap = 4096;
 	u8 *buf = NULL;
 	Size len = 0;
-	if (ok) {
+	if (err_ok(ret.err)) {
 		buf = arena_array(a, u8, cap);
 		for (;;) {
 			if (len == cap) {
 				// like os_read_file: free arena space is the only limit
 				if ((u64)cap > (u64)(a->end - a->beg)) {
-					ok = false;
-					ret.err = S("output too large");
+					ret.err = err_fail(S("output too large"));
 					break;
 				}
 				buf = vec__grow(a, buf, &cap, SIZEOF(u8), (Size)_Alignof(u8));
@@ -377,8 +378,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 				continue;
 			}
 			if (n < 0) {
-				ok = false;
-				ret.err = err_text(errno);
+				ret.err = err_of(errno);
 				break;
 			}
 			if (n == 0) {
@@ -390,15 +390,14 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 	}
 
 	int status = 0;
-	if (ok) {
+	if (err_ok(ret.err)) {
 		for (;;) {
 			pid_t w = waitpid(pid, &status, 0);
 			if (w < 0 && errno == EINTR) {
 				continue;
 			}
 			if (w < 0) {
-				ok = false;
-				ret.err = err_text(errno);
+				ret.err = err_of(errno);
 			}
 			break;
 		}
@@ -408,7 +407,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 		(void)waitpid(pid, NULL, 0);
 	}
 
-	if (ok) {
+	if (err_ok(ret.err)) {
 		ret.out = (Str){ buf, len };
 		if (WIFEXITED(status)) {
 			ret.status = CAST(i32, WEXITSTATUS(status));
@@ -417,7 +416,6 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 		} else {
 			ret.status = 1;
 		}
-		ret.ok = true;
 	}
 	return ret;
 }
@@ -430,7 +428,7 @@ os_lock(Os *os, Arena scratch, Str path)
 	int fd = open(str_to_cstr(path, &scratch), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	if (fd < 0) {
 		ret.code = OS_LOCK_FAIL;
-		ret.err = err_text(errno);
+		ret.err = err_of(errno);
 		return ret;
 	}
 	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
@@ -438,10 +436,9 @@ os_lock(Os *os, Arena scratch, Str path)
 		close(fd);
 		if (e == EWOULDBLOCK) {
 			ret.code = OS_LOCK_BUSY;
-			ret.err = S("already locked");
 		} else {
 			ret.code = OS_LOCK_FAIL;
-			ret.err = err_text(e);
+			ret.err = err_of(e);
 		}
 		return ret;
 	}
@@ -451,6 +448,24 @@ os_lock(Os *os, Arena scratch, Str path)
 }
 
 //// startup
+
+// a caller may start us with 0..2 closed; give those numbers /dev/null, so no
+// primitive can take them by accident and a report cannot land in a cache file
+static void
+std_fds(void)
+{
+	for (int fd = 0; fd < 3; ++fd) {
+		if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) {
+			continue;
+		}
+		int n = open("/dev/null", O_RDWR);
+		if (n < 0 || n == fd) {
+			continue;
+		}
+		(void)dup2(n, fd);
+		close(n);
+	}
+}
 
 static Str
 get_cwd(Arena *a)
@@ -472,6 +487,7 @@ get_cwd(Arena *a)
 int
 main(int argc, char **argv)
 {
+	std_fds();
 	Size cap = (Size)1 << 30;
 	void *raw = mmap(NULL, CAST(size_t, cap), PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

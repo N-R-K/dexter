@@ -1,9 +1,14 @@
 // sync stage: discover, index and sweep the sources (included by dexter.c)
 
 typedef struct {
-	Str path;
-	Str err;
+	Str     path;
+	OsError err;
 } PathRes;
+
+typedef struct {
+	StrVec  files;
+	OsError err;
+} DiscoverRes;
 
 typedef struct {
 	Size files;
@@ -21,27 +26,18 @@ is_c_source(Str name)
 	return str_match(name, S(".c"), STR_TAIL) || str_match(name, S(".h"), STR_TAIL);
 }
 
-static Str
-sync_err_path(Str err)
-{
-	if (err.s == NULL) {
-		return S("failed");
-	}
-	return err;
-}
-
 static PathRes
 sync_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg)
 {
 	PathRes ret = {0};
 	if (root_arg.s != NULL) {
 		if (!path_abs(root_arg) && ctx->cwd.s == NULL) {
-			ret.err = S("cannot resolve --root: current directory is unknown");
+			ret.err = err_fail(S("cannot resolve --root: current directory is unknown"));
 			return ret;
 		}
 		Str canon = path_canon(a, ctx->cwd, root_arg);
 		if (canon.s == NULL) {
-			ret.err = S("cannot resolve --root");
+			ret.err = err_fail(S("cannot resolve --root"));
 			return ret;
 		}
 		ret.path = canon;
@@ -49,26 +45,17 @@ sync_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg)
 	}
 
 	if (ctx->cwd.s == NULL) {
-		ret.err = S("current directory is unknown");
+		ret.err = err_fail(S("current directory is unknown"));
 		return ret;
 	}
 	Str cur = ctx->cwd;
 	for (;;) {
-		Str git = path_join(a, cur, S(".git"));
-		Str hg = path_join(a, cur, S(".hg"));
-		Str svn = path_join(a, cur, S(".svn"));
-		OsStat st = os_stat(os, *a, git);
-		if (st.ok) {
-			ret.path = cur;
-			return ret;
-		}
-		st = os_stat(os, *a, hg);
-		if (st.ok) {
-			ret.path = cur;
-			return ret;
-		}
-		st = os_stat(os, *a, svn);
-		if (st.ok) {
+		Arena tmp = *a; // a fresh copy per round: the caller's front stays put
+		Str git = path_join(&tmp, cur, S(".git"));
+		Str hg = path_join(&tmp, cur, S(".hg"));
+		Str svn = path_join(&tmp, cur, S(".svn"));
+		if (err_ok(os_stat(os, tmp, git).err) || err_ok(os_stat(os, tmp, hg).err) ||
+		    err_ok(os_stat(os, tmp, svn).err)) {
 			ret.path = cur;
 			return ret;
 		}
@@ -89,18 +76,18 @@ sync_cache_base(Arena *a, AppCtx *ctx)
 	Str base = ctx->env.XDG_CACHE_HOME;
 	if (base.s == NULL || base.len == 0) {
 		if (ctx->env.HOME.s == NULL || ctx->env.HOME.len == 0) {
-			ret.err = S("neither XDG_CACHE_HOME nor HOME is set");
+			ret.err = err_fail(S("neither XDG_CACHE_HOME nor HOME is set"));
 			return ret;
 		}
 		base = path_join(a, ctx->env.HOME, S(".cache"));
 	}
 	if (!path_abs(base) && ctx->cwd.s == NULL) {
-		ret.err = S("cannot resolve cache directory: current directory is unknown");
+		ret.err = err_fail(S("cannot resolve cache directory: current directory is unknown"));
 		return ret;
 	}
 	Str canon = path_canon(a, ctx->cwd, base);
 	if (canon.s == NULL) {
-		ret.err = S("cannot resolve cache directory");
+		ret.err = err_fail(S("cannot resolve cache directory"));
 		return ret;
 	}
 	ret.path = canon;
@@ -116,133 +103,102 @@ sync_index_dir(Arena *a, Str cache_base, Str root)
 	return path_join(a, base, h);
 }
 
-static OsErr
-mkdir_p(Os *os, Arena *a, Str path)
+// create every level of `path`, which the callers have canonicalized already;
+// the split and rejoin keeps `//`, `.` and `..` away from os_mkdir
+static OsError
+mkdir_p(Os *os, Arena scratch, Str path)
 {
+	ASSERT(path_abs(path));
 	StrVec parts = {0};
-	Str rest = path;
-	for (;;) {
-		StrPair pair = str_chop(rest, '/', 0x0);
-		Str part = pair.head;
-		if (part.len == 0 || str_eq(part, S("."))) {
-			/* skip */
-		} else if (str_eq(part, S(".."))) {
-			if (parts.len > 0) {
-				parts.len--;
-			}
-		} else {
-			*vec_push(&parts, a) = part;
-		}
-		if (!pair.found) {
-			break;
-		}
-		rest = pair.tail;
-	}
-
+	path_canon_push(&parts, &scratch, path);
 	Str cur = S("/");
 	for (Size i = 0; i < parts.len; ++i) {
-		if (i == 0) {
-			cur = str_cat(a, S("/"), parts.data[i]);
-		} else {
-			cur = str_cat(a, cur, S("/"));
-			cur = str_cat(a, cur, parts.data[i]);
+		if (i > 0) {
+			cur = str_cat(&scratch, cur, S("/"));
 		}
-		OsErr err = os_mkdir(os, *a, cur);
-		if (!err.ok) {
+		cur = str_cat(&scratch, cur, parts.data[i]);
+		OsError err = os_mkdir(os, scratch, cur);
+		if (!err_ok(err)) {
 			return err;
 		}
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
-static OsErr
-sync_ensure(Os *os, Arena *a, Str index, Str root)
+static OsError
+sync_ensure(Os *os, Arena scratch, Str index, Str root)
 {
-	OsErr err = mkdir_p(os, a, index);
-	if (!err.ok) {
+	OsError err = mkdir_p(os, scratch, index);
+	if (!err_ok(err)) {
 		return err;
 	}
-	Str seg_dir = path_join(a, index, S("seg"));
-	err = mkdir_p(os, a, seg_dir);
-	if (!err.ok) {
+	Str seg_dir = path_join(&scratch, index, S("seg"));
+	err = mkdir_p(os, scratch, seg_dir);
+	if (!err_ok(err)) {
 		return err;
 	}
 
-	Str root_path = path_join(a, index, S("root"));
-	OsFd fd = os_create(os, *a, root_path);
-	if (!fd.ok) {
-		return (OsErr){ .err = fd.err };
+	Str root_path = path_join(&scratch, index, S("root"));
+	OsFd fd = os_create(os, scratch, root_path);
+	if (!err_ok(fd.err)) {
+		return fd.err;
 	}
-	{
-		OsErr w = os_write(os, fd.fd, root.s, root.len);
-		OsErr c = os_close(os, fd.fd);
-		if (!w.ok) {
-			return w;
-		}
-		if (!c.ok) {
-			return c;
-		}
+	OsError w = os_write(os, fd.fd, root.s, root.len);
+	OsError c = os_close(os, fd.fd);
+	if (!err_ok(w)) {
+		return w;
 	}
-	return (OsErr){ .ok = true };
+	if (!err_ok(c)) {
+		return c;
+	}
+	return (OsError){0};
 }
 
-static OsErr
-sync_format(Os *os, Arena *a, Str index)
+static OsError
+sync_format(Os *os, Arena scratch, Str index)
 {
-	Str seg_dir = path_join(a, index, S("seg"));
-	Str fmt_path = path_join(a, index, S("format"));
-	OsFile fmt = os_read_file(os, a, fmt_path);
-	bool stale = true;
-	if (fmt.ok && str_eq(fmt.text, S("2\n"))) {
-		stale = false;
+	Str seg_dir = path_join(&scratch, index, S("seg"));
+	Str fmt_path = path_join(&scratch, index, S("format"));
+	u8 buf[16];
+	Str want = hex_u64(buf, SEG_FORMAT); // the marker is the segment format
+	OsFile have = os_read_file(os, &scratch, fmt_path);
+	if (err_ok(have.err) && str_eq(have.text, want)) {
+		return (OsError){0};
 	}
-	if (!stale) {
-		return (OsErr){ .ok = true };
+	// the cache belongs to an older format: drop what it left in seg
+	OsListing ls = os_listing(os, &scratch, seg_dir);
+	if (!err_ok(ls.err)) {
+		return ls.err;
 	}
-	{
-		Arena scratch = *a;
-		OsListing ls = os_listing(os, &scratch, seg_dir);
-		if (ls.ok) {
-			for (Size i = 0; i < ls.len; ++i) {
-				Arena tmp = scratch;
-				Str name = ls.data[i].name;
-				Str p = path_join(&tmp, seg_dir, name);
-				(void)os_unlink(os, tmp, p);
-			}
-		}
+	for (Size i = 0; i < ls.len; ++i) {
+		Arena tmp = scratch;
+		Str p = path_join(&tmp, seg_dir, ls.data[i].name);
+		(void)os_unlink(os, tmp, p);
 	}
-	{
-		OsFd f = os_create(os, *a, fmt_path);
-		if (!f.ok) {
-			return (OsErr){ .err = f.err };
-		}
-		OsErr w = os_write(os, f.fd, (u8 *)"2\n", 2);
-		OsErr c = os_close(os, f.fd);
-		if (!w.ok) {
-			return w;
-		}
-		if (!c.ok) {
-			return c;
-		}
+	OsFd fd = os_create(os, scratch, fmt_path);
+	if (!err_ok(fd.err)) {
+		return fd.err;
 	}
-	return (OsErr){ .ok = true };
+	OsError w = os_write(os, fd.fd, want.s, want.len);
+	OsError c = os_close(os, fd.fd);
+	if (!err_ok(w)) {
+		return w;
+	}
+	if (!err_ok(c)) {
+		return c;
+	}
+	return (OsError){0};
 }
 
 static bool
 git_list(Os *os, Arena *a, Str root, StrVec *files)
 {
-	Str argv[9];
-	argv[0] = S("git");
-	argv[1] = S("-C");
-	argv[2] = root;
-	argv[3] = S("ls-files");
-	argv[4] = S("-co");
-	argv[5] = S("--exclude-standard");
-	argv[6] = S("--");
-	argv[7] = S("*.c");
-	argv[8] = S("*.h");
+	Str argv[] = { S("git"), S("-C"), root, S("ls-files"), S("-co"),
+	               S("--exclude-standard"), S("--"), S("*.c"), S("*.h") };
+	// the bump arena never reallocates, so the listing (allocated first) survives
+	// the copies of its lines that grow `a` after it
 	OsSpawn sp = os_spawn(os, a, argv, ARRLEN(argv));
-	if (!sp.ok || sp.status != 0) {
+	if (!err_ok(sp.err) || sp.status != 0) {
 		return false;
 	}
 	Str rest = sp.out;
@@ -260,45 +216,46 @@ git_list(Os *os, Arena *a, Str root, StrVec *files)
 	return true;
 }
 
-static OsErr
+static OsError
 walk_list(Os *os, Arena *a, Str root, Str rel, StrVec *files)
 {
 	Str dir = rel.len == 0 ? root : path_join(a, root, rel);
+	// the bump arena never reallocates, so the listing (allocated first) survives
+	// the names copied out of it that grow `a` after it
 	OsListing ls = os_listing(os, a, dir);
-	if (!ls.ok) {
-		return (OsErr){ .err = ls.err };
+	if (!err_ok(ls.err)) {
+		return ls.err;
 	}
 	for (Size i = 0; i < ls.len; ++i) {
 		Str name = ls.data[i].name;
-		if (name.len > 0 && name.s[0] == '.') {
+		if (str_match(name, S("."), STR_HEAD)) {
 			continue;
 		}
 		Str child_rel = rel.len == 0 ? str_dup(a, name) : path_join(a, rel, name);
 		if (ls.data[i].kind == OS_DIR) {
-			OsErr err = walk_list(os, a, root, child_rel, files);
-			if (!err.ok) {
+			OsError err = walk_list(os, a, root, child_rel, files);
+			if (!err_ok(err)) {
 				return err;
 			}
 		} else if (ls.data[i].kind == OS_FILE && is_c_source(name)) {
 			*vec_push(files, a) = child_rel;
 		}
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
-static OsErr
-sync_discover(Os *os, Arena *a, Str root, StrVec *files)
+static DiscoverRes
+sync_discover(Os *os, Arena *a, Str root)
 {
-	files->data = NULL;
-	files->len = 0;
-	files->cap = 0;
-	if (git_list(os, a, root, files)) {
-		return (OsErr){ .ok = true };
+	StrVec files = {0};
+	if (!git_list(os, a, root, &files)) {
+		files = (StrVec){0}; // the walk has to start from an empty list
+		OsError err = walk_list(os, a, root, (Str){0}, &files);
+		if (!err_ok(err)) {
+			return (DiscoverRes){ .err = err };
+		}
 	}
-	files->data = NULL;
-	files->len = 0;
-	files->cap = 0;
-	return walk_list(os, a, root, (Str){0}, files);
+	return (DiscoverRes){ .files = files };
 }
 
 static bool
@@ -306,7 +263,7 @@ sync_current(Os *os, Arena scratch, Str seg_path, Str rel, i64 size, i64 mtime_n
 {
 	/* TODO: read only the header once a raw read/pread seam exists */
 	OsFile seg = os_read_file(os, &scratch, seg_path);
-	if (!seg.ok) {
+	if (!err_ok(seg.err)) {
 		return false;
 	}
 	SegHead h = segment_head(seg.text);
@@ -325,7 +282,7 @@ sync_current(Os *os, Arena scratch, Str seg_path, Str rel, i64 size, i64 mtime_n
 	return true;
 }
 
-static OsErr
+static OsError
 sync_store(Os *os, Arena scratch, Str seg_path, Str rel, Str src, i64 size, i64 mtime_ns)
 {
 	Parsed parsed = parse_source(os, &scratch, rel, src);
@@ -338,41 +295,41 @@ sync_store(Os *os, Arena scratch, Str seg_path, Str rel, Str src, i64 size, i64 
 
 	Str tmp = str_cat(&scratch, seg_path, S(".tmp"));
 	OsFd fd = os_create(os, scratch, tmp);
-	if (!fd.ok) {
-		return (OsErr){ .err = fd.err };
+	if (!err_ok(fd.err)) {
+		return fd.err;
 	}
-	OsErr err = segment_write(os, scratch, fd.fd, parsed, meta);
-	OsErr close_err = os_close(os, fd.fd);
-	if (!err.ok) {
+	OsError err = segment_write(os, scratch, fd.fd, parsed, meta);
+	OsError close_err = os_close(os, fd.fd);
+	if (!err_ok(err)) {
 		(void)os_unlink(os, scratch, tmp);
 		return err;
 	}
-	if (!close_err.ok) {
+	if (!err_ok(close_err)) {
 		(void)os_unlink(os, scratch, tmp);
 		return close_err;
 	}
-	OsErr rn = os_rename(os, scratch, tmp, seg_path);
-	if (!rn.ok) {
+	OsError rn = os_rename(os, scratch, tmp, seg_path);
+	if (!err_ok(rn)) {
 		(void)os_unlink(os, scratch, tmp);
 		return rn;
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
 static void
-sync_sweep(Os *os, Arena *a, Str seg_dir, StrVec *files, SyncStats *st, Out *log)
+sync_sweep(Os *os, Arena scratch, Str seg_dir, StrVec *files, SyncStats *st, Out *log)
 {
-	OsListing ls = os_listing(os, a, seg_dir);
-	if (!ls.ok) {
+	OsListing ls = os_listing(os, &scratch, seg_dir);
+	if (!err_ok(ls.err)) {
 		return;
 	}
 	for (Size i = 0; i < ls.len; ++i) {
-		Arena scratch = *a;
+		Arena tmp = scratch;
 		Str name = ls.data[i].name;
-		Str full = path_join(&scratch, seg_dir, name);
+		Str full = path_join(&tmp, seg_dir, name);
 		if (str_match(name, S(".tmp"), STR_TAIL)) {
-			OsErr err = os_unlink(os, scratch, full);
-			if (err.ok) {
+			OsError err = os_unlink(os, tmp, full);
+			if (err_ok(err)) {
 				st->removed++;
 				out_strv(log, S("removed "), name, S("\n"));
 			}
@@ -381,10 +338,10 @@ sync_sweep(Os *os, Arena *a, Str seg_dir, StrVec *files, SyncStats *st, Out *log
 		if (!str_match(name, S(".seg"), STR_TAIL)) {
 			continue;
 		}
-		OsFile seg = os_read_file(os, &scratch, full);
+		OsFile seg = os_read_file(os, &tmp, full);
 		bool remove = false;
 		Str rpath = {0};
-		if (!seg.ok) {
+		if (!err_ok(seg.err)) {
 			remove = true;
 		} else {
 			SegHead h = segment_head(seg.text);
@@ -396,8 +353,8 @@ sync_sweep(Os *os, Arena *a, Str seg_dir, StrVec *files, SyncStats *st, Out *log
 			}
 		}
 		if (remove) {
-			OsErr err = os_unlink(os, scratch, full);
-			if (err.ok) {
+			OsError err = os_unlink(os, tmp, full);
+			if (err_ok(err)) {
 				st->removed++;
 				out_strv(log, S("removed "));
 				if (rpath.s != NULL) {
@@ -444,20 +401,20 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 
 	PathRes root = sync_root(os, &a, ctx, root_arg);
 	if (root.path.s == NULL) {
-		out_strv(err, S("dexter: "), sync_err_path(root.err), S("\n"));
+		out_strv(err, S("dexter: "), root.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
 	PathRes cache = sync_cache_base(&a, ctx);
 	if (cache.path.s == NULL) {
-		out_strv(err, S("dexter: "), sync_err_path(cache.err), S("\n"));
+		out_strv(err, S("dexter: "), cache.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
 	Str index = sync_index_dir(&a, cache.path, root.path);
-	OsErr ensure = sync_ensure(os, &a, index, root.path);
-	if (!ensure.ok) {
-		out_strv(err, S("dexter: cannot prepare index: "), sync_err_path(ensure.err), S("\n"));
+	OsError ensure = sync_ensure(os, a, index, root.path);
+	if (!err_ok(ensure)) {
+		out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
@@ -470,29 +427,29 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 		return 0;
 	}
 	if (lock.code != OS_LOCK_OK) {
-		out_strv(err, S("dexter: cannot lock index: "), sync_err_path(lock.err), S("\n"));
+		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
 
 	{
-		OsErr fmt = sync_format(os, &a, index);
-		if (!fmt.ok) {
-			out_strv(err, S("dexter: cannot prepare index: "), sync_err_path(fmt.err), S("\n"));
+		OsError fmt = sync_format(os, a, index);
+		if (!err_ok(fmt)) {
+			out_strv(err, S("dexter: cannot prepare index: "), fmt.text, S("\n"));
 			out_flush(err);
 			(void)os_close(os, lock.fd);
 			return 1;
 		}
 	}
 
-	StrVec files = {0};
-	OsErr disc = sync_discover(os, &a, root.path, &files);
-	if (!disc.ok) {
-		out_strv(err, S("dexter: cannot list sources: "), sync_err_path(disc.err), S("\n"));
+	DiscoverRes disc = sync_discover(os, &a, root.path);
+	if (!err_ok(disc.err)) {
+		out_strv(err, S("dexter: cannot list sources: "), disc.err.text, S("\n"));
 		out_flush(err);
 		(void)os_close(os, lock.fd);
 		return 1;
 	}
+	StrVec files = disc.files;
 	sort_str(files.data, files.len);
 	u8 *keep = arena_array_zero(&a, u8, files.len);
 
@@ -505,17 +462,17 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 		OsStat stt = os_stat(os, scratch, abs);
 		st.files++;
 		Str seg_path = segment_path(&scratch, seg_dir, rel);
-		if (!stt.ok) {
-			if (str_eq(stt.err, S("no such file or directory"))) {
-				OsErr rm = os_unlink(os, scratch, seg_path);
-				if (rm.ok) {
+		if (!err_ok(stt.err)) {
+			if (stt.err.code == OS_ERR_MISSING) {
+				OsError rm = os_unlink(os, scratch, seg_path);
+				if (err_ok(rm)) {
 					st.removed++;
 					out_strv(out, S("removed "), rel, S("\n"));
 				}
 				continue;
 			}
 			st.errors++;
-			out_strv(err, S("dexter: "), rel, S(": "), sync_err_path(stt.err), S("\n"));
+			out_strv(err, S("dexter: "), rel, S(": "), stt.err.text, S("\n"));
 			keep[i] = 1;
 			continue;
 		}
@@ -531,10 +488,10 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 			continue;
 		}
 		OsFile src = os_read_file(os, &scratch, abs);
-		if (!src.ok) {
-			if (str_eq(src.err, S("no such file or directory"))) {
-				OsErr rm = os_unlink(os, scratch, seg_path);
-				if (rm.ok) {
+		if (!err_ok(src.err)) {
+			if (src.err.code == OS_ERR_MISSING) {
+				OsError rm = os_unlink(os, scratch, seg_path);
+				if (err_ok(rm)) {
 					st.removed++;
 					out_strv(out, S("removed "), rel, S("\n"));
 				}
@@ -542,13 +499,13 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 				continue;
 			}
 			st.errors++;
-			out_strv(err, S("dexter: "), rel, S(": "), sync_err_path(src.err), S("\n"));
+			out_strv(err, S("dexter: "), rel, S(": "), src.err.text, S("\n"));
 			continue;
 		}
-		OsErr wr = sync_store(os, scratch, seg_path, rel, src.text, stt.size, stt.mtime_ns);
-		if (!wr.ok) {
+		OsError wr = sync_store(os, scratch, seg_path, rel, src.text, stt.size, stt.mtime_ns);
+		if (!err_ok(wr)) {
 			st.errors++;
-			out_strv(err, S("dexter: "), rel, S(": "), sync_err_path(wr.err), S("\n"));
+			out_strv(err, S("dexter: "), rel, S(": "), wr.text, S("\n"));
 			continue;
 		}
 		st.indexed++;
@@ -561,7 +518,7 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 			*vec_push(&live, &a) = files.data[i];
 		}
 	}
-	sync_sweep(os, &a, seg_dir, &live, &st, out);
+	sync_sweep(os, a, seg_dir, &live, &st, out);
 
 	out_strv(out, S("files="));
 	out_i64(out, st.files);
@@ -577,7 +534,7 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 	out_flush(out);
 	out_flush(err);
 	(void)os_close(os, lock.fd);
-	if (st.errors > 0) {
+	if (st.errors > 0 || out->err || err->err) { // a lost write loses the report
 		return 1;
 	}
 	return 0;

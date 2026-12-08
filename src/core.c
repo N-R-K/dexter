@@ -38,19 +38,35 @@ typedef struct Os Os;
 
 enum { OS_FILE = 1, OS_DIR, OS_OTHER };
 
-// every primitive returns its payload with `ok`; a failure carries a static,
-// lower case clause in `err`, and the payload is not meaningful then (os_listing
-// keeps the entries it had already pushed: ignore them). no errno escapes.
-typedef struct { bool ok; Str err; } OsErr;
-typedef struct { iptr fd; bool ok; Str err; } OsFd;
-typedef struct { Str text; bool ok; Str err; } OsFile;
-typedef struct { i64 size; i64 mtime_ns; u8 kind; bool ok; Str err; } OsStat;
+// every primitive returns its payload with an error: `err_ok` says it worked,
+// otherwise `text` holds a static, lower case clause and `code` the refusal the
+// core may act on. the payload is not meaningful on failure (os_listing keeps
+// the entries it had already pushed: ignore them). no errno escapes.
+enum { OS_ERR_NONE = 0, OS_ERR_FAIL, OS_ERR_MISSING };
+
+typedef struct { u8 code; Str text; } OsError;
+typedef struct { iptr fd; OsError err; } OsFd;
+typedef struct { Str text; OsError err; } OsFile;
+typedef struct { i64 size; i64 mtime_ns; u8 kind; OsError err; } OsStat;
 typedef struct { Str name; u8 kind; } OsEnt;
-typedef struct { OsEnt *data; Size len, cap; bool ok; Str err; } OsListing;
+typedef struct { OsEnt *data; Size len, cap; OsError err; } OsListing;
 
 typedef enum { OS_LOCK_OK, OS_LOCK_BUSY, OS_LOCK_FAIL } OsLockCode;
-typedef struct { iptr fd; OsLockCode code; Str err; } OsLock;
-typedef struct { Str out; i32 status; bool ok; Str err; } OsSpawn;
+typedef struct { iptr fd; OsLockCode code; OsError err; } OsLock;
+typedef struct { Str out; i32 status; OsError err; } OsSpawn;
+
+static bool
+err_ok(OsError err)
+{
+	return err.code == OS_ERR_NONE;
+}
+
+// a refusal that is already described by the platform or the core
+static OsError
+err_fail(Str text)
+{
+	return (OsError){ .code = OS_ERR_FAIL, .text = text };
+}
 
 typedef struct {
 	u8  *buf;
@@ -113,11 +129,11 @@ static OsFile    os_read_file(Os *os, Arena *a, Str path);
 static OsListing os_listing(Os *os, Arena *a, Str path);
 static OsStat    os_stat(Os *os, Arena scratch, Str path);
 static OsFd      os_create(Os *os, Arena scratch, Str path);
-static OsErr     os_write(Os *os, iptr fd, u8 *buf, Size len);
-static OsErr     os_close(Os *os, iptr fd);
-static OsErr     os_rename(Os *os, Arena scratch, Str from, Str to);
-static OsErr     os_unlink(Os *os, Arena scratch, Str path);
-static OsErr     os_mkdir(Os *os, Arena scratch, Str path);
+static OsError   os_write(Os *os, iptr fd, u8 *buf, Size len);
+static OsError   os_close(Os *os, iptr fd);
+static OsError   os_rename(Os *os, Arena scratch, Str from, Str to);
+static OsError   os_unlink(Os *os, Arena scratch, Str path);
+static OsError   os_mkdir(Os *os, Arena scratch, Str path);
 static OsSpawn   os_spawn(Os *os, Arena *a, Str *argv, Size nargs);
 static OsLock    os_lock(Os *os, Arena scratch, Str path);
 
@@ -418,7 +434,7 @@ out_flush(Out *out)
 	Size n = out->off - out->buf;
 	out->off = out->buf;
 	if (!out->err && n > 0) {
-		out->err = !os_write(out->os, out->fd, out->buf, n).ok;
+		out->err = !err_ok(os_write(out->os, out->fd, out->buf, n));
 	}
 }
 

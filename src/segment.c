@@ -189,7 +189,7 @@ enum {
 };
 _Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 
-static OsErr
+static OsError
 segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
 {
 	for (Size i = 1; i < parsed.nnames; ++i) {
@@ -203,7 +203,7 @@ segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
 		for (Size i = 0; i < parsed.nnames; ++i) {
 			Size n = parsed.names[i].len + 1;
 			if (n > MAXOF(i32) - names_bytes) {
-				return (OsErr){ .err = S("name table too large") };
+				return err_fail(S("name table too large"));
 			}
 			noff[i] = CAST(i32, names_bytes);
 			names_bytes += n;
@@ -249,9 +249,9 @@ segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
 	}
 	out_flush(out);
 	if (out->err) {
-		return (OsErr){ .err = S("cannot write the segment") };
+		return err_fail(S("cannot write the segment"));
 	}
-	return (OsErr){ .ok = true };
+	return (OsError){0};
 }
 
 static SegHead

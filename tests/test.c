@@ -21,103 +21,103 @@ oom(void)
 	ASSERT(false); // a case that runs out of its arena has a bug, not a failure
 }
 
-static OsErr
+static OsError
 os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
 	if (os->fail_write) {
-		return (OsErr){ .err = S("fake: write failed") };
+		return err_fail(S("fake: write failed"));
 	}
 	if (fd == 2) {
 		if (len > FAKE_CAP - os->captured) {
-			return (OsErr){ .err = S("fake: capture full") };
+			return err_fail(S("fake: capture full"));
 		}
 		for (Size i = 0; i < len; ++i) {
 			os->capture[os->captured + i] = buf[i];
 		}
 		os->captured += len;
-		return (OsErr){ .ok = true };
+		return (OsError){0};
 	}
 	if (fd == FAKE_SEG_FD) {
 		if (len > FAKE_CAP - os->seg_len) {
-			return (OsErr){ .err = S("fake: segment full") };
+			return err_fail(S("fake: segment full"));
 		}
 		for (Size i = 0; i < len; ++i) {
 			os->seg[os->seg_len + i] = buf[i];
 		}
 		os->seg_len += len;
-		return (OsErr){ .ok = true };
+		return (OsError){0};
 	}
-	return (OsErr){ .err = S("fake: write failed") };
+	return err_fail(S("fake: write failed"));
 }
 
 static OsFile
 os_read_file(Os *os, Arena *a, Str path)
 {
 	(void)os; (void)a; (void)path;
-	return (OsFile){ .err = S("fake: not implemented") };
+	return (OsFile){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsListing
 os_listing(Os *os, Arena *a, Str path)
 {
 	(void)os; (void)a; (void)path;
-	return (OsListing){ .err = S("fake: not implemented") };
+	return (OsListing){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsStat
 os_stat(Os *os, Arena scratch, Str path)
 {
 	(void)os; (void)scratch; (void)path;
-	return (OsStat){ .err = S("fake: not implemented") };
+	return (OsStat){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsFd
 os_create(Os *os, Arena scratch, Str path)
 {
 	(void)os; (void)scratch; (void)path;
-	return (OsFd){ .err = S("fake: not implemented") };
+	return (OsFd){ .err = err_fail(S("fake: not implemented")) };
 }
 
-static OsErr
+static OsError
 os_close(Os *os, iptr fd)
 {
 	(void)os; (void)fd;
-	return (OsErr){ .err = S("fake: not implemented") };
+	return err_fail(S("fake: not implemented"));
 }
 
-static OsErr
+static OsError
 os_rename(Os *os, Arena scratch, Str from, Str to)
 {
 	(void)os; (void)scratch; (void)from; (void)to;
-	return (OsErr){ .err = S("fake: not implemented") };
+	return err_fail(S("fake: not implemented"));
 }
 
-static OsErr
+static OsError
 os_unlink(Os *os, Arena scratch, Str path)
 {
 	(void)os; (void)scratch; (void)path;
-	return (OsErr){ .err = S("fake: not implemented") };
+	return err_fail(S("fake: not implemented"));
 }
 
-static OsErr
+static OsError
 os_mkdir(Os *os, Arena scratch, Str path)
 {
 	(void)os; (void)scratch; (void)path;
-	return (OsErr){ .err = S("fake: not implemented") };
+	return err_fail(S("fake: not implemented"));
 }
 
 static OsSpawn
 os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 {
 	(void)os; (void)a; (void)argv; (void)nargs;
-	return (OsSpawn){ .err = S("fake: not implemented") };
+	return (OsSpawn){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsLock
 os_lock(Os *os, Arena scratch, Str path)
 {
 	(void)os; (void)scratch; (void)path;
-	return (OsLock){ .code = OS_LOCK_FAIL, .err = S("fake: not implemented") };
+	return (OsLock){ .code = OS_LOCK_FAIL, .err = err_fail(S("fake: not implemented")) };
 }
 
 #include "harness.c"
@@ -392,8 +392,8 @@ test_segment(Arena *a)
 	meta.path_hash = str_hash(meta.path);
 
 	Arena scratch = *a;
-	OsErr err = segment_write(&os, scratch, FAKE_SEG_FD, p, meta);
-	CHECK(err.ok);
+	OsError err = segment_write(&os, scratch, FAKE_SEG_FD, p, meta);
+	CHECK(err_ok(err));
 	CHECK(os.seg_len > SEG_HEADER_LEN);
 
 	SegHead h = segment_head((Str){ os.seg, os.seg_len });

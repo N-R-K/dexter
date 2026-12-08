@@ -57,13 +57,15 @@ teardown otherwise: the OS reclaims the process.
 stateless syscall. It grows when a primitive needs platform state, and a test
 platform defines its own.
 
-Every primitive returns a small struct holding the payload plus `bool ok`. A
-failure sets `ok = false` and `err` to a static, lower-case clause (no errno, no
-enums, no out-parameters, no allocation); success leaves `err = {0}`. The
-payload is not meaningful on failure: `os_listing` keeps the entries it had
-already pushed and the caller ignores them. A file handle is `iptr`
-(`intptr_t`): a descriptor on POSIX, a pointer-sized HANDLE on Windows, and
-`Out` holds the same type.
+Every primitive returns a small struct holding the payload plus an `OsError`:
+`os_ok(err)` is success, and a failure carries a static, lower-case clause in
+`text` and a `code` saying what kind of refusal it was (no errno, no
+out-parameters, no allocation). `OS_ERR_MISSING` is the one the core acts on —
+sync drops the segment of a source that is gone; everything else is
+`OS_ERR_FAIL`. Success leaves the error `{0}`. The payload is not meaningful on
+failure: `os_listing` keeps the entries it had already pushed and the caller
+ignores them. A file handle is `iptr` (`intptr_t`): a descriptor on POSIX, a
+pointer-sized HANDLE on Windows, and `Out` holds the same type.
 
 A path arrives as `Arena scratch` **by value**: the platform copies it into a
 NUL-terminated string that dies with the copy, so the caller's arena is never
