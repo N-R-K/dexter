@@ -67,6 +67,18 @@ try
   assert_equal(['a.c:10:9', 'a.c:15:9'], Coords(getqflist()), 'call coords')
   win_gotoid(srcwin)
 
+  # the same asked from inside the quickfix window, with the cursor on a listed
+  # name: the entry under it says which file and so which root
+  dexter#Refs('alpha')
+  assert_equal('quickfix', &buftype, 'in the quickfix window')
+  normal! gg0
+  search('alpha', 'c')  # inside the listed line, not in the path
+  assert_equal('alpha', expand('<cword>'), 'the listed name under the cursor')
+  dexter#Callers('')
+  assert_equal(2, len(getqflist()), 'callers from the quickfix window')
+  assert_equal(['a.c:10:9', 'a.c:15:9'], Coords(getqflist()), 'quickfix call coords')
+  win_gotoid(srcwin)
+
   # no hits: the previous quickfix list stays
   var before = getqflist()
   dexter#Callers('nosuchname')

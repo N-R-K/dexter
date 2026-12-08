@@ -20,6 +20,17 @@ def Argv(args: list<string>): list<string>
   return root == '' ? [Cmd()] + args : [Cmd(), args[0], '--root', root] + args[1 :]
 enddef
 
+# the file a query belongs to: the current buffer, or the quickfix entry under
+# the cursor when the query is typed in the quickfix window, which has neither a
+# directory of its own nor a name to look up
+def File(): string
+  var entries = getqflist()
+  if &buftype == 'quickfix' && line('.') <= len(entries)
+    return bufname(entries[line('.') - 1].bufnr)
+  endif
+  return expand('%:p')
+enddef
+
 # run dexter in `dir`, return stdout and the exit status. The cwd is
 # window-local and restored, so a tagfunc leaves the user where he was.
 def Run(args: list<string>, dir: string): dict<any>
@@ -102,7 +113,7 @@ enddef
 
 # :DexterSync
 export def SyncHere()
-  var dir = Dir(expand('%:p'))
+  var dir = Dir(File())
   if dir == ''
     echomsg 'dexter: no file to locate the root from'
     return
@@ -133,8 +144,10 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
     echomsg 'dexter: no name under the cursor'
     return null
   endif
-  var buf = get(info, 'buf_ffname', '')  # absent for a tagfunc on an unnamed buffer
-  var dir = Dir(buf == '' ? expand('%:p') : buf)
+  # a tagfunc in the quickfix window has no file of its own: the entry under the
+  # cursor names one
+  var buf = &buftype == 'quickfix' ? '' : get(info, 'buf_ffname', '')
+  var dir = Dir(buf != '' ? buf : File())
   var items: list<dict<any>> = []
   for h in Hits(Query(['def', name], dir).out)
     items->add({name: name, filename: h.filename, kind: 'd',
@@ -155,7 +168,7 @@ def Qf(cmd: string, name: string)
     echomsg 'dexter: no name under the cursor'
     return
   endif
-  var hits = Hits(Query([cmd, n], Dir(expand('%:p'))).out)
+  var hits = Hits(Query([cmd, n], Dir(File())).out)
   if empty(hits)
     echomsg 'dexter: no hits for ' .. n
     return

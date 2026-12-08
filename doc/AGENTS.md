@@ -150,7 +150,8 @@ when something failed.
 `tests/vim-smoke.sh` (the phony `vim-test`, part of `test`) runs the glue in a
 headless Vim over a fixture project: the `FileType` autocmd, `'tagfunc'`
 navigation through a lazy first sync, the `refs` and `callers` quickfix entries,
-a diagnostic that is not a hit, and the sync on save. It pins Vim's own
+the commands and the `<Plug>` a user maps, a query typed in the quickfix window
+itself, a diagnostic that is not a hit, and the sync on save. It pins Vim's own
 behaviour — `systemlist()` merging stderr, `tagfunc` `cmd` coordinates — so a
 query change that breaks the glue is caught here. Without `vim` it prints one
 note and exits 0: the core does not depend on it.

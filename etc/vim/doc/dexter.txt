@@ -77,9 +77,12 @@ directory, as `dexter sync` did. Default: `''`.
 :DexterSync		Rebuild the index of the current buffer's project,
 			in the foreground.
 
-NOTE: |:DexterRefs| and |:DexterCallers| take the name under the cursor and
-the project root from the current buffer, so run them from a source buffer:
-from the quickfix window there is neither a word nor a directory.
+NOTE: |:DexterDef|, |:DexterRefs| and |:DexterCallers| take the name from the
+word under the cursor and the project root from the buffer's file. In the
+quickfix window the word is the one under the cursor in the listed line and the
+file is the one that entry points at, so a list can be browsed and asked about
+further: put the cursor on a name inside a listed line and use
+|<Plug>(dexter-callers)|.
 
 ==============================================================================
 5. MAPPINGS					*dexter-mappings*
