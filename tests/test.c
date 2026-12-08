@@ -269,11 +269,9 @@ test_usage(Arena *a)
 		"\n"
 		"commands:\n"
 		"  sync    [-q] [--root DIR]   reindex the sources under DIR\n"
-		"  def     NAME                jump to the definition of NAME\n"
-		"  refs    NAME                list every occurrence of NAME\n"
-		"  callers NAME                list every caller of NAME\n"
-		"\n"
-		"only sync and refs are implemented yet\n"));
+		"  def     [--root DIR] NAME   jump to the definition of NAME\n"
+		"  refs    [--root DIR] NAME   list every occurrence of NAME\n"
+		"  callers [--root DIR] NAME   list every caller of NAME\n"));
 }
 
 static void

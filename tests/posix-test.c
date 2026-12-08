@@ -65,6 +65,39 @@ capture_end(void)
 	close(cap_err);
 }
 
+// run a command from `cwd`, capturing both streams into two files
+static int
+run_cmd(Os *os, Str cwd, Str cache, Str out_path, Str err_path, Str *args, Size nargs)
+{
+	Arena s = fresh_arena();
+	AppCtx ctx = {0};
+	Str cwd1 = str_dup(&s, cwd);
+	Str cache1 = str_dup(&s, cache);
+	Str out1 = str_dup(&s, out_path);
+	Str err1 = str_dup(&s, err_path);
+	ctx.mem = s; // after every input: the front dexter may start writing at
+	ctx.cwd = cwd1;
+	ctx.env.XDG_CACHE_HOME = cache1;
+	ctx.ncpu = 1;
+	ctx.args = args;
+	ctx.nargs = nargs;
+	capture2(out1, err1);
+	int status = dexter_run(os, &ctx);
+	capture_end();
+	return status;
+}
+
+// how many lines a captured answer has
+static Size
+line_count(Str s)
+{
+	Size n = 0;
+	for (Size i = 0; i < s.len; ++i) {
+		n += s.s[i] == '\n';
+	}
+	return n;
+}
+
 int
 main(void)
 {
@@ -669,14 +702,21 @@ main(void)
 	{
 		char rproj_c[ROOT_MAX + 32];
 		char rcache_c[ROOT_MAX + 32];
+		char rcache2_c[ROOT_MAX + 32];
 		char rmain_c[ROOT_MAX + 64];
+		char rextra_c[ROOT_MAX + 64];
 		char rout_c[ROOT_MAX + 64];
 		char rerr_c[ROOT_MAX + 64];
+		char rooteq_c[ROOT_MAX + 64];
 		snprintf(rproj_c, sizeof(rproj_c), "%s/rproj", root);
 		snprintf(rcache_c, sizeof(rcache_c), "%s/rcache", root);
+		snprintf(rcache2_c, sizeof(rcache2_c), "%s/rcache2", root);
 		snprintf(rmain_c, sizeof(rmain_c), "%s/rproj/main.c", root);
+		snprintf(rextra_c, sizeof(rextra_c), "%s/rproj/extra.c", root);
+		snprintf(rooteq_c, sizeof(rooteq_c), "--root=%s", rproj_c);
 		CHECK(mkdir(rproj_c, 0700) == 0);
 		CHECK(mkdir(rcache_c, 0700) == 0);
+		CHECK(mkdir(rcache2_c, 0700) == 0);
 		{
 			const char src[] =
 				"static int add(int x, int y) { return x + y; }\n"
@@ -686,8 +726,22 @@ main(void)
 			CHECK(write(fd, src, SIZEOF(src) - 1) == SIZEOF(src) - 1);
 			close(fd);
 		}
+		{
+			const char src[] =
+				"int add(int x, int y);\n"
+				"int twice(int x) { return add(x, x); }\n"
+				"int proto_only(int y);\n"
+				"int never_called(void) { return 0; }\n"
+				"#define ADD(a, b) ((a) + (b))\n"
+				"int use_it(int x, int y) { return ADD(x, y); }\n";
+			int fd = open(rextra_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, src, SIZEOF(src) - 1) == SIZEOF(src) - 1);
+			close(fd);
+		}
 		Str rproj = str_from_cstr(rproj_c);
 		Str rcache = str_from_cstr(rcache_c);
+		Str rcache2 = str_from_cstr(rcache2_c); // empty: no index under any root
 
 		/* sync it, then drop the lock: refs must not recreate it */
 		snprintf(rout_c, sizeof(rout_c), "%s/rproj/out.txt", root);
@@ -803,6 +857,192 @@ main(void)
 			CHECK(no_hits.text.len == 0);
 		}
 
+		/* def is definitions only, callers call sites only: the same read path as
+		   refs, over the record's attribute byte */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/def.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/def.err", root);
+		{
+			Str args[] = { S("def"), S("add") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(line_count(got.text) == 1); // the definition, not the prototype
+			CHECK(str_index_str(got.text, S("main.c:1:"), 0x0) >= 0);
+			CHECK(str_index_str(got.text,
+				S("static int add(int x, int y) { return x + y; }"), 0x0) >= 0);
+			CHECK(str_index_str(got.text, S("extra.c"), 0x0) < 0);
+			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(note.text.len == 0);
+		}
+
+		/* callers: the two call sites, not the definition and not the prototype */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/callers.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/callers.err", root);
+		{
+			Str args[] = { S("callers"), S("add") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(line_count(got.text) == 2);
+			CHECK(str_index_str(got.text, S("main.c:2:"), 0x0) >= 0);
+			CHECK(str_index_str(got.text, S("extra.c:2:"), 0x0) >= 0);
+			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(note.text.len == 0);
+		}
+
+		/* refs still lists every occurrence: definition, prototype and calls */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/all.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/all.err", root);
+		{
+			Str args[] = { S("refs"), S("add") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(line_count(got.text) == 4);
+			CHECK(str_index_str(got.text, S("extra.c:1:"), 0x0) >= 0);
+			CHECK(str_index_str(got.text, S("main.c:2:"), 0x0) >= 0);
+			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(note.text.len == 0);
+		}
+
+		/* only declared, and defined but never called: an empty answer, exit 0 */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/decl.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/decl.err", root);
+		{
+			Str d[] = { S("def"), S("proto_only") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), d, ARRLEN(d)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(got.text.len == 0);
+			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(note.text.len == 0);
+		}
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/uncalled.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/uncalled.err", root);
+		{
+			Str c[] = { S("callers"), S("never_called") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), c, ARRLEN(c)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(got.text.len == 0);
+			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(note.text.len == 0);
+		}
+
+		/* --root reaches an index the cwd walk-up cannot, and without it the
+		   query still says there is no index */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/root.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/root.err", root);
+		{
+			Str args[] = { S("refs"), S("--root"), rproj, S("add") };
+			CHECK(run_cmd(&os, str_from_cstr(root), rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(str_index_str(got.text, S("main.c:1:"), 0x0) >= 0);
+		}
+		/* the other two spellings of the option: --root=DIR, and `--` ending the
+		   options so a NAME that looks like one is still a NAME */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/rooteq.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/rooteq.err", root);
+		{
+			Str args[] = { S("refs"), str_from_cstr(rooteq_c), S("add") };
+			CHECK(run_cmd(&os, str_from_cstr(root), rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(str_index_str(got.text, S("main.c:1:"), 0x0) >= 0);
+		}
+		{
+			Str args[] = { S("def"), S("--"), S("add") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
+			CHECK(err_ok(got.err));
+			CHECK(line_count(got.text) == 1);
+		}
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/noroot.err", root);
+		{
+			Str args[] = { S("def"), S("add") };
+			CHECK(run_cmd(&os, str_from_cstr(root), rcache2, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 1);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile got = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(err_ok(got.err));
+			CHECK(str_index_str(got.text, S("dexter: no index for "), 0x0) >= 0);
+		}
+
+		/* an unknown option and an extra argument: exit 2 and say why */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/opt.out", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/opt.err", root);
+		{
+			Str bad[] = { S("refs"), S("--bogus"), S("add") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), bad, ARRLEN(bad)) == 2);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(err_ok(msg.err));
+			check_str(msg.text, S("dexter: option `--bogus`: unknown flag\n"));
+		}
+		{
+			Str extra[] = { S("callers"), S("add"), S("extra") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), extra, ARRLEN(extra)) == 2);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(err_ok(msg.err));
+			check_str(msg.text, S("dexter: callers needs one NAME\n"));
+		}
+		{
+			Str bare[] = { S("refs"), S("add"), S("--root") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), bare, ARRLEN(bare)) == 2);
+			Arena s = fresh_arena();
+			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(err_ok(msg.err));
+			check_str(msg.text, S("dexter: refs needs one NAME\n"));
+		}
+		{
+			Str novalue[] = { S("refs"), S("--root") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), novalue, ARRLEN(novalue)) == 2);
+			Arena s = fresh_arena();
+			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(err_ok(msg.err));
+			check_str(msg.text, S("dexter: option `--root`: requires an argument\n"));
+		}
+
 		/* a damaged segment: one out-of-date line on stderr, no hits, exit 0 */
 		{
 			Arena s = fresh_arena();
@@ -812,54 +1052,100 @@ main(void)
 			Str seg_dir = path_join(&s, index_dir, S("seg"));
 			OsListing segs = os_listing(&os, &s, seg_dir);
 			CHECK(err_ok(segs.err));
-			Str seg_name = {0};
+			// damage only main.c's segment: the first record's attr byte outside
+			// the attribute set, its name table intact
+			bool damaged = false;
 			for (Size i = 0; i < segs.len; ++i) {
-				if (str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
-					seg_name = segs.data[i].name;
+				if (!str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
+					continue;
 				}
+				Arena tmp = s;
+				Str seg_path = path_join(&tmp, seg_dir, segs.data[i].name);
+				OsFile seg = os_read_file(&os, &tmp, seg_path);
+				CHECK(err_ok(seg.err));
+				SegHead h = segment_head(seg.text);
+				CHECK(h.ok);
+				if (!str_eq(h.path, S("main.c"))) {
+					continue;
+				}
+				Size recs = SEG_HEADER_LEN + h.path.len + h.names_bytes
+					+ CAST(Size, h.name_count) * SIZEOF(i32);
+				CHECK(h.rec_count > 0 && recs + SEG_REC_LEN <= seg.text.len);
+				seg.text.s[recs + 11] = 8;
+				{
+					int fd = open(cstr(seg_path), O_WRONLY | O_TRUNC | O_CLOEXEC);
+					CHECK(fd >= 0);
+					CHECK(write(fd, seg.text.s, CAST(size_t, seg.text.len)) == seg.text.len);
+					close(fd);
+				}
+				damaged = true;
 			}
-			CHECK(seg_name.s != NULL);
-			Str seg_path = path_join(&s, seg_dir, seg_name);
-			OsFile seg = os_read_file(&os, &s, seg_path);
-			CHECK(err_ok(seg.err));
-			SegHead h = segment_head(seg.text);
-			CHECK(h.ok);
-			// the first name-table offset, out of the blob it has to point into
-			Size off = SEG_HEADER_LEN + h.path.len + h.names_bytes;
-			CHECK(off + SIZEOF(i32) <= seg.text.len);
-			seg.text.s[off] = 0xff;
-			seg.text.s[off + 1] = 0xff;
-			seg.text.s[off + 2] = 0xff;
-			seg.text.s[off + 3] = 0xff;
-			{
-				int fd = open(cstr(seg_path), O_WRONLY | O_TRUNC | O_CLOEXEC);
-				CHECK(fd >= 0);
-				CHECK(write(fd, seg.text.s, CAST(size_t, seg.text.len)) == seg.text.len);
-				close(fd);
+			CHECK(damaged);
+		}
+		/* an attr outside the set makes its segment unusable, not a silent miss:
+		   main.c drops out whole while extra.c still answers */
+		snprintf(rout_c, sizeof(rout_c), "%s/rproj/badattr.txt", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/badattr.err", root);
+		{
+			Str args[] = { S("refs"), S("add") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
+			Arena s5 = fresh_arena();
+			OsFile hits = os_read_file(&os, &s5, str_from_cstr(rout_c));
+			CHECK(err_ok(hits.err));
+			CHECK(line_count(hits.text) == 2); // only extra.c's two hits
+			CHECK(str_index_str(hits.text, S("main.c"), 0x0) < 0);
+			OsFile note = os_read_file(&os, &s5, str_from_cstr(rerr_c));
+			CHECK(err_ok(note.err));
+			check_str(note.text, S("dexter: index out of date (run dexter sync)\n"));
+		}
+
+		/* and a name table whose offsets all point outside the blob */
+		{
+			Arena s = fresh_arena();
+			Str cache1 = str_dup(&s, rcache);
+			Str proj1 = str_dup(&s, rproj);
+			Str index_dir = sync_index_dir(&s, cache1, proj1);
+			Str seg_dir = path_join(&s, index_dir, S("seg"));
+			OsListing segs = os_listing(&os, &s, seg_dir);
+			CHECK(err_ok(segs.err));
+			bool damaged = false;
+			for (Size i = 0; i < segs.len; ++i) {
+				if (!str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
+					continue;
+				}
+				Arena tmp = s;
+				Str seg_path = path_join(&tmp, seg_dir, segs.data[i].name);
+				OsFile seg = os_read_file(&os, &tmp, seg_path);
+				CHECK(err_ok(seg.err));
+				SegHead h = segment_head(seg.text);
+				CHECK(h.ok);
+				if (!str_eq(h.path, S("extra.c"))) { // where proto_only lives
+					continue;
+				}
+				Size off = SEG_HEADER_LEN + h.path.len + h.names_bytes;
+				Size n = CAST(Size, h.name_count) * SIZEOF(i32);
+				CHECK(off + n <= seg.text.len);
+				for (Size j = 0; j < n; ++j) {
+					seg.text.s[off + j] = 0xff;
+				}
+				{
+					int fd = open(cstr(seg_path), O_WRONLY | O_TRUNC | O_CLOEXEC);
+					CHECK(fd >= 0);
+					CHECK(write(fd, seg.text.s, CAST(size_t, seg.text.len)) == seg.text.len);
+					close(fd);
+				}
+				damaged = true;
 			}
+			CHECK(damaged);
 		}
 		/* the damaged segment answers nothing and says why, exit 0 */
 		snprintf(rout_c, sizeof(rout_c), "%s/rproj/damaged.txt", root);
 		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/damaged.err", root);
 		{
-			Arena s5 = fresh_arena();
-			Str cwd5 = str_dup(&s5, rproj);
-			Str cache5 = str_dup(&s5, rcache);
-			Str out5 = str_dup(&s5, str_from_cstr(rout_c));
-			Str err5 = str_dup(&s5, str_from_cstr(rerr_c));
-			AppCtx ctx = {0};
-			ctx.mem = s5;
-			ctx.cwd = cwd5;
-			ctx.env.XDG_CACHE_HOME = cache5;
-			ctx.ncpu = 1;
-			Str args5[] = { S("refs"), S("add") };
-			ctx.args = args5;
-			ctx.nargs = ARRLEN(args5);
-			capture2(out5, err5);
-			CHECK(dexter_run(&os, &ctx) == 0);
-			capture_end();
-		}
-		{
+			Str args[] = { S("refs"), S("proto_only") };
+			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
+				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
 			Arena s5 = fresh_arena();
 			OsFile hits = os_read_file(&os, &s5, str_from_cstr(rout_c));
 			CHECK(err_ok(hits.err));

@@ -2,6 +2,10 @@
 
 //// declarations
 
+// which records a command answers: one bit per parse attribute. a segment's
+// attr byte is untrusted, so query_seg bounds it before the shift
+enum { Q_ALL = 0xFF, Q_DEF = 1 << PA_DEF, Q_CALL = 1 << PA_CALL };
+
 // where each line of a source starts, so a hit's text is one slice whatever
 // order the records come in (a common name hits thousands of times)
 typedef struct { u32 *data; Size len, cap; } LineVec;
@@ -13,10 +17,15 @@ typedef struct { i32 idx; bool ok; } NameHit;
 static LineVec src_line_map(Arena *a, Str src);
 static Str     src_line(Str src, LineVec lines, u32 line);
 static NameHit seg_bsearch(Str seg, SegHead h, Str name);
-static bool    query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query);
+static bool    query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg,
+                         Str query, u8 attr_mask);
+static int     cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs,
+                          u8 attr_mask, Str cmd_name);
+static int     cmd_def(Os *os, AppCtx *ctx, Str *args, Size nargs);
 static int     cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs);
+static int     cmd_callers(Os *os, AppCtx *ctx, Str *args, Size nargs);
 
-//// refs
+//// lookup
 
 static LineVec
 src_line_map(Arena *a, Str src)
@@ -88,7 +97,7 @@ seg_bsearch(Str seg, SegHead h, Str name)
 // true when the segment could not be used: stale format or damage that leaves
 // the answer incomplete
 static bool
-query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query)
+query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query, u8 attr_mask)
 {
 	SegHead h = segment_head(seg);
 	if (!h.ok) {
@@ -117,6 +126,13 @@ query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query)
 		if (load_i32le(rec) != want) {
 			continue;
 		}
+		u8 attr = rec[11];
+		if (attr >= 8) {
+			return true; // an attr outside the attribute set is damage, not a miss
+		}
+		if (!(attr_mask & (1u << attr))) {
+			continue;
+		}
 		u32 line = load_u32le(rec + 4);
 		out_str(out, abs);
 		out_str(out, S(":"));
@@ -130,20 +146,40 @@ query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query)
 	return false;
 }
 
+//// commands
+
+// the three query commands are one read path over an attribute mask: `refs`
+// answers everything, `def` definitions only, `callers` call sites only
 static int
-cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs)
+cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs, u8 attr_mask, Str cmd_name)
 {
-	Arena a = ctx->mem;
-	Out *out = out_create(&a, os, 1, 1 << 14);
-	Out *err = out_create(&a, os, 2, 1024);
-	if (nargs != 1) {
-		out_str(err, S("dexter: refs needs one NAME\n"));
+	Str root_arg = {0};
+	OptCtx o = { .args = args, .nargs = nargs };
+	while (opt_next(&o)) {
+		Str arg = {0};
+		if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
+			root_arg = arg;
+		}
+	}
+	if (o.err) {
+		Out *err = out_create(&ctx->mem, os, 2, 1024);
+		out_strv(err, S("dexter: option `"), o.flag, S("`: "), OPT_ERR_MSG[o.err], S("\n"));
 		out_flush(err);
 		return 2;
 	}
-	Str query = args[0];
+	if (o.nargs != 1) {
+		Out *err = out_create(&ctx->mem, os, 2, 1024);
+		out_strv(err, S("dexter: "), cmd_name, S(" needs one NAME\n"));
+		out_flush(err);
+		return 2;
+	}
+	Str query = o.args[0];
 
-	PathRes root = sync_root(os, &a, ctx, (Str){0});
+	Arena a = ctx->mem;
+	Out *out = out_create(&a, os, 1, 1 << 14);
+	Out *err = out_create(&a, os, 2, 1024);
+
+	PathRes root = sync_root(os, &a, ctx, root_arg);
 	if (root.path.s == NULL) {
 		out_strv(err, S("dexter: "), root.err.text, S("\n"));
 		out_flush(err);
@@ -180,7 +216,7 @@ cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs)
 			stale |= seg.err.code != OS_ERR_MISSING;
 			continue;
 		}
-		stale |= query_seg(os, scratch, root.path, out, seg.text, query);
+		stale |= query_seg(os, scratch, root.path, out, seg.text, query, attr_mask);
 	}
 	out_flush(out);
 	if (stale) {
@@ -191,4 +227,22 @@ cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs)
 		return 1;
 	}
 	return 0;
+}
+
+static int
+cmd_def(Os *os, AppCtx *ctx, Str *args, Size nargs)
+{
+	return cmd_lookup(os, ctx, args, nargs, Q_DEF, S("def"));
+}
+
+static int
+cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs)
+{
+	return cmd_lookup(os, ctx, args, nargs, Q_ALL, S("refs"));
+}
+
+static int
+cmd_callers(Os *os, AppCtx *ctx, Str *args, Size nargs)
+{
+	return cmd_lookup(os, ctx, args, nargs, Q_CALL, S("callers"));
 }

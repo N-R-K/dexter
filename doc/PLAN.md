@@ -140,7 +140,8 @@ time (as cscope does), so no source text is duplicated in the index.
 
 Segments are read with `pread`, never `mmap`. A query reads each segment's header
 plus name table in one small read (median segment 2KB) and `pread`s only the matching
-record ranges (not yet: `refs` reads whole segments, see "Query (`refs`)"). Writes are
+record ranges (not yet: the queries read whole segments, see "Query (`def`,
+`refs`, `callers`)"). Writes are
 temp file + `rename`, so a query racing a sync sees the old or the new segment;
 queries never lock and never write. Known scaling limit of having no global index:
 query cost grows with the number of source files (name tables total ~0.5MB for the 93
@@ -169,7 +170,7 @@ file→segment is `hash64(path)` and orphans are found by `readdir`, so there is
 nothing to keep consistent and nothing to merge. A full rebuild is `rm -rf` of the
 index dir.
 
-### Query (`refs`)
+### Query (`def`, `refs`, `callers`)
 
 `dexter refs NAME` walks `seg/` in `os_listing` order and reads each whole
 segment with `os_read_file`, deliberately not the `pread` model above: the
@@ -183,9 +184,17 @@ absolute so a quickfix jump does not depend on the cwd. A query creates, writes,
 locks and unlinks nothing — sync's `lock` is untouched; hits come out in listing
 and record order, unsorted; an empty result exits 0. A segment that fails
 `segment_head` counts as stale and one `dexter: index out of date (run dexter
-sync)` line goes to stderr after the hits. `def` and `callers` still need the
-scope field on the record (the `SEG_FORMAT` bump below) before they can be
-answered.
+sync)` line goes to stderr after the hits.
+
+`def` and `callers` are the same read path over a mask on the record's `attr`
+byte: `def` keeps `PA_DEF` only, with no fallback to `PA_DECL` prototypes
+(ctags and cscope's "global definition" search do the same), `callers` keeps
+`PA_CALL` only, and `refs` keeps everything. The segment is user-writable, so
+the byte is bounded before it shifts. No new index data and no `SEG_FORMAT`
+bump: what needs the scope field is naming the *calling function* of a call
+site, not the three answers. All three accept `--root DIR`, so a query from a
+cwd the walk-up cannot reach still finds its index. `assign` is the fourth op
+and is not there yet; the record already carries `PA_ASSIGN`.
 
 The line text is kept for now: it is what `cscope -L` prints and what a quickfix
 entry shows before any Vim glue exists, and it costs one source read per matched
@@ -286,7 +295,7 @@ that grammar's `parser.c`, not by changing code.
 
 ## Not investigated (next decisions)
 
-- **Query model:** `refs` is answered by the name table (see "Query (`refs`)"); `def`/`callers` and assignments still need name resolution details above; exact output shape for quickfix/highlight.
+- **Query model:** the three answers are one read path over the record's `attr` mask (see "Query (`def`, `refs`, `callers`)"); `assign` is one more mask bit; naming the calling function and member/namespace resolution still need the scope/namespace fields above; exact output shape for quickfix/highlight.
 - **Vim9script glue:** smallest interface (CLI queries? socket? tags-like?) to drive the 3 bindings + lazy startup + highlight sourcing.
 - **C++ specifics:** the extraction schema was validated on C; qualified names, classes
   and templates will test the query side.

@@ -58,11 +58,9 @@ dexter_run(Os *os, AppCtx *ctx)
 			"\n"
 			"commands:\n"
 			"  sync    [-q] [--root DIR]   reindex the sources under DIR\n"
-			"  def     NAME                jump to the definition of NAME\n"
-			"  refs    NAME                list every occurrence of NAME\n"
-			"  callers NAME                list every caller of NAME\n"
-			"\n"
-			"only sync and refs are implemented yet\n"));
+			"  def     [--root DIR] NAME   jump to the definition of NAME\n"
+			"  refs    [--root DIR] NAME   list every occurrence of NAME\n"
+			"  callers [--root DIR] NAME   list every caller of NAME\n"));
 		out_flush(err);
 		return 2;
 	}
@@ -73,8 +71,14 @@ dexter_run(Os *os, AppCtx *ctx)
 	if (str_eq(cmd, S("sync"))) {
 		return cmd_sync(os, ctx, args, nargs);
 	}
+	if (str_eq(cmd, S("def"))) {
+		return cmd_def(os, ctx, args, nargs);
+	}
 	if (str_eq(cmd, S("refs"))) {
 		return cmd_refs(os, ctx, args, nargs);
+	}
+	if (str_eq(cmd, S("callers"))) {
+		return cmd_callers(os, ctx, args, nargs);
 	}
 
 	out_str(err, S(
@@ -82,11 +86,9 @@ dexter_run(Os *os, AppCtx *ctx)
 		"\n"
 		"commands:\n"
 		"  sync    [-q] [--root DIR]   reindex the sources under DIR\n"
-		"  def     NAME                jump to the definition of NAME\n"
-		"  refs    NAME                list every occurrence of NAME\n"
-		"  callers NAME                list every caller of NAME\n"
-		"\n"
-		"only sync and refs are implemented yet\n"));
+		"  def     [--root DIR] NAME   jump to the definition of NAME\n"
+		"  refs    [--root DIR] NAME   list every occurrence of NAME\n"
+		"  callers [--root DIR] NAME   list every caller of NAME\n"));
 	out_flush(err);
 	return 2;
 }
