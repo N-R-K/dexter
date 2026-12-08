@@ -13,13 +13,13 @@ SUITES = tests/test tests/posix-test
 
 .PHONY: test dev-clean smoke $(addsuffix .run,$(SUITES))
 
-dexter-debug: src/main_posix.c src/dexter.c
+dexter-debug: $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
 
-tests/test: tests/test.c src/dexter.c tests/harness.c
+tests/test: tests/test.c tests/harness.c $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/test.c $(LDLIBS)
 
-tests/posix-test: tests/posix-test.c src/main_posix.c src/dexter.c tests/harness.c
+tests/posix-test: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/posix-test.c $(LDLIBS)
 
 # the first suite runs the core over a fake platform, the second the real POSIX
@@ -48,6 +48,6 @@ dev-clean:
 
 clean: dev-clean
 
-# dependency files from the compiler: an edit to dexter.c rebuilds exactly the
+# dependency files from the compiler: an edit to a source rebuilds exactly the
 # binaries built from it, and nothing above lists that by hand
 -include dexter-debug.d $(wildcard tests/*.d)

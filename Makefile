@@ -8,7 +8,7 @@ DESTDIR ?=
 
 all: dexter
 
-dexter: src/main_posix.c src/dexter.c
+dexter: src/main_posix.c $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
 
 install: dexter

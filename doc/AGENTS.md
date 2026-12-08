@@ -7,16 +7,20 @@ and their decisions are in [PLAN.md](PLAN.md).
 ## Unity build
 
 ```
-src/main_posix.c -> src/dexter.c
-tests/test.c       -> src/dexter.c        + its own fake os_* + tests/harness.c
-tests/posix-test.c -> src/main_posix.c    + tests/harness.c
+src/main_posix.c   -> src/dexter.c -> core.c, utils.c, segment.c, parse.c, sync.c
+tests/test.c        -> src/dexter.c (same parts)  + its own fake os_* + tests/harness.c
+tests/posix-test.c  -> src/main_posix.c            + tests/harness.c
 ```
 
 One translation unit per binary, no internal headers, every internal symbol
-`static`. `src/dexter.c` is included, never compiled alone. A test binary is its
-own entry point: `tests/posix-test.c` includes `main_posix.c` under
-`#define main dexter_main`, and `tests/test.c` provides its own `struct Os` and
-`os_*` so the core runs with no syscalls.
+`static`. `src/dexter.c` is the umbrella: base types, the `#include` chain and
+`dexter_run`; the parts are `core.c` (strings, arena, `Out`, vec, options, byte
+codecs, `strs_bsearch`), `utils.c` (`path_*`), `segment.c` (the `Rec` record, its
+comparator and sort, the on-disk format), `parse.c` (the tree-sitter boundary)
+and `sync.c` (the sync stage). It is included, never compiled alone. A test
+binary is its own entry point: `tests/posix-test.c` includes `main_posix.c`
+under `#define main dexter_main`, and `tests/test.c` provides its own `struct Os`
+and `os_*` so the core runs with no syscalls.
 
 **The core never touches libc.** `src/dexter.c` includes only `<stdbool.h>`,
 `<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All
