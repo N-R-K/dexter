@@ -8,8 +8,9 @@ call sites. The Vim glue ships in `etc/vim/` (`plugin/`, `autoload/`, `doc/`):
 `'tagfunc'` drives `def` for `Ctrl+]`, `refs` and `callers` fill the quickfix
 list, and `dexter sync` runs on save and once for a query that finds no index.
 The plugin passes the buffer path as `--path` so dexter can walk up from it.
-`dexter assign` and `dexter highlight` are still to come. The stages and their
-decisions are in [PLAN.md](PLAN.md).
+`dexter vim-highlight` prints the per-project file of macro, type and enum
+keywords the Vim glue sources; `dexter assign` is still to come. The stages and
+their decisions are in [PLAN.md](PLAN.md).
 
 ## Unity build
 
@@ -25,9 +26,10 @@ One translation unit per binary, no internal headers, every internal symbol
 `dexter_run`; the parts are `core.c` (strings, arena, `Out`, vec, options, byte
 codecs, `strs_bsearch`), `utils.c` (`path_*`), `segment.c` (the `Rec` record, its
 comparator and sort, the on-disk format), `parse.c` (the tree-sitter boundary),
-`sync.c` (the sync stage) and `query.c` (the read path: `def`, `refs`,
-`callers`). It is included, never compiled alone. A test binary is its own
-entry point: `tests/posix-test.c` includes `main_posix.c` under
+`sync.c` (the sync stage, which also writes the highlight cache) and `query.c`
+(the read path: `def`, `refs`, `callers`, `vim-highlight`). It is included, never
+compiled alone. A test binary is its own entry point: `tests/posix-test.c`
+includes `main_posix.c` under
 `#define main dexter_main`, and
 `tests/test.c` provides its own `struct Os` and `os_*` so the core runs with no
 syscalls.
@@ -117,7 +119,6 @@ fast path (the listing walk is the fallback) and the index's `lock` file.
 | raw `os_open`/`os_read`/`os_pread` (partial segment reads) | query stage: the queries read whole segments with `os_read_file` for now |
 | `os_exit` (a fatal path that must flush first) | with that path |
 | `dexter assign`, naming the *calling function* of a call site | later: the scope field, see PLAN.md |
-| the generated highlight keyword list | later: `dexter highlight`, see PLAN.md |
 
 ## Conventions
 
@@ -153,7 +154,10 @@ when something failed.
 headless Vim over a fixture project: the `FileType` autocmd, `'tagfunc'`
 navigation through a lazy first sync, the `refs` and `callers` quickfix entries,
 the commands and the `<Plug>` a user maps, a query typed in the quickfix window
-itself, a diagnostic that is not a hit, and the sync on save. It pins Vim's own
+itself, a diagnostic that is not a hit, and the sync on save. The highlight
+cache is sourced on `BufEnter` when its mtime changed, so it also checks a
+macro, a type and an enum constant picking up their dexter groups, and a reload
+sourcing them again. It pins Vim's own
 behaviour — `systemlist()` merging stderr, `tagfunc` `cmd` coordinates — so a
 query change that breaks the glue is caught here. Without `vim` it prints one
 note and exits 0: the core does not depend on it. `etc/vim.sh` does the same by

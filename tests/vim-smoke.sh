@@ -50,6 +50,11 @@ static int lonely(void)
 {
 	return 0;
 }
+#define MAGIC 7
+typedef int Widget;
+enum Color { RED, GREEN };
+int m = MAGIC;
+int StaleName;
 EOF
 
 # -u NONE leaves 'loadplugins' off, so ask for the plugin on the runtimepath;

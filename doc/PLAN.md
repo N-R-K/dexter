@@ -205,6 +205,31 @@ itself (`setqflist` + the buffer's own lines or `getbufline`): then a hit is
 `path:line:col`, the query opens no source file at all, and the output shrinks to
 coordinates.
 
+### Vim highlight (`vim-highlight`)
+
+`dexter vim-highlight [--root DIR] [--path PATH]` takes no NAME and prints one
+absolute path: `$XDG_CACHE_HOME/dexter/<hash64(root)>/highlight.vim`, next to the
+segments. `sync` is the only writer and rewrites it atomically (temp + rename)
+when a segment was indexed or removed, the format was reset, or the file is
+missing; an unchanged sync leaves its mtime alone, so Vim sees no change. The
+command reads the format marker and the file's kind and prints the path; an
+absent index or cache exits 1 with a diagnostic like the other queries, and
+`rm -rf` of the index removes the cache too.
+
+The file holds `syn keyword` lines for definitions only (`attr == PA_DEF`):
+`PK_MACRO` -> `dexterDefine`, `PK_TYPE` -> `dexterType` (typedefs and
+struct/union/enum tags) and `PK_ENUM` -> `dexterConstant`; the glue links those
+to `cDefine`, `cType` and `Constant` and clears them before each source, so a
+renamed name stops matching. Names are sorted, deduplicated and chunked at
+512 per line; an empty group is omitted, and no names at all makes a zero-byte
+file. The Vim glue sources it on `BufEnter` for C/C++ buffers only when
+`getftime()` differs from `b:dexter_hl_mtime`; a miss is silent because the
+first save or query syncs. There is no validation: the plugin `:source`s a
+user-owned cache, so a tampered file can run Vimscript (`:sandbox source`
+cannot be used: Vim rejects `:syntax` with E48 in a sandbox). A ~22k-name,
+434 KB list sources in ~13 ms; this repo yields roughly 1.3k `cDefine` and
+0.3k `cType` names.
+
 ### Rejected, with measurements
 
 - **SQLite** (flat schema, index on name): 0.79s to build, 42MB (≈15MB normalised),
@@ -220,9 +245,9 @@ coordinates.
 ### Deferred
 
 zstd compression. Hash-based staleness checking. A parked thread pool, if job rate ever
-demands one (see above). Vim-side, the generated highlight keyword list
-(`dexter highlight`) and the daemon are what is left; the `tagfunc`/quickfix glue
-and the cold-start query behaviour landed in `etc/vim/`.
+demands one (see above). Vim-side, the daemon is what is left; the
+`tagfunc`/quickfix glue, the cold-start query behaviour and the highlight list
+landed in `etc/vim/`.
 
 - **Scope/namespace on the record:** the `SEG_FORMAT=2` record is
   `{i32 name offset, u32 line, u16 col, u8 kind, u8 attr}` — no scope field, so
@@ -298,7 +323,6 @@ that grammar's `parser.c`, not by changing code.
 
 ## Not investigated (next decisions)
 
-- **Query model:** the three answers are one read path over the record's `attr` mask (see "Query (`def`, `refs`, `callers`)"); `assign` is one more mask bit; naming the calling function and member/namespace resolution still need the scope/namespace fields above; exact output shape for quickfix/highlight.
-- **Vim highlighting:** the generated keyword list is the one piece of the old cscope setup with no answer yet. The navigation interface itself is decided and built: one-shot CLI queries, `'tagfunc'` for definitions, the quickfix list for `refs`/`callers`, all in `etc/vim/`.
+- **Query model:** the three answers are one read path over the record's `attr` mask (see "Query (`def`, `refs`, `callers`)"); `assign` is one more mask bit; naming the calling function and member/namespace resolution still need the scope/namespace fields above; exact output shape for quickfix.
 - **C++ specifics:** the extraction schema was validated on C; qualified names, classes
   and templates will test the query side.

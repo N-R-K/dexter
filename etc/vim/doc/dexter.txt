@@ -23,6 +23,10 @@ function. This plugin drives it from Vim:
 The index is rebuilt by `dexter sync`: in the background on every save, and
 once by the first query in a project that has none.
 
+Macro names, type names and enum constants are highlighted from a cached keyword
+list that `dexter sync` writes; the plugin sources it when a C/C++ buffer is
+entered and the cached file changed.
+
 ==============================================================================
 2. INSTALL					*dexter-install*
 

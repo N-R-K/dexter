@@ -115,6 +115,33 @@ export def SyncBg()
   job_start(Argv(['sync', '-q'], path), {out_io: 'null', err_io: 'null'})
 enddef
 
+# macros, types and enum constants, from the file dexter sync writes; source
+# only when the cached file changed. A miss is silent: no index yet means the
+# first save or query will build it.
+export def Highlight()
+  var path = expand('%:p')
+  if path == '' || !executable(Cmd()) || !exists('g:syntax_on')
+    return
+  endif
+  var r = Run(['vim-highlight'], path)
+  if r.status != 0 || empty(r.out)
+    return
+  endif
+  var file = r.out[0]
+  var ftime = getftime(file)
+  if ftime < 0 || get(b:, 'dexter_hl_mtime', -1) == ftime
+    return
+  endif
+  # clear first so a name that left the index stops matching; link to the C
+  # groups rather than writing to them, which also holds Vim's own keywords
+  silent! syntax clear dexterDefine dexterType dexterConstant
+  hi def link dexterDefine cDefine
+  hi def link dexterType cType
+  hi def link dexterConstant Constant
+  execute 'source ' .. fnameescape(file)
+  b:dexter_hl_mtime = ftime
+enddef
+
 # :DexterSync
 export def SyncHere()
   var path = File()

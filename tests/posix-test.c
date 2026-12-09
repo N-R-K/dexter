@@ -307,6 +307,7 @@ main(void)
 		char b_h_path[ROOT_MAX + 64];
 		char note_path[ROOT_MAX + 64];
 		char outpath_c[ROOT_MAX + 64];
+		char hlerr_c[ROOT_MAX + 64];
 		snprintf(proj_c, sizeof(proj_c), "%s/proj", root);
 		snprintf(proj_src_c, sizeof(proj_src_c), "%s/proj/src", root);
 		snprintf(cache_c, sizeof(cache_c), "%s/cache", root);
@@ -324,9 +325,13 @@ main(void)
 			close(fd);
 		}
 		{
+			const char bsrc[] =
+				"#define B 1\n"
+				"typedef struct Point { int x; } Point;\n"
+				"enum Color { RED, GREEN };\n";
 			int fd = open(b_h_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 			CHECK(fd >= 0);
-			CHECK(write(fd, "#define B 1\n", 12) == 12);
+			CHECK(write(fd, bsrc, SIZEOF(bsrc) - 1) == SIZEOF(bsrc) - 1);
 			close(fd);
 		}
 		{
@@ -389,6 +394,40 @@ main(void)
 			}
 			CHECK(seg_count == 2);
 		}
+		/* sync writes the cached highlight keywords too */
+		{
+			Arena s1 = fresh_arena();
+			Str proj1 = str_dup(&s1, proj);
+			Str cache1 = str_dup(&s1, cache);
+			Str index_dir = sync_index_dir(&s1, cache1, proj1);
+			Str hl_path = path_join(&s1, index_dir, S("highlight.vim"));
+			OsFile hl = os_read_file(&os, &s1, hl_path);
+			CHECK(err_ok(hl.err));
+			CHECK(str_index_str(hl.text, S("syn keyword dexterDefine B\n"), 0x0) >= 0);
+			CHECK(str_index_str(hl.text, S("syn keyword dexterType "), 0x0) >= 0);
+			CHECK(str_index_str(hl.text, S(" Point"), 0x0) >= 0);
+			CHECK(str_index_str(hl.text, S("syn keyword dexterConstant "), 0x0) >= 0);
+			CHECK(str_index_str(hl.text, S(" RED"), 0x0) >= 0);
+			CHECK(str_index_str(hl.text, S(" a\n"), 0x0) < 0);
+		}
+		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/hl.txt", root);
+		snprintf(hlerr_c, sizeof(hlerr_c), "%s/proj/hl.err", root);
+		{
+			Str args[] = { S("vim-highlight"), S("--root"), proj };
+			CHECK(run_cmd(&os, proj, cache, str_from_cstr(outpath_c),
+				str_from_cstr(hlerr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s1 = fresh_arena();
+			OsFile out = os_read_file(&os, &s1, str_from_cstr(outpath_c));
+			CHECK(err_ok(out.err));
+			Str proj1 = str_dup(&s1, proj);
+			Str cache1 = str_dup(&s1, cache);
+			Str index_dir = sync_index_dir(&s1, cache1, proj1);
+			Str hl_path = path_join(&s1, index_dir, S("highlight.vim"));
+			Str want = str_cat(&s1, hl_path, S("\n"));
+			check_str(out.text, want);
+		}
 
 		/* rerun -> skipped */
 		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out2.txt", root);
@@ -421,6 +460,35 @@ main(void)
 			CHECK(err_ok(out2.err));
 			CHECK(str_index_str(out2.text, S("skipped=2"), 0x0) >= 0);
 			CHECK(str_index_str(out2.text, S("indexed=0"), 0x0) >= 0);
+		}
+
+		/* a removed highlight cache is regenerated even when nothing changed */
+		{
+			Arena s2 = fresh_arena();
+			Str proj2 = str_dup(&s2, proj);
+			Str cache2 = str_dup(&s2, cache);
+			Str index_dir = sync_index_dir(&s2, cache2, proj2);
+			Str hl_path = path_join(&s2, index_dir, S("highlight.vim"));
+			CHECK(err_ok(os_unlink(&os, s2, hl_path)));
+		}
+		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out2b.txt", root);
+		{
+			Str args[] = { S("sync"), S("--root"), proj };
+			CHECK(run_cmd(&os, proj, cache, str_from_cstr(outpath_c),
+				str_from_cstr(hlerr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s2 = fresh_arena();
+			Str proj2 = str_dup(&s2, proj);
+			Str cache2 = str_dup(&s2, cache);
+			Str index_dir = sync_index_dir(&s2, cache2, proj2);
+			Str hl_path = path_join(&s2, index_dir, S("highlight.vim"));
+			OsStat hl = os_stat(&os, s2, hl_path);
+			CHECK(err_ok(hl.err));
+			CHECK(hl.kind == OS_FILE);
+			OsFile out = os_read_file(&os, &s2, str_from_cstr(outpath_c));
+			CHECK(err_ok(out.err));
+			CHECK(str_index_str(out.text, S("indexed=0"), 0x0) >= 0);
 		}
 
 		/* change a.c */
@@ -1183,6 +1251,24 @@ main(void)
 			OsFile msg = os_read_file(&os, &s7, str_from_cstr(rerr_c));
 			CHECK(err_ok(msg.err));
 			CHECK(str_index_str(msg.text, S("dexter: no index for "), 0x0) >= 0);
+
+			/* vim-highlight without an index: exit 1, empty stdout */
+			snprintf(rout_c, sizeof(rout_c), "%s/nproj/hl.txt", root);
+			snprintf(rerr_c, sizeof(rerr_c), "%s/nproj/hl.err", root);
+			{
+				Str args[] = { S("vim-highlight"), S("--root"), str_from_cstr(nproj_c) };
+				CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(ncache_c),
+					str_from_cstr(rout_c), str_from_cstr(rerr_c), args, ARRLEN(args)) == 1);
+			}
+			{
+				Arena s8 = fresh_arena();
+				OsFile out = os_read_file(&os, &s8, str_from_cstr(rout_c));
+				CHECK(err_ok(out.err));
+				CHECK(out.text.len == 0);
+				OsFile msg2 = os_read_file(&os, &s8, str_from_cstr(rerr_c));
+				CHECK(err_ok(msg2.err));
+				CHECK(str_index_str(msg2.text, S("dexter: no index for "), 0x0) >= 0);
+			}
 		}
 
 		/* no NAME: exit 2 with its message on stderr, both captured here */

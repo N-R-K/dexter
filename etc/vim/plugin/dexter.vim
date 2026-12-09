@@ -31,6 +31,12 @@ augroup dexter
   if get(g:, 'dexter_sync', 1)
     autocmd BufWritePost *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx dexter#SyncBg()
   endif
+  # a reload rebuilds the syntax, so forget the mtime and let BufEnter source
+  # the keywords again
+  autocmd BufReadPost *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx unlet! b:dexter_hl_mtime
+  # source the cached macro/type/enum keywords when a C/C++ buffer is entered;
+  # independent of g:dexter_sync, and silent until an index exists
+  autocmd BufEnter *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx dexter#Highlight()
   # the string form resolves the autoload function on first use
   autocmd FileType c,cpp setlocal tagfunc=dexter#Def
   # the quickfix window has no file of its own: its entries name theirs, so a

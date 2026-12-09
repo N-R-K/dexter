@@ -24,6 +24,7 @@ static int     cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs,
 static int     cmd_def(Os *os, AppCtx *ctx, Str *args, Size nargs);
 static int     cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs);
 static int     cmd_callers(Os *os, AppCtx *ctx, Str *args, Size nargs);
+static int     cmd_vim_highlight(Os *os, AppCtx *ctx, Str *args, Size nargs);
 
 //// lookup
 
@@ -248,4 +249,75 @@ static int
 cmd_callers(Os *os, AppCtx *ctx, Str *args, Size nargs)
 {
 	return cmd_lookup(os, ctx, args, nargs, Q_CALL, S("callers"));
+}
+
+// the cached syntax-keyword file `dexter sync` writes: print its path and let
+// the Vim glue source it. Read only, like the other queries
+static int
+cmd_vim_highlight(Os *os, AppCtx *ctx, Str *args, Size nargs)
+{
+	Str root_arg = {0};
+	Str path_arg = {0};
+	OptCtx o = { .args = args, .nargs = nargs };
+	Arena scratch = ctx->mem;
+	Out *err = out_create(&scratch, os, 2, 1024);
+
+	while (opt_next(&o)) {
+		Str arg = {0};
+		if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
+			root_arg = arg;
+		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
+			path_arg = arg;
+		}
+	}
+	if (o.err) {
+		out_strv(err, S("dexter: option `"), o.flag, S("`: "), OPT_ERR_MSG[o.err], S("\n"));
+		out_flush(err);
+		return 2;
+	}
+	if (o.nargs > 0) {
+		out_strv(err, S("dexter: vim-highlight takes no NAME\n"));
+		out_flush(err);
+		return 2;
+	}
+
+	PathRes root = sync_root(os, &scratch, ctx, root_arg, path_arg);
+	if (root.path.s == NULL) {
+		out_strv(err, S("dexter: "), root.err.text, S("\n"));
+		out_flush(err);
+		return 1;
+	}
+	PathRes cache = sync_cache_base(&scratch, ctx);
+	if (cache.path.s == NULL) {
+		out_strv(err, S("dexter: "), cache.err.text, S("\n"));
+		out_flush(err);
+		return 1;
+	}
+	Str index = sync_index_dir(&scratch, cache.path, root.path);
+
+	// the format marker says an index is there at all, like the queries use the
+	// seg listing; a missing or foreign one means sync has not run here
+	Str fmt_path = path_join(&scratch, index, S("format"));
+	OsFile fmt = os_read_file(os, &scratch, fmt_path);
+	u8 hex[16];
+	Str want = hex_u64(hex, SEG_FORMAT);
+	if (!err_ok(fmt.err) || !str_eq(fmt.text, want)) {
+		out_strv(err, S("dexter: no index for "), root.path, S(" (run dexter sync)\n"));
+		out_flush(err);
+		return 1;
+	}
+
+	Str hl = path_join(&scratch, index, S("highlight.vim"));
+	OsStat st = os_stat(os, scratch, hl);
+	if (!err_ok(st.err) || st.kind != OS_FILE) {
+		out_strv(err, S("dexter: no highlight cache for "), root.path, S(" (run dexter sync)\n"));
+		out_flush(err);
+		return 1;
+	}
+
+	Out *out = out_create(&scratch, os, 1, 1024);
+	out_str(out, hl);
+	out_str(out, S("\n"));
+	out_flush(out);
+	return out->err ? 1 : 0;
 }

@@ -11,6 +11,7 @@ def Coords(entries: list<dict<any>>): list<string>
 enddef
 
 filetype on
+syntax on
 g:dexter_cmd = $DEXTER_BIN
 g:dexter_root = ''
 var cache = $XDG_CACHE_HOME .. '/dexter'
@@ -29,6 +30,28 @@ try
   var segs = glob(cache .. '/*/seg/*.seg', false, true)
   assert_equal(1, len(segs), 'index built')
   var seg = segs[0]
+
+  # the cached highlight list: macros, types and enum constants. A reload is a
+  # fresh syntax and BufEnter sources the list, so this checks the plugin's
+  # wiring, not just the function.
+  assert_true(len(glob(cache .. '/*/highlight.vim', false, true)) > 0, 'highlight cache written')
+  edit!
+  assert_equal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'macro use highlight')
+  assert_equal('dexterType', synIDattr(synID(23, 13, 1), 'name'), 'type highlight')
+  assert_equal('dexterConstant', synIDattr(synID(24, 14, 1), 'name'), 'enum highlight')
+  # the mtime gate: an unchanged cache is not re-sourced, so an injected name
+  # survives until the gate is forced open
+  var hl_mtime = get(b:, 'dexter_hl_mtime', -1)
+  execute 'syntax keyword dexterType StaleName'
+  dexter#Highlight()
+  assert_equal(hl_mtime, get(b:, 'dexter_hl_mtime', -1), 'highlight mtime gate')
+  assert_equal('dexterType', synIDattr(synID(26, 5, 1), 'name'), 'gate skipped the source')
+
+  # re-sourcing replaces the groups instead of accumulating, so that name and
+  # any other that left the index stop matching
+  unlet b:dexter_hl_mtime
+  dexter#Highlight()
+  assert_notequal('dexterType', synIDattr(synID(26, 5, 1), 'name'), 'stale keyword cleared')
 
   # refs: the prototype, the definition and the two call sites
   dexter#Refs('alpha')

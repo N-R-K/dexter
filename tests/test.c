@@ -271,7 +271,8 @@ test_usage(Arena *a)
 		"  sync    [-q] [--root DIR] [--path PATH]   reindex the sources under DIR\n"
 		"  def     [--root DIR] [--path PATH] NAME   jump to the definition of NAME\n"
 		"  refs    [--root DIR] [--path PATH] NAME   list every occurrence of NAME\n"
-		"  callers [--root DIR] [--path PATH] NAME   list every caller of NAME\n"));
+		"  callers [--root DIR] [--path PATH] NAME   list every caller of NAME\n"
+		"  vim-highlight [--root DIR] [--path PATH]   print the cached highlight file path\n"));
 }
 
 static void

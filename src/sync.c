@@ -11,6 +11,11 @@ typedef struct {
 } DiscoverRes;
 
 typedef struct {
+	OsError err;
+	bool    reset;
+} FormatRes;
+
+typedef struct {
 	Size files;
 	Size indexed;
 	Size skipped;
@@ -172,7 +177,7 @@ sync_ensure(Os *os, Arena scratch, Str index, Str root)
 	return (OsError){0};
 }
 
-static OsError
+static FormatRes
 sync_format(Os *os, Arena scratch, Str index)
 {
 	Str seg_dir = path_join(&scratch, index, S("seg"));
@@ -181,12 +186,12 @@ sync_format(Os *os, Arena scratch, Str index)
 	Str want = hex_u64(buf, SEG_FORMAT); // the marker is the segment format
 	OsFile have = os_read_file(os, &scratch, fmt_path);
 	if (err_ok(have.err) && str_eq(have.text, want)) {
-		return (OsError){0};
+		return (FormatRes){0};
 	}
 	// the cache belongs to an older format: drop what it left in seg
 	OsListing ls = os_listing(os, &scratch, seg_dir);
 	if (!err_ok(ls.err)) {
-		return ls.err;
+		return (FormatRes){ .reset = true, .err = ls.err };
 	}
 	for (Size i = 0; i < ls.len; ++i) {
 		Arena tmp = scratch;
@@ -195,17 +200,17 @@ sync_format(Os *os, Arena scratch, Str index)
 	}
 	OsFd fd = os_create(os, scratch, fmt_path);
 	if (!err_ok(fd.err)) {
-		return fd.err;
+		return (FormatRes){ .reset = true, .err = fd.err };
 	}
 	OsError w = os_write(os, fd.fd, want.s, want.len);
 	OsError c = os_close(os, fd.fd);
 	if (!err_ok(w)) {
-		return w;
+		return (FormatRes){ .reset = true, .err = w };
 	}
 	if (!err_ok(c)) {
-		return c;
+		return (FormatRes){ .reset = true, .err = c };
 	}
-	return (OsError){0};
+	return (FormatRes){ .reset = true };
 }
 
 static bool
@@ -386,6 +391,132 @@ sync_sweep(Os *os, Arena scratch, Str seg_dir, StrVec *files, SyncStats *st, Out
 	}
 }
 
+static void
+highlight_dedup(StrVec *v)
+{
+	if (v->len <= 1) {
+		return;
+	}
+	sort_str(v->data, v->len);
+	Size u = 1;
+	for (Size i = 1; i < v->len; ++i) {
+		if (!str_eq(v->data[i], v->data[u - 1])) {
+			v->data[u++] = v->data[i];
+		}
+	}
+	v->len = u;
+}
+
+// one `syn keyword` group, 512 names per line; nothing for an empty group
+static void
+highlight_group(Out *out, Str group, StrVec *names)
+{
+	enum { PER_LINE = 512 };
+	for (Size i = 0; i < names->len; ++i) {
+		if (i % PER_LINE == 0) {
+			if (i > 0) {
+				out_str(out, S("\n"));
+			}
+			out_strv(out, S("syn keyword "), group);
+		}
+		out_str(out, S(" "));
+		out_str(out, names->data[i]);
+	}
+	if (names->len > 0) {
+		out_str(out, S("\n"));
+	}
+}
+
+// write the names Vim highlights as syntax keywords: macro, type and enum
+// definitions from every segment, sorted and unique. `scratch` is the caller's
+// arena by value; nothing here outlives the call
+static OsError
+sync_highlight(Os *os, Arena scratch, Str hl_path, Str seg_dir)
+{
+	StrVec define = {0};
+	StrVec type = {0};
+	StrVec constant = {0};
+	Arena pool = scratch;
+
+	OsListing ls = os_listing(os, &pool, seg_dir);
+	if (!err_ok(ls.err)) {
+		return ls.err;
+	}
+	for (Size i = 0; i < ls.len; ++i) {
+		Str name = ls.data[i].name;
+		if (!str_match(name, S(".seg"), STR_TAIL)) {
+			continue;
+		}
+		Arena tmp = pool;
+		Str seg_path = path_join(&tmp, seg_dir, name);
+		OsFile seg = os_read_file(os, &tmp, seg_path);
+		if (!err_ok(seg.err)) {
+			continue; // a racing sync unlinks; a missing segment is not fatal
+		}
+		SegHead h = segment_head(seg.text);
+		if (!h.ok) {
+			continue; // damaged segments are skipped, like the queries do
+		}
+		pool = tmp; // copy names past this segment, not over it
+		const u8 *blob = seg.text.s + SEG_HEADER_LEN + h.path.len;
+		const u8 *recs = blob + h.names_bytes + CAST(Size, h.name_count) * SIZEOF(i32);
+		for (Size r = 0; r < CAST(Size, h.rec_count); ++r) {
+			const u8 *rec = recs + r * SEG_REC_LEN;
+			if (rec[11] != PA_DEF) {
+				continue;
+			}
+			StrVec *into = NULL;
+			u8 kind = rec[10];
+			if (kind == PK_MACRO) {
+				into = &define;
+			} else if (kind == PK_TYPE) {
+				into = &type;
+			} else if (kind == PK_ENUM) {
+				into = &constant;
+			} else {
+				continue;
+			}
+			i32 off = load_i32le(rec);
+			if (off < 0 || off >= h.names_bytes) {
+				continue;
+			}
+			Str rest = { (u8 *)blob + off, CAST(Size, h.names_bytes - off) };
+			Size end = str_index(rest, 0x0, 0x0);
+			if (end <= 0) {
+				continue;
+			}
+			Str nm = { rest.s, end };
+			*vec_push(into, &pool) = nm;
+		}
+	}
+
+	highlight_dedup(&define);
+	highlight_dedup(&type);
+	highlight_dedup(&constant);
+
+	Str tmp_path = str_cat(&pool, hl_path, S(".tmp"));
+	OsFd fd = os_create(os, pool, tmp_path);
+	if (!err_ok(fd.err)) {
+		return fd.err;
+	}
+	Out *out = out_create(&pool, os, fd.fd, 1 << 14);
+	highlight_group(out, S("dexterDefine"), &define);
+	highlight_group(out, S("dexterType"), &type);
+	highlight_group(out, S("dexterConstant"), &constant);
+	out_flush(out);
+	OsError werr = out->err ? err_fail(S("cannot write the highlight file")) : (OsError){0};
+	OsError cerr = os_close(os, fd.fd);
+	if (!err_ok(werr) || !err_ok(cerr)) {
+		(void)os_unlink(os, pool, tmp_path);
+		return !err_ok(werr) ? werr : cerr;
+	}
+	OsError rn = os_rename(os, pool, tmp_path, hl_path);
+	if (!err_ok(rn)) {
+		(void)os_unlink(os, pool, tmp_path);
+		return rn;
+	}
+	return (OsError){0};
+}
 static int
 cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 {
@@ -453,15 +584,14 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 		return 1;
 	}
 
-	{
-		OsError fmt = sync_format(os, a, index);
-		if (!err_ok(fmt)) {
-			out_strv(err, S("dexter: cannot prepare index: "), fmt.text, S("\n"));
-			out_flush(err);
-			(void)os_close(os, lock.fd);
-			return 1;
-		}
+	FormatRes fmt = sync_format(os, a, index);
+	if (!err_ok(fmt.err)) {
+		out_strv(err, S("dexter: cannot prepare index: "), fmt.err.text, S("\n"));
+		out_flush(err);
+		(void)os_close(os, lock.fd);
+		return 1;
 	}
+	bool fmt_reset = fmt.reset;
 
 	DiscoverRes disc = sync_discover(os, &a, root.path);
 	if (!err_ok(disc.err)) {
@@ -540,6 +670,16 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 		}
 	}
 	sync_sweep(os, a, seg_dir, &live, &st, out);
+	Str hl_path = path_join(&a, index, S("highlight.vim"));
+	OsStat hl = os_stat(os, a, hl_path);
+	bool hl_missing = !err_ok(hl.err) || hl.kind != OS_FILE;
+	if (st.indexed + st.removed > 0 || fmt_reset || hl_missing) {
+		OsError he = sync_highlight(os, a, hl_path, seg_dir);
+		if (!err_ok(he)) {
+			st.errors++;
+			out_strv(err, S("dexter: cannot write highlight: "), he.text, S("\n"));
+		}
+	}
 
 	out_strv(out, S("files="));
 	out_i64(out, st.files);
