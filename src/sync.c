@@ -518,40 +518,13 @@ sync_highlight(Os *os, Arena scratch, Str hl_path, Str seg_dir)
 	return (OsError){0};
 }
 static int
-cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
+cmd_sync(Os *os, AppCtx *ctx, Cli cli)
 {
-	bool quiet = false;
-	Str root_arg = {0};
-	Str path_arg = {0};
-	OptCtx o = { .args = args, .nargs = nargs };
-	while (opt_next(&o)) {
-		Str arg = {0};
-		if (opt(&o, 'q', S("quiet"))) {
-			quiet = true;
-		} else if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
-			root_arg = arg;
-		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
-			path_arg = arg;
-		}
-	}
-	if (o.err) {
-		Out *err = out_create(&ctx->mem, os, 2, 1024);
-		out_strv(err, S("dexter: option `"), o.flag, S("`: "), OPT_ERR_MSG[o.err], S("\n"));
-		out_flush(err);
-		return 2;
-	}
-	if (o.nargs > 0) {
-		Out *err = out_create(&ctx->mem, os, 2, 1024);
-		out_strv(err, S("dexter: unexpected argument: "), o.args[0], S("\n"));
-		out_flush(err);
-		return 2;
-	}
-
 	Arena a = ctx->mem;
-	Out *out = out_create(&a, os, quiet ? -2 : 1, 4096);
+	Out *out = out_create(&a, os, cli.quiet ? -2 : 1, 4096);
 	Out *err = out_create(&a, os, 2, 1024);
 
-	PathRes root = sync_root(os, &a, ctx, root_arg, path_arg);
+	PathRes root = sync_root(os, &a, ctx, cli.root, cli.path);
 	if (root.path.s == NULL) {
 		out_strv(err, S("dexter: "), root.err.text, S("\n"));
 		out_flush(err);

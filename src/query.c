@@ -19,12 +19,11 @@ static Str     src_line(Str src, LineVec lines, u32 line);
 static NameHit seg_bsearch(Str seg, SegHead h, Str name);
 static bool    query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg,
                          Str query, u8 attr_mask);
-static int     cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs,
-                          u8 attr_mask, Str cmd_name);
-static int     cmd_def(Os *os, AppCtx *ctx, Str *args, Size nargs);
-static int     cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs);
-static int     cmd_callers(Os *os, AppCtx *ctx, Str *args, Size nargs);
-static int     cmd_vim_highlight(Os *os, AppCtx *ctx, Str *args, Size nargs);
+static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
+static int     cmd_def(Os *os, AppCtx *ctx, Cli cli);
+static int     cmd_refs(Os *os, AppCtx *ctx, Cli cli);
+static int     cmd_callers(Os *os, AppCtx *ctx, Cli cli);
+static int     cmd_vim_highlight(Os *os, AppCtx *ctx, Cli cli);
 
 //// lookup
 
@@ -152,38 +151,14 @@ query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query, u8 attr
 // the three query commands are one read path over an attribute mask: `refs`
 // answers everything, `def` definitions only, `callers` call sites only
 static int
-cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs, u8 attr_mask, Str cmd_name)
+cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 {
-	Str root_arg = {0};
-	Str path_arg = {0};
-	OptCtx o = { .args = args, .nargs = nargs };
-	while (opt_next(&o)) {
-		Str arg = {0};
-		if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
-			root_arg = arg;
-		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
-			path_arg = arg;
-		}
-	}
-	if (o.err) {
-		Out *err = out_create(&ctx->mem, os, 2, 1024);
-		out_strv(err, S("dexter: option `"), o.flag, S("`: "), OPT_ERR_MSG[o.err], S("\n"));
-		out_flush(err);
-		return 2;
-	}
-	if (o.nargs != 1) {
-		Out *err = out_create(&ctx->mem, os, 2, 1024);
-		out_strv(err, S("dexter: "), cmd_name, S(" needs one NAME\n"));
-		out_flush(err);
-		return 2;
-	}
-	Str query = o.args[0];
-
 	Arena a = ctx->mem;
 	Out *out = out_create(&a, os, 1, 1 << 14);
 	Out *err = out_create(&a, os, 2, 1024);
 
-	PathRes root = sync_root(os, &a, ctx, root_arg, path_arg);
+	Str query = cli.name;
+	PathRes root = sync_root(os, &a, ctx, cli.root, cli.path);
 	if (root.path.s == NULL) {
 		out_strv(err, S("dexter: "), root.err.text, S("\n"));
 		out_flush(err);
@@ -234,54 +209,32 @@ cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs, u8 attr_mask, Str cmd_nam
 }
 
 static int
-cmd_def(Os *os, AppCtx *ctx, Str *args, Size nargs)
+cmd_def(Os *os, AppCtx *ctx, Cli cli)
 {
-	return cmd_lookup(os, ctx, args, nargs, Q_DEF, S("def"));
+	return cmd_lookup(os, ctx, cli, Q_DEF);
 }
 
 static int
-cmd_refs(Os *os, AppCtx *ctx, Str *args, Size nargs)
+cmd_refs(Os *os, AppCtx *ctx, Cli cli)
 {
-	return cmd_lookup(os, ctx, args, nargs, Q_ALL, S("refs"));
+	return cmd_lookup(os, ctx, cli, Q_ALL);
 }
 
 static int
-cmd_callers(Os *os, AppCtx *ctx, Str *args, Size nargs)
+cmd_callers(Os *os, AppCtx *ctx, Cli cli)
 {
-	return cmd_lookup(os, ctx, args, nargs, Q_CALL, S("callers"));
+	return cmd_lookup(os, ctx, cli, Q_CALL);
 }
 
 // the cached syntax-keyword file `dexter sync` writes: print its path and let
 // the Vim glue source it. Read only, like the other queries
 static int
-cmd_vim_highlight(Os *os, AppCtx *ctx, Str *args, Size nargs)
+cmd_vim_highlight(Os *os, AppCtx *ctx, Cli cli)
 {
-	Str root_arg = {0};
-	Str path_arg = {0};
-	OptCtx o = { .args = args, .nargs = nargs };
 	Arena scratch = ctx->mem;
 	Out *err = out_create(&scratch, os, 2, 1024);
 
-	while (opt_next(&o)) {
-		Str arg = {0};
-		if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
-			root_arg = arg;
-		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
-			path_arg = arg;
-		}
-	}
-	if (o.err) {
-		out_strv(err, S("dexter: option `"), o.flag, S("`: "), OPT_ERR_MSG[o.err], S("\n"));
-		out_flush(err);
-		return 2;
-	}
-	if (o.nargs > 0) {
-		out_strv(err, S("dexter: vim-highlight takes no NAME\n"));
-		out_flush(err);
-		return 2;
-	}
-
-	PathRes root = sync_root(os, &scratch, ctx, root_arg, path_arg);
+	PathRes root = sync_root(os, &scratch, ctx, cli.root, cli.path);
 	if (root.path.s == NULL) {
 		out_strv(err, S("dexter: "), root.err.text, S("\n"));
 		out_flush(err);

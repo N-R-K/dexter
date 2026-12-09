@@ -103,6 +103,16 @@ typedef struct {
 	u8    shortopt_buf[2];
 } OptCtx;
 
+// the command line as dexter_run collects it: every field stays absent
+// (`s == NULL`) until its option is seen, and a command reads these instead of
+// looking at argv again
+typedef struct {
+	Str  root;   // --root DIR
+	Str  path;   // --path PATH
+	Str  name;   // the one NAME the read commands take
+	bool quiet;  // -q: the sync command alone
+} Cli;
+
 typedef struct {
 	Str  *data;
 	Size  len;

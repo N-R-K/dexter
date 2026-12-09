@@ -47,53 +47,85 @@ typedef intptr_t   iptr;
 
 //// entry
 
+static const Str CLI_USAGE = S(
+	"usage: dexter <command> [options]\n"
+	"\n"
+	"commands:\n"
+	"  sync    [-q] [--root DIR] [--path PATH]   reindex the sources under DIR\n"
+	"  def     [--root DIR] [--path PATH] NAME   jump to the definition of NAME\n"
+	"  refs    [--root DIR] [--path PATH] NAME   list every occurrence of NAME\n"
+	"  callers [--root DIR] [--path PATH] NAME   list every caller of NAME\n"
+	"  vim-highlight [--root DIR] [--path PATH]   print the cached highlight file path\n");
+
 static int
 dexter_run(Os *os, AppCtx *ctx)
 {
-	Arena scratch = ctx->mem;
-	Out *err = out_create(&scratch, os, 2, 4096);
-	if (ctx->nargs < 1) {
-		out_str(err, S(
-			"usage: dexter <command> [options]\n"
-			"\n"
-			"commands:\n"
-			"  sync    [-q] [--root DIR] [--path PATH]   reindex the sources under DIR\n"
-			"  def     [--root DIR] [--path PATH] NAME   jump to the definition of NAME\n"
-			"  refs    [--root DIR] [--path PATH] NAME   list every occurrence of NAME\n"
-			"  callers [--root DIR] [--path PATH] NAME   list every caller of NAME\n"
-			"  vim-highlight [--root DIR] [--path PATH]   print the cached highlight file path\n"));
+	Out *err = out_create(&ctx->mem, os, 2, 4096);
+
+	enum { CMD_NONE, CMD_SYNC, CMD_DEF, CMD_REFS, CMD_CALLERS, CMD_VIM_HIGHLIGHT };
+	Str cmd = ctx->nargs > 0 ? ctx->args[0] : (Str){0};
+	int id = CMD_NONE;
+	if (str_eq(cmd, S("sync"))) {
+		id = CMD_SYNC;
+	} else if (str_eq(cmd, S("def"))) {
+		id = CMD_DEF;
+	} else if (str_eq(cmd, S("refs"))) {
+		id = CMD_REFS;
+	} else if (str_eq(cmd, S("callers"))) {
+		id = CMD_CALLERS;
+	} else if (str_eq(cmd, S("vim-highlight"))) {
+		id = CMD_VIM_HIGHLIGHT;
+	}
+	if (id == CMD_NONE) {
+		out_str(err, CLI_USAGE);
+		out_flush(err);
+		return 2;
+	}
+	bool named = id == CMD_DEF || id == CMD_REFS || id == CMD_CALLERS;
+
+	Cli cli = {0};
+	OptCtx o = { .args = ctx->args + 1, .nargs = ctx->nargs - 1 };
+	while (opt_next(&o)) {
+		Str arg = {0};
+		if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
+			cli.root = arg;
+		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
+			cli.path = arg;
+		} else if (opt(&o, 'q', S("quiet"))) {
+			if (id != CMD_SYNC) {
+				out_strv(err, S("dexter: option `"), o.flag,
+					S("`: only valid on sync\n"));
+				out_flush(err);
+				return 2;
+			}
+			cli.quiet = true;
+		}
+	}
+	if (o.err) {
+		out_strv(err, S("dexter: option `"), o.flag, S("`: "),
+			OPT_ERR_MSG[o.err], S("\n"));
+		out_flush(err);
+		return 2;
+	}
+	if (named) {
+		if (o.nargs != 1) {
+			out_strv(err, S("dexter: "), cmd, S(" needs one NAME\n"));
+			out_flush(err);
+			return 2;
+		}
+		cli.name = o.args[0];
+	} else if (o.nargs > 0) {
+		out_strv(err, S("dexter: unexpected argument: "), o.args[0], S("\n"));
 		out_flush(err);
 		return 2;
 	}
 
-	Str cmd = ctx->args[0];
-	Str *args = ctx->args + 1;
-	Size nargs = ctx->nargs - 1;
-	if (str_eq(cmd, S("sync"))) {
-		return cmd_sync(os, ctx, args, nargs);
+	switch (id) {
+	case CMD_SYNC:          return cmd_sync(os, ctx, cli);
+	case CMD_DEF:           return cmd_def(os, ctx, cli);
+	case CMD_REFS:          return cmd_refs(os, ctx, cli);
+	case CMD_CALLERS:       return cmd_callers(os, ctx, cli);
+	case CMD_VIM_HIGHLIGHT: return cmd_vim_highlight(os, ctx, cli);
 	}
-	if (str_eq(cmd, S("def"))) {
-		return cmd_def(os, ctx, args, nargs);
-	}
-	if (str_eq(cmd, S("refs"))) {
-		return cmd_refs(os, ctx, args, nargs);
-	}
-	if (str_eq(cmd, S("callers"))) {
-		return cmd_callers(os, ctx, args, nargs);
-	}
-	if (str_eq(cmd, S("vim-highlight"))) {
-		return cmd_vim_highlight(os, ctx, args, nargs);
-	}
-
-	out_str(err, S(
-		"usage: dexter <command> [options]\n"
-		"\n"
-		"commands:\n"
-		"  sync    [-q] [--root DIR]   reindex the sources under DIR\n"
-		"  def     [--root DIR] NAME   jump to the definition of NAME\n"
-		"  refs    [--root DIR] NAME   list every occurrence of NAME\n"
-		"  callers [--root DIR] NAME   list every caller of NAME\n"
-		"  vim-highlight [--root DIR] [--path PATH]   print the cached highlight file path\n"));
-	out_flush(err);
 	return 2;
 }
