@@ -27,7 +27,7 @@ is_c_source(Str name)
 }
 
 static PathRes
-sync_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg)
+sync_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg, Str path_arg)
 {
 	PathRes ret = {0};
 	if (root_arg.s != NULL) {
@@ -44,11 +44,29 @@ sync_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg)
 		return ret;
 	}
 
-	if (ctx->cwd.s == NULL) {
+	Str start = ctx->cwd;
+	if (path_arg.s != NULL) {
+		if (!path_abs(path_arg) && ctx->cwd.s == NULL) {
+			ret.err = err_fail(S("cannot resolve --path: current directory is unknown"));
+			return ret;
+		}
+		Str canon = path_canon(a, ctx->cwd, path_arg);
+		if (canon.s == NULL) {
+			ret.err = err_fail(S("cannot resolve --path"));
+			return ret;
+		}
+		OsStat st = os_stat(os, *a, canon);
+		if (err_ok(st.err) && st.kind == OS_DIR) {
+			start = canon;
+		} else {
+			start = path_parent(canon);
+		}
+	}
+	if (start.s == NULL) {
 		ret.err = err_fail(S("current directory is unknown"));
 		return ret;
 	}
-	Str cur = ctx->cwd;
+	Str cur = start;
 	for (;;) {
 		Arena tmp = *a; // a fresh copy per round: the caller's front stays put
 		Str git = path_join(&tmp, cur, S(".git"));
@@ -65,7 +83,7 @@ sync_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg)
 		}
 		cur = parent;
 	}
-	ret.path = ctx->cwd;
+	ret.path = start;
 	return ret;
 }
 
@@ -373,6 +391,7 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 {
 	bool quiet = false;
 	Str root_arg = {0};
+	Str path_arg = {0};
 	OptCtx o = { .args = args, .nargs = nargs };
 	while (opt_next(&o)) {
 		Str arg = {0};
@@ -380,6 +399,8 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 			quiet = true;
 		} else if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
 			root_arg = arg;
+		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
+			path_arg = arg;
 		}
 	}
 	if (o.err) {
@@ -399,7 +420,7 @@ cmd_sync(Os *os, AppCtx *ctx, Str *args, Size nargs)
 	Out *out = out_create(&a, os, quiet ? -2 : 1, 4096);
 	Out *err = out_create(&a, os, 2, 1024);
 
-	PathRes root = sync_root(os, &a, ctx, root_arg);
+	PathRes root = sync_root(os, &a, ctx, root_arg, path_arg);
 	if (root.path.s == NULL) {
 		out_strv(err, S("dexter: "), root.err.text, S("\n"));
 		out_flush(err);

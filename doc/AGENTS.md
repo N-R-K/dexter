@@ -7,6 +7,7 @@ records whose attribute the command selects: definitions, every occurrence, or
 call sites. The Vim glue ships in `etc/vim/` (`plugin/`, `autoload/`, `doc/`):
 `'tagfunc'` drives `def` for `Ctrl+]`, `refs` and `callers` fill the quickfix
 list, and `dexter sync` runs on save and once for a query that finds no index.
+The plugin passes the buffer path as `--path` so dexter can walk up from it.
 `dexter assign` and `dexter highlight` are still to come. The stages and their
 decisions are in [PLAN.md](PLAN.md).
 

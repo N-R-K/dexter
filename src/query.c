@@ -154,11 +154,14 @@ static int
 cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs, u8 attr_mask, Str cmd_name)
 {
 	Str root_arg = {0};
+	Str path_arg = {0};
 	OptCtx o = { .args = args, .nargs = nargs };
 	while (opt_next(&o)) {
 		Str arg = {0};
 		if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
 			root_arg = arg;
+		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
+			path_arg = arg;
 		}
 	}
 	if (o.err) {
@@ -179,7 +182,7 @@ cmd_lookup(Os *os, AppCtx *ctx, Str *args, Size nargs, u8 attr_mask, Str cmd_nam
 	Out *out = out_create(&a, os, 1, 1 << 14);
 	Out *err = out_create(&a, os, 2, 1024);
 
-	PathRes root = sync_root(os, &a, ctx, root_arg);
+	PathRes root = sync_root(os, &a, ctx, root_arg, path_arg);
 	if (root.path.s == NULL) {
 		out_strv(err, S("dexter: "), root.err.text, S("\n"));
 		out_flush(err);

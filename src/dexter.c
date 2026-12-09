@@ -57,10 +57,10 @@ dexter_run(Os *os, AppCtx *ctx)
 			"usage: dexter <command> [options]\n"
 			"\n"
 			"commands:\n"
-			"  sync    [-q] [--root DIR]   reindex the sources under DIR\n"
-			"  def     [--root DIR] NAME   jump to the definition of NAME\n"
-			"  refs    [--root DIR] NAME   list every occurrence of NAME\n"
-			"  callers [--root DIR] NAME   list every caller of NAME\n"));
+			"  sync    [-q] [--root DIR] [--path PATH]   reindex the sources under DIR\n"
+			"  def     [--root DIR] [--path PATH] NAME   jump to the definition of NAME\n"
+			"  refs    [--root DIR] [--path PATH] NAME   list every occurrence of NAME\n"
+			"  callers [--root DIR] [--path PATH] NAME   list every caller of NAME\n"));
 		out_flush(err);
 		return 2;
 	}

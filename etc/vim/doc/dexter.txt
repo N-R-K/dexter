@@ -38,8 +38,9 @@ or as a package, which keeps it in one directory: >
 	cp -r etc/vim ~/.vim/pack/dexter/start/dexter
 
 Requires Vim 9.0 or later with `+job` and `+channel`. NOTE: the dexter binary
-must be on `$PATH`, or |g:dexter_cmd| must hold its path; queries run with the
-process cwd at the buffer's directory, so a relative path will not do.
+must be on `$PATH`, or |g:dexter_cmd| must hold its path. The plugin passes the
+buffer's file to dexter as `--path`, so dexter can locate the project root
+without depending on Vim's process cwd.
 
 ==============================================================================
 3. OPTIONS					*dexter-options*
@@ -55,8 +56,8 @@ Default: 1.
 
 						*g:dexter_root*
 When non-empty, passed to dexter as `--root DIR`: the project root that dexter
-resolves the index from. Empty means dexter walks up from the buffer's
-directory, as `dexter sync` did. Default: `''`.
+resolves the index from. When empty, dexter walks up from the buffer's file
+(passed as `--path`). Default: `''`.
 
 ==============================================================================
 4. COMMANDS					*dexter-commands*

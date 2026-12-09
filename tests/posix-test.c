@@ -1264,6 +1264,141 @@ main(void)
 		}
 		rmdir(rproj_c);
 	}
+
+	// --path: walk-up start (file or dir), --root wins
+	{
+		char pproj_c[ROOT_MAX + 32];
+		char psrc_c[ROOT_MAX + 64];
+		char pfile_c[ROOT_MAX + 96];
+		char pother_c[ROOT_MAX + 32];
+		char pother_file_c[ROOT_MAX + 64];
+		char pcache_c[ROOT_MAX + 32];
+		char pout_c[ROOT_MAX + 64];
+		char perr_c[ROOT_MAX + 64];
+		snprintf(pproj_c, sizeof(pproj_c), "%s/pproj", root);
+		snprintf(psrc_c, sizeof(psrc_c), "%s/pproj/src", root);
+		snprintf(pfile_c, sizeof(pfile_c), "%s/pproj/src/a.c", root);
+		snprintf(pother_c, sizeof(pother_c), "%s/pother", root);
+		snprintf(pother_file_c, sizeof(pother_file_c), "%s/pother/b.c", root);
+		snprintf(pcache_c, sizeof(pcache_c), "%s/pcache", root);
+		snprintf(pout_c, sizeof(pout_c), "%s/ppath.out", root);
+		snprintf(perr_c, sizeof(perr_c), "%s/ppath.err", root);
+		CHECK(mkdir(pproj_c, 0700) == 0);
+		CHECK(mkdir(psrc_c, 0700) == 0);
+		CHECK(mkdir(pother_c, 0700) == 0);
+		CHECK(mkdir(pcache_c, 0700) == 0);
+		{
+			char git_c[ROOT_MAX + 64];
+			snprintf(git_c, sizeof(git_c), "%s/pproj/.git", root);
+			CHECK(mkdir(git_c, 0700) == 0);
+		}
+		{
+			int fd = open(pfile_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, "int foo(void) { return 0; }\n", 28) == 28);
+			close(fd);
+		}
+		{
+			int fd = open(pother_file_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+			CHECK(fd >= 0);
+			CHECK(write(fd, "int bar(void) { return 1; }\n", 28) == 28);
+			close(fd);
+		}
+
+		/* --path <file> discovers root by walking up from file's parent */
+		{
+			Str args[] = { S("sync"), S("--path"), str_from_cstr(pfile_c) };
+			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
+				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
+			CHECK(err_ok(out.err));
+			CHECK(str_index_str(out.text, S("files=1 indexed=1"), 0x0) >= 0);
+		}
+		{
+			Str args[] = { S("refs"), S("--path"), str_from_cstr(pfile_c), S("foo") };
+			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
+				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
+			CHECK(err_ok(out.err));
+			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
+		}
+
+		/* --path <dir> works */
+		{
+			Str args[] = { S("refs"), S("--path"), str_from_cstr(psrc_c), S("foo") };
+			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
+				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
+			CHECK(err_ok(out.err));
+			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
+		}
+
+		/* relative --path resolved against cwd */
+		{
+			Str args[] = { S("refs"), S("--path"), S("src/a.c"), S("foo") };
+			CHECK(run_cmd(&os, str_from_cstr(pproj_c), str_from_cstr(pcache_c),
+				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
+			CHECK(err_ok(out.err));
+			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
+		}
+
+		/* --root wins over --path */
+		{
+			Str args[] = { S("refs"), S("--root"), str_from_cstr(pproj_c),
+				S("--path"), str_from_cstr(pother_file_c), S("foo") };
+			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
+				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
+			CHECK(err_ok(out.err));
+			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
+			CHECK(str_index_str(out.text, S("pother"), 0x0) < 0);
+		}
+
+		/* missing file falls back to parent dir walk-up */
+		{
+			char missing_c[ROOT_MAX + 96];
+			snprintf(missing_c, sizeof(missing_c), "%s/pproj/src/nope.c", root);
+			Str args[] = { S("refs"), S("--path"), str_from_cstr(missing_c), S("foo") };
+			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
+				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
+			CHECK(err_ok(out.err));
+			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
+		}
+
+		{
+			char git_c[ROOT_MAX + 64];
+			snprintf(git_c, sizeof(git_c), "%s/pproj/.git", root);
+			rmdir(git_c);
+		}
+		os_unlink(&os, a, str_from_cstr(pfile_c));
+		os_unlink(&os, a, str_from_cstr(pother_file_c));
+		rmdir(psrc_c);
+		rmdir(pproj_c);
+		rmdir(pother_c);
+		/* pcache_c may contain index files; leave for temp-root cleanup */
+		(void)pcache_c;
+	}
+
 	// clean up what the cases made, then the directory itself
 	os_unlink(&os, a, empty);
 	os_unlink(&os, a, big);

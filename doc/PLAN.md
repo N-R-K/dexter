@@ -193,11 +193,12 @@ byte: `def` keeps `PA_DEF` only, with no fallback to `PA_DECL` prototypes
 `PA_CALL` only, and `refs` keeps everything. The segment is user-writable, so
 the byte is bounded before it shifts. No new index data and no `SEG_FORMAT`
 bump: what needs the scope field is naming the *calling function* of a call
-site, not the three answers. All three accept `--root DIR`, so a query from a
-cwd the walk-up cannot reach still finds its index. `assign` is the fourth op
-and is not there yet; the record already carries `PA_ASSIGN`.
-
-The line text is kept for now: it is what `cscope -L` prints and what a quickfix
+site, not the three answers. All three accept `--root DIR` and `--path PATH`:
+`--root` names the project root (no walk-up), `--path` is the walk-up starting
+file or directory when `--root` is absent (the parent is used when PATH is not
+a directory). If both are given, `--root` wins. Without either, the walk-up
+starts from the process cwd. `assign` is the fourth op and is not there yet;
+the record already carries `PA_ASSIGN`.
 entry shows before any Vim glue exists, and it costs one source read per matched
 file plus `hits × line length` of output. Drop it once the glue fills entry text
 itself (`setqflist` + the buffer's own lines or `getbufline`): then a hit is
