@@ -81,11 +81,11 @@ sync_cache_base(Arena *a, AppCtx *ctx)
 		}
 		base = path_join(a, ctx->env.HOME, S(".cache"));
 	}
-	if (!path_abs(base) && ctx->cwd.s == NULL) {
-		ret.err = err_fail(S("cannot resolve cache directory: current directory is unknown"));
+	if (!path_abs(base)) {
+		ret.err = err_fail(S("cache directory must be an absolute path"));
 		return ret;
 	}
-	Str canon = path_canon(a, ctx->cwd, base);
+	Str canon = path_canon(a, (Str){0}, base);
 	if (canon.s == NULL) {
 		ret.err = err_fail(S("cannot resolve cache directory"));
 		return ret;

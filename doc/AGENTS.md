@@ -53,7 +53,8 @@ returns. No libc type or call leaks into the rest of the core.
 
 The environment is passed raw: `$XDG_CACHE_HOME` else `$HOME/.cache`, and the
 per-root index path built from it, are the sync stage's logic, not the
-platform's. Nothing resolves paths or reads the environment again after startup.
+platform's. The cache base must be an absolute path; a relative value is a
+hard error. Nothing resolves paths or reads the environment again after startup.
 
 The 1 GiB mapping has no `MAP_NORESERVE` (it only changes commit accounting);
 pages cost memory when touched. In `DEBUG`, `main` unmaps the block after

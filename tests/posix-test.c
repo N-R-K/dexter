@@ -1221,6 +1221,49 @@ main(void)
 		}
 	}
 
+
+	// relative cache base is a hard error
+	{
+		char rproj_c[ROOT_MAX + 32];
+		char rout_c[ROOT_MAX + 64];
+		char rerr_c[ROOT_MAX + 64];
+		snprintf(rproj_c, sizeof(rproj_c), "%s/relcacheproj", root);
+		snprintf(rout_c, sizeof(rout_c), "%s/relcache.out", root);
+		snprintf(rerr_c, sizeof(rerr_c), "%s/relcache.err", root);
+		CHECK(mkdir(rproj_c, 0700) == 0);
+		{
+			Str args[] = { S("sync"), S("--root"), str_from_cstr(rproj_c) };
+			CHECK(run_cmd(&os, str_from_cstr(rproj_c), S("relcache"),
+				str_from_cstr(rout_c), str_from_cstr(rerr_c), args, ARRLEN(args)) == 1);
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(err_ok(msg.err));
+			check_str(msg.text, S("dexter: cache directory must be an absolute path\n"));
+		}
+		{
+			Arena s = fresh_arena();
+			AppCtx ctx = {0};
+			ctx.mem = s;
+			ctx.cwd = str_dup(&s, str_from_cstr(rproj_c));
+			ctx.env.HOME = S("relhome");
+			ctx.ncpu = 1;
+			Str args[] = { S("sync"), S("--root"), str_dup(&s, str_from_cstr(rproj_c)) };
+			ctx.args = args;
+			ctx.nargs = ARRLEN(args);
+			capture2(str_dup(&s, str_from_cstr(rout_c)), str_dup(&s, str_from_cstr(rerr_c)));
+			CHECK(dexter_run(&os, &ctx) == 1);
+			capture_end();
+		}
+		{
+			Arena s = fresh_arena();
+			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
+			CHECK(err_ok(msg.err));
+			check_str(msg.text, S("dexter: cache directory must be an absolute path\n"));
+		}
+		rmdir(rproj_c);
+	}
 	// clean up what the cases made, then the directory itself
 	os_unlink(&os, a, empty);
 	os_unlink(&os, a, big);
