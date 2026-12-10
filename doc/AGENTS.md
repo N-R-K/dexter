@@ -1,52 +1,40 @@
 # dexter architecture
 
 `dexter init [ROOT]` discovers the `.c`/`.h` sources under ROOT (default cwd),
-parses each with tree-sitter into name and reference records, and writes one
-index segment per file beneath `ROOT/.dexter`. `dexter def`, `refs` and
-`callers` find the nearest `.dexter` above `--path` (default cwd), refresh that
-index, and print the records whose attribute the command selects: definitions,
-every occurrence, or call sites. `init` is the only setup command: `sync`, the
-sync-only `-q`/`--quiet` flags and `--root` are gone. The Vim glue ships in
-`etc/vim/` (`plugin/`, `autoload/`, `doc/`): `'tagfunc'` drives `def` for
-`Ctrl+]`, `refs` and `callers` fill the quickfix list, and the buffer path rides
-along as `--path`.
-`dexter vim-highlight` prints the per-project file of macro, type and enum
-keywords the Vim glue sources; `dexter assign` is still to come. The stages and
-their decisions are in [PLAN.md](PLAN.md).
+parses each with tree-sitter, and writes one index segment per file beneath
+`ROOT/.dexter`. `dexter def`, `refs` and `callers` find the nearest `.dexter`
+above `--path` (default cwd), refresh that index, and print the records whose
+attribute the command selects: definitions, every occurrence, or call sites.
+`dexter vim-highlight [--path PATH]` prints the path of the cached highlight
+file the Vim glue sources. The glue ships in `etc/vim/`: `'tagfunc'` drives
+`def` for `Ctrl+]`, `refs` and `callers` fill the quickfix list, and the buffer
+path rides along as `--path`. The format, refresh model and threading decision
+are in [PLAN.md](PLAN.md).
 
 ## Unity build
 
-```
-src/main_posix.c   -> src/dexter.c -> core.c, utils.c, segment.c, parse.c,
-                                     sync.c, query.c
-tests/test.c        -> src/dexter.c (same parts)  + its own fake os_* + tests/harness.c
-tests/posix-test.c  -> src/main_posix.c            + tests/harness.c
-```
-
 One translation unit per binary, no internal headers, every internal symbol
-`static`. `src/dexter.c` is the umbrella: base types, the `#include` chain and
-`dexter_run`; the parts are `core.c` (strings, arena, `Out`, vec, options, byte
-codecs, `strs_bsearch`), `utils.c` (`path_*`), `segment.c` (the `Rec` record, its
-comparator and sort, the on-disk format), `parse.c` (the tree-sitter boundary),
-`sync.c` (init and the refresh-before-query update, which also writes the
-highlight cache) and `query.c` (the read path: `def`, `refs`, `callers`,
-`vim-highlight`). It is included, never
-compiled alone. A test binary is its own entry point: `tests/posix-test.c`
-includes `main_posix.c` under
-`#define main dexter_main`, and
-`tests/test.c` provides its own `struct Os` and `os_*` so the core runs with no
-syscalls.
+`static`. `src/dexter.c` is the umbrella — base types, the `#include` chain and
+`dexter_run` — and is included, never compiled alone. `src/main_posix.c`
+includes it; `tests/test.c` includes it plus its own fake `os_*` and
+`tests/harness.c`; `tests/posix-test.c` includes `main_posix.c` under
+`#define main dexter_main`, plus the harness. The parts, by ownership:
+`core.c` (strings, arena, `Out`, vec, options, byte codecs, `strs_bsearch`),
+`utils.c` (`path_*`), `segment.c` (the `Rec` record, its comparator and sort,
+the on-disk format), `parse.c` (the tree-sitter boundary), `sync.c` (`init`
+and the refresh-before-query update, which also writes the highlight cache)
+and `query.c` (the read path: `def`, `refs`, `callers`, `vim-highlight`).
 
 **The core never touches libc.** `src/dexter.c` includes only `<stdbool.h>`,
 `<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All
 system access goes through the seam below, so a new platform is one
-`main_<platform>.c` and the core stays testable. The one exception is `parse.c`:
-it includes `<tree_sitter/api.h>` and links only core libtree-sitter, whose
-parser and tree sit on tree-sitter's own libc `malloc` and are freed before
-`parse_source` returns. The grammars themselves are loaded at runtime through
-the seam (`os_symbol` in `main_posix.c`, driven by `parse_init_langs`), so no
-`dlfcn` enters the core either. No libc type or call leaks into the rest of
-the core.
+`main_<platform>.c` and the core stays testable. The one exception is
+`parse.c`: it includes `<tree_sitter/api.h>` and links only core
+libtree-sitter (plus `-ldl` for the runtime grammar load), whose parser and
+tree sit on tree-sitter's own libc `malloc` and are freed before
+`parse_source` returns. The grammars are loaded through the seam (`os_symbol`
+in `main_posix.c`, driven by `parse_init_langs`), so no `dlfcn` enters the
+core either.
 
 ## Startup handoff
 
@@ -60,17 +48,14 @@ the core.
 | `cwd` | absolute path, borrowed; `s == NULL` if `getcwd` failed |
 | `ncpu` | logical processors, at least 1 |
 
-The CLI operands and the platform's `cwd` are all the context there is: no
-environment value is read, and `sync.c` resolves `ROOT`, `--path` and the
-`.dexter` marker against `ctx->cwd`.
-
-The 1 GiB mapping has no `MAP_NORESERVE` (it only changes commit accounting);
-pages cost memory when touched. In `DEBUG`, `main` unmaps the block after
-`dexter_run` returns so the leak checker sees a clean process. There is no
-teardown otherwise: the OS reclaims the process.
-
-`oom()` is the one non-local exit: the platform writes one line to fd 2 and
-`_exit(1)`. Everything else reports failure in the returned value.
+No environment value is read: the CLI operands and `cwd` are all the context
+there is, and `sync.c` resolves `ROOT`, `--path` and the `.dexter` marker
+against `ctx->cwd`. The 1 GiB mapping has no `MAP_NORESERVE` (it only changes
+commit accounting); pages cost memory when touched. In `DEBUG`, `main` unmaps
+the block after `dexter_run` returns so the leak checker sees a clean process;
+otherwise there is no teardown — the OS reclaims the process. `oom()` is the
+one non-local exit: the platform writes one line to fd 2 and `_exit(1)`.
+Everything else reports failure in the returned value.
 
 ## The `os_*` seam
 
@@ -112,50 +97,39 @@ writes the path over live data.
 | `os_lock(os, path, scratch)` | blocking exclusive `flock` retrying interruptions, so a second updater waits in the kernel; the returned fd holds it until `os_close` |
 | `os_symbol(os, a, lib, symbol)` | appends the platform extension (`.so` on POSIX) to `lib`, loads it by bare soname and resolves `symbol`; the address returns as an `iptr` `sym`, the library is never closed, and a failure's text is copied into `a` |
 
-Directories are one primitive on purpose: `os_listing` returns `{name, kind}` and
-the **core** does the recursion, the `.c`/`.h` filter and the hidden-directory
-skip.
-
-`os_spawn` serves source discovery alone — the optional `git ls-files -co` fast
-path, with the listing walk as the fallback — and `os_lock` the index's `lock`
-file, held with the blocking exclusive flock across a whole refresh. `os_stat`
-is not used to classify the `.dexter` marker: the core checks that the name
-exists and then opens paths beneath it, so a symlinked marker works as its
-target does.
+The core does the rest over `os_listing`: the recursion, the `.c`/`.h` filter
+and the hidden-directory skip. `os_spawn` serves source discovery alone — the
+optional `git ls-files -co` fast path, with the listing walk as the fallback —
+and `os_lock` the index's `lock` file, held across a whole refresh (query reads
+run after it is released, safe because segment writes are temp file + rename).
+`os_stat` is not used to classify the `.dexter` marker: the core checks that
+the name exists and then opens paths beneath it, so a symlinked marker works
+as its target does.
 
 ## Deferred
 
 | Thing | Lands in |
 | --- | --- |
-| `os_parallel`, `Worker`, `pthread` (threading) | sync stage |
-| raw `os_open`/`os_read`/`os_pread` (partial segment reads) | query stage: the queries read whole segments with `os_read_file` for now |
+| `os_parallel`, `Worker`, `pthread` (threading) | a later stage; the decided design is in PLAN.md |
+| raw `os_open`/`os_read`/`os_pread` (partial segment reads) | later; the queries read whole segments with `os_read_file` for now |
 | `os_exit` (a fatal path that must flush first) | with that path |
-| `dexter assign`; naming the *calling function* of a call site in `callers` output | later; the scope field landed (`SEG_FORMAT=3`, `--at` resolution), the annotation was declined, see PLAN.md |
+| `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see PLAN.md |
 
 ## Conventions
 
-- Tabs indent, spaces align; every `if`/`for`/`while` body is braced; `static`
-  and the return type on the line above the function name.
-- Declarations (types and prototypes) sit in one `declarations` block at the top
-  of a module; every definition follows it.
-- `Size` (`ptrdiff_t`) for lengths, counts and indices; `CAST(T, x)` at API
-  boundaries and for every narrowing or signed/unsigned change.
-- `Str` is counted and not NUL-terminated; `S("...")`/`SC("...")` build
-  literals, `s == NULL` means absent, and `str_to_cstr` is the platform's way
-  across the boundary.
-- `Arena` bump-allocates and never frees; pass `Arena *a` for results that
-  outlive the call, `Arena scratch` by value for temporaries.
-- Output goes through `Out` (`out_str`, `out_strv`, `out_i64`, `out_flush`),
-  which keeps the first write error in a sticky `err`; `fd == -2` is a silent
-  sink.
-- No `atexit`, no signal handlers, no teardown beyond the `DEBUG` `munmap`.
+Style is the nrk-style skill — load it for any new code (see the root
+`AGENTS.md`). What it does not settle here:
+
+- Declarations (types and prototypes) sit in one `declarations` block at the
+  top of a module; every definition follows it.
+- `str_to_cstr` is the core's way across the platform boundary: counted
+  strings convert there, never ad hoc at call sites.
 
 ## Tests
 
-`tests/harness.c` is included after the code under test: `checks`/`failures`,
-`CHECK`, `CHECK_ROW`, `check_str`, `fresh_arena` (one 1 MiB block filled with
-`0x55`) and `test_result`, which every `main` ends on. Counts are printed only
-when something failed.
+`tests/harness.c` is included after the code under test: `CHECK`, `CHECK_ROW`,
+`check_str`, `fresh_arena`, and `test_result`, which every `main` ends on.
+Counts are printed only when something failed.
 
 | Suite | Covers |
 | --- | --- |
@@ -163,21 +137,11 @@ when something failed.
 | `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight` and the blocking `lock` wait, so `make -j test` is safe |
 
 `tests/vim-smoke.sh` (the phony `vim-test`, part of `test`) runs the glue in a
-headless Vim over a fixture project that ran `dexter init` once: the `FileType`
-autocmd, `'tagfunc'` navigation, the `refs` and `callers` quickfix entries, the
-commands and the `<Plug>` a user maps, a query typed in the quickfix window
-itself, a diagnostic that is not a hit, and the refresh before a query —
-including the highlight list re-sourced after a source edit, with no sync or
-save hook anywhere. The highlight cache is sourced on `BufEnter` when its mtime
-changed, so it also checks a macro, a type and an enum constant picking up their
-dexter groups, and a reload sourcing them again. It pins Vim's own behaviour —
-`systemlist()` merging stderr, `tagfunc` `cmd` coordinates — so a query change
-that breaks the glue is caught here. Without `vim` it prints one note and exits
-0: the core does not depend on it. `etc/vim.sh` does the same by hand for a real
-file: it runs Vim with `etc/vim/` on the runtimepath, with `g:dexter_cmd` at this
-checkout's own `./dexter` (building it if needed) and with the old cscope
-setup's two keys, so
-the glue can be tried without installing anything.
+headless Vim over a fixture project that ran `dexter init` once, and pins the
+Vim behaviour it leans on (`systemlist()` merging stderr, `tagfunc` `cmd`
+coordinates — see PLAN.md). Without `vim` it prints one note and exits 0.
+`etc/vim.sh` does the same by hand for a real file, with this checkout's own
+`./dexter` (building it if needed) and the old cscope setup's two keys.
 
 Prefer the fake platform; reach for `posix-test` only for what only the real
 syscalls show (kinds, `lstat`, I/O errors, listing).
