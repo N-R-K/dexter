@@ -1,10 +1,11 @@
 // on-disk index segment format (included by dexter.c)
 
 // index record: sorted here, laid out by the segment format
-// 12 bytes on disk: an i32 name offset, u32 line, u16 col and the two one-byte
-// role fields (kind, attr)
+// 16 bytes on disk: an i32 name offset, an i32 scope offset (-1 for none), u32
+// line, u16 col and the two one-byte role fields (kind, attr)
 typedef struct {
-	i32 name; // name index while building, name-blob offset on disk
+	i32 name;  // name index while building, name-blob offset on disk
+	i32 scope; // name index while building, name-blob offset on disk, -1 = none
 	u32 line;
 	u16 col;
 	u8  kind;
@@ -184,8 +185,8 @@ sort_rec(Rec *v, Size n)
 enum {
 	SEG_MAGIC_LEN = 8,
 	SEG_HEADER_LEN = 80,
-	SEG_REC_LEN = 12,
-	SEG_FORMAT = 2,
+	SEG_REC_LEN = 16,
+	SEG_FORMAT = 3,
 	SEG_CODEC = 0,
 };
 _Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
@@ -213,6 +214,10 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 	for (Size i = 0; i < parsed.nrecs; ++i) {
 		ASSERT(parsed.recs[i].name < parsed.nnames);
 		parsed.recs[i].name = noff[parsed.recs[i].name];
+		if (parsed.recs[i].scope >= 0) {
+			ASSERT(parsed.recs[i].scope < parsed.nnames);
+			parsed.recs[i].scope = noff[parsed.recs[i].scope];
+		}
 	}
 	sort_rec(parsed.recs, parsed.nrecs);
 
@@ -239,6 +244,7 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 	}
 	for (Size i = 0; i < parsed.nrecs; ++i) {
 		out_i32le(out, parsed.recs[i].name);
+		out_i32le(out, parsed.recs[i].scope);
 		out_u32le(out, parsed.recs[i].line);
 		out_u16le(out, parsed.recs[i].col);
 		{

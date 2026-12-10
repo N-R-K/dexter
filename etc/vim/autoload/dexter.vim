@@ -19,6 +19,12 @@ def File(): string
   return expand('%:p')
 enddef
 
+# the cursor as LINE:COL in byte coordinates, matching the stored records:
+# dexter resolves a name under the cursor to its scoped definition with it
+def At(): string
+  return line('.') .. ':' .. col('.')
+enddef
+
 # build a command. The buffer's file rides along as --path, so dexter finds the
 # nearest `.dexter` above it whatever Vim's cwd is.
 def Argv(args: list<string>, path: string): list<string>
@@ -132,8 +138,15 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
   # cursor names one
   var buf = &buftype == 'quickfix' ? '' : get(info, 'buf_ffname', '')
   var path = buf != '' ? fnamemodify(buf, ':p') : File()
+  # only a name taken from the cursor in a source buffer carries its location:
+  # Ctrl+] passes the word as the pattern with a 'c' flag, a `:tag NAME`
+  # pattern and the quickfix window have none to give
+  var args = ['def', name]
+  if (pattern == '' || flags =~# 'c') && &buftype !=# 'quickfix'
+    args = ['def', '--at', At(), name]
+  endif
   var items: list<dict<any>> = []
-  for h in Hits(Run(['def', name], path).out)
+  for h in Hits(Run(args, path).out)
     items->add({name: name, filename: h.filename, kind: 'd',
       cmd: 'call cursor(' .. h.lnum .. ', ' .. h.col .. ')'})
   endfor
@@ -147,12 +160,19 @@ enddef
 # :DexterRefs and :DexterCallers: the hits are the quickfix list. With no hits
 # the previous list stays, so a mistyped name does not lose the last one.
 def Qf(cmd: string, name: string)
-  var n = name == '' ? Word() : name
+  var from_word = name == ''
+  var n = from_word ? Word() : name
   if n == ''
     echomsg 'dexter: no name under the cursor'
     return
   endif
-  var hits = Hits(Run([cmd, n], File()).out)
+  # refs from the word under the cursor resolve by location; callers and a
+  # name typed in the quickfix window stay name-wide
+  var args = [cmd, n]
+  if from_word && cmd == 'refs' && &buftype !=# 'quickfix'
+    args = [cmd, '--at', At(), n]
+  endif
+  var hits = Hits(Run(args, File()).out)
   if empty(hits)
     echomsg 'dexter: no hits for ' .. n
     return

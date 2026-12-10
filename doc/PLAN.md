@@ -138,8 +138,12 @@ edits an ignore file itself.
 Header {magic, format version, codec (0 = none), root-relative path, size, mtime in
 ns, content hash, record count, unique-name count, name-blob size, offsets of name
 table and records}, then a sorted name table (NUL-terminated names blob + one i32
-offset per name), then fixed 12-byte records {i32 name offset, u32 line, u16 col,
-u8 kind, u8 attr}. The header's lengths are i64; the per-name offsets are i32,
+offset per name), then fixed 16-byte records {i32 name offset, i32 scope offset
+(-1 = none), u32 line, u16 col, u8 kind, u8 attr} (`SEG_FORMAT=3`; the scope is
+the enclosing function name for params/locals/calls/uses/assigns, the
+tag/typedef name for struct members — an anonymous struct/union body keeps the
+enclosing scope — empty at file scope). The header's lengths are i64; the
+per-name offsets are i32,
 which bounds one file's name blob at 2 GiB (sqlite3.c's whole amalgamation needs
 232 KB), and a file that ever breaks that is reported and skipped, not fatal.
 `attr` is the symbol role (def/decl) for symbols and the ref kind (call/use/assign)
@@ -219,12 +223,25 @@ advisory any more.
 byte: `def` keeps `PA_DEF` only, with no fallback to `PA_DECL` prototypes
 (ctags and cscope's "global definition" search do the same), `callers` keeps
 `PA_CALL` only, and `refs` keeps everything. The segment is user-writable, so
-the byte is bounded before it shifts. No new index data and no `SEG_FORMAT`
-bump: what needs the scope field is naming the *calling function* of a call
-site, not the three answers. All three accept `--path PATH` only: the walk-up
-starts at PATH when it is a directory and at PATH's parent otherwise, and at the
-process cwd when there is no `--path`. `--root` is gone. `assign` is the fourth
-op and is not there yet; the record already carries `PA_ASSIGN`.
+the byte is bounded before it shifts. All three accept `--path PATH`: the
+walk-up starts at PATH when it is a directory and at PATH's parent otherwise,
+and at the process cwd when there is no `--path`. `--root` is gone. `assign`
+is the fourth op and is not there yet; the record already carries `PA_ASSIGN`.
+
+`def` and `refs` also accept `--at LINE:COL` (1-based; the Vim glue passes the
+cursor when the name came from it). The query first finds the record for NAME
+at that location in the `--path` file's segment; if none has that name there,
+`--at` is discarded and the answer is the name-wide one above (likewise with
+no `--path`, which names no buffer file). Otherwise the definition scope is
+strict precedence, not union: a definition in the cursor record's scope in the
+same segment wins — so a same-named function in another file cannot match —
+then a file-scope definition, else name-wide. A field use (`p.x`) never
+resolves this way: the parser cannot know its struct, so a same-named local
+must not claim it. `def` then reports only
+definitions in that scope; `refs` restricts to that scope only when the scope
+is non-empty and its definition is a local variable or parameter — a global's
+uses live in many scopes and stay listed. `callers` takes no `--at` and stays
+name-wide, with no annotation of the calling function in its output.
 
 ### Vim highlight (`vim-highlight`)
 
@@ -270,11 +287,10 @@ demands one (see above). Vim-side, the daemon is what is left; the
 `tagfunc`/quickfix glue, the buffer-relative discovery and the highlight list
 landed in `etc/vim/`.
 
-- **Scope/namespace on the record:** the `SEG_FORMAT=2` record is
-  `{i32 name offset, u32 line, u16 col, u8 kind, u8 attr}` — no scope field, so
-  the parser extracts names only and a later segment-format bump has to carry
-  the enclosing scope (and any tag/namespace distinction) before scope
-  disambiguation can be answered.
+- **Namespace on the record:** the scope field landed with `SEG_FORMAT=3`
+  (see Segment format and Query), but the record still carries no
+  tag/namespace distinction — a tag and a typedef of the same name stay merged,
+  and the `kind` byte can gain values later without a layout change.
 - **Grammar loading:** the C/C++ grammars are linked today
   (`-ltree-sitter-c -ltree-sitter-cpp`) behind the selection seam; a `dlopen()`
   loader by language name (see Build & language loading) replaces that without
@@ -344,6 +360,6 @@ that grammar's `parser.c`, not by changing code.
 
 ## Not investigated (next decisions)
 
-- **Query model:** the three answers are one read path over the record's `attr` mask (see "Query (`def`, `refs`, `callers`)"); `assign` is one more mask bit; naming the calling function and member/namespace resolution still need the scope/namespace fields above; exact output shape for quickfix.
+- **Query model:** the three answers are one read path over the record's `attr` mask (see "Query (`def`, `refs`, `callers`)"); `assign` is one more mask bit; naming the calling function in `callers` output was declined (the scope is on the record, the output stays name-wide) and member/namespace resolution still needs namespace/type information; exact output shape for quickfix.
 - **C++ specifics:** the extraction schema was validated on C; qualified names, classes
   and templates will test the query side.

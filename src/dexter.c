@@ -47,15 +47,37 @@ typedef intptr_t   iptr;
 
 //// entry
 
+// an --at LINE:COL value: both halves positive u32s
+typedef struct { u32 line, col; bool ok; } AtHit;
+
+static AtHit
+at_parse(Str s)
+{
+	AtHit ret = {0};
+	StrPair pair = str_chop(s, ':', 0x0);
+	if (!pair.found || str_index(pair.tail, ':', 0x0) >= 0) {
+		return ret;
+	}
+	I64Res line = parse_i64(pair.head, 1, CAST(i64, MAXOF(u32)));
+	I64Res col = parse_i64(pair.tail, 1, CAST(i64, MAXOF(u32)));
+	if (line.err != PARSE_OK || col.err != PARSE_OK) {
+		return ret;
+	}
+	ret.line = CAST(u32, line.val);
+	ret.col = CAST(u32, col.val);
+	ret.ok = true;
+	return ret;
+}
+
 static const Str CLI_USAGE = S(
 	"usage: dexter <command> [options]\n"
 	"\n"
 	"commands:\n"
-	"  init [ROOT]                   initialize ROOT's local index\n"
-	"  def [--path PATH] NAME        jump to the definition of NAME\n"
-	"  refs [--path PATH] NAME       list every occurrence of NAME\n"
-	"  callers [--path PATH] NAME    list every caller of NAME\n"
-	"  vim-highlight [--path PATH]   print the cached highlight file path\n");
+	"  init [ROOT]                          initialize ROOT's local index\n"
+	"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
+	"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
+	"  callers [--path PATH] NAME           list every caller of NAME\n"
+	"  vim-highlight [--path PATH]          print the cached highlight file path\n");
 
 static int
 dexter_run(Os *os, AppCtx *ctx)
@@ -91,6 +113,18 @@ dexter_run(Os *os, AppCtx *ctx)
 		Str arg = {0};
 		if (id != CMD_INIT && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
 			cli.path = arg;
+		}
+		if ((id == CMD_DEF || id == CMD_REFS) && opt(&o, 0, S("at")) &&
+		    opt_arg(&o, &arg)) {
+			AtHit at = at_parse(arg);
+			if (!at.ok) {
+				out_str(err, S("dexter: option `--at`: invalid LINE:COL\n"));
+				out_flush(err);
+				return 2;
+			}
+			cli.at_line = at.line;
+			cli.at_col = at.col;
+			cli.has_at = true;
 		}
 	}
 	if (o.err) {

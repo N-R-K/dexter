@@ -18,7 +18,7 @@ var index = $DEXTER_PROJ .. '/.dexter'
 try
   # the fixture ran `dexter init` before Vim: the index is local and complete,
   # with no root file and nothing else written
-  assert_equal(1, len(glob(index .. '/seg/*.seg', false, true)), 'init built one segment')
+  assert_equal(2, len(glob(index .. '/seg/*.seg', false, true)), 'init built the segments')
   assert_true(filereadable(index .. '/format'), 'format marker')
   assert_true(!filereadable(index .. '/root'), 'no root file')
   var seg = glob(index .. '/seg/*.seg', false, true)[0]
@@ -138,6 +138,18 @@ try
   write
   edit!
   assert_equal('dexterDefine', synIDattr(synID(33, 17, 1), 'name'), 'highlight refreshed')
+
+  # a local resolved from the cursor: Ctrl+] on the use in sf lands on sf's
+  # definition, not the global's or sg's, and refs lists only sf's hits
+  execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/b.c')
+  cursor(6, 12)  # on `shared` in sf
+  execute "normal \<C-]>"
+  assert_equal(5, line('.'), 'Ctrl+] on a local use: local definition line')
+  assert_equal(9, col('.'), 'Ctrl+] on a local use: local definition column')
+  cursor(6, 12)
+  execute 'DexterRefs'
+  assert_equal(['b.c:5:9', 'b.c:6:12'], Coords(getqflist()), 'DexterRefs on a local use')
+  win_gotoid(srcwin)
 
   # without a marker the query fails and creates nothing: there is no
   # first-query lazy initialization to fall back on any more

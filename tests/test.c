@@ -268,11 +268,11 @@ test_usage(Arena *a)
 		"usage: dexter <command> [options]\n"
 		"\n"
 		"commands:\n"
-		"  init [ROOT]                   initialize ROOT's local index\n"
-		"  def [--path PATH] NAME        jump to the definition of NAME\n"
-		"  refs [--path PATH] NAME       list every occurrence of NAME\n"
-		"  callers [--path PATH] NAME    list every caller of NAME\n"
-		"  vim-highlight [--path PATH]   print the cached highlight file path\n"));
+		"  init [ROOT]                          initialize ROOT's local index\n"
+		"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
+		"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
+		"  callers [--path PATH] NAME           list every caller of NAME\n"
+		"  vim-highlight [--path PATH]          print the cached highlight file path\n"));
 }
 
 static void
@@ -290,8 +290,17 @@ test_cli_errors(Arena scratch)
 		(Str[]){ S("init"), S("one"), S("two") },
 		(Str[]){ S("vim-highlight"), S("extra") },
 		(Str[]){ S("callers") },
+		(Str[]){ S("callers"), S("--at"), S("1:1"), S("foo") },
+		(Str[]){ S("init"), S("--at"), S("1:1") },
+		(Str[]){ S("vim-highlight"), S("--at"), S("1:1") },
+		(Str[]){ S("def"), S("--at"), S("0:1"), S("foo") },
+		(Str[]){ S("def"), S("--at"), S("1:0"), S("foo") },
+		(Str[]){ S("def"), S("--at"), S("x:1"), S("foo") },
+		(Str[]){ S("refs"), S("--at"), S("1"), S("foo") },
+		(Str[]){ S("refs"), S("--at"), S("1:2:3"), S("foo") },
+		(Str[]){ S("def"), S("--at"), S("1:"), S("foo") },
 	};
-	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1 };
+	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4 };
 	for (Size i = 0; i < ARRLEN(cases); ++i) {
 		os.captured = 0;
 		ctx.args = cases[i];
@@ -340,6 +349,27 @@ test_str_more(Arena *a)
 	check_str(path_parent(S("/a/b/c")), S("/a/b"));
 	check_str(path_parent(S("foo.c")), S("."));
 	check_str(path_parent(S("/foo.c")), S("/"));
+
+	// parse_i64: the whole string must be the number, within [lo, hi]; an
+	// empty string is PARSE_EMPTY, never a parsed 0
+	CHECK(parse_i64(S("0"), -10, 10).err == PARSE_OK &&
+		parse_i64(S("0"), -10, 10).val == 0);
+	CHECK(parse_i64(S("-42"), -100, 100).err == PARSE_OK &&
+		parse_i64(S("-42"), -100, 100).val == -42);
+	CHECK(parse_i64(S("9223372036854775807"), MINOF(i64), MAXOF(i64)).err == PARSE_OK &&
+		parse_i64(S("9223372036854775807"), MINOF(i64), MAXOF(i64)).val == MAXOF(i64));
+	CHECK(parse_i64(S("-9223372036854775808"), MINOF(i64), MAXOF(i64)).err == PARSE_OK &&
+		parse_i64(S("-9223372036854775808"), MINOF(i64), MAXOF(i64)).val == MINOF(i64));
+	CHECK(parse_i64(S(""), MINOF(i64), MAXOF(i64)).err == PARSE_EMPTY);
+	CHECK(parse_i64(S("-"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
+	CHECK(parse_i64(S("12x"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
+	CHECK(parse_i64(S("+1"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
+	CHECK(parse_i64(S(" 1"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
+	CHECK(parse_i64(S("5"), 6, 10).err == PARSE_TOO_LOW);
+	CHECK(parse_i64(S("11"), 6, 10).err == PARSE_TOO_HIGH);
+	CHECK(parse_i64(S("-5"), -10, -6).err == PARSE_TOO_HIGH);
+	CHECK(parse_i64(S("9223372036854775808"), MINOF(i64), MAXOF(i64)).err == PARSE_TOO_HIGH);
+	CHECK(parse_i64(S("-9223372036854775809"), MINOF(i64), MAXOF(i64)).err == PARSE_TOO_LOW);
 }
 
 static void
@@ -385,10 +415,10 @@ test_sort(Arena *a)
 	check_str(s2[7], S("g"));
 
 	Rec r[] = {
-		{ 2, 10, 1, 1, 0 },
-		{ 1, 20, 2, 1, 0 },
-		{ 1, 5,  9, 1, 0 },
-		{ 1, 5,  1, 2, 0 },
+		{ 2, -1, 10, 1, 1, 0 },
+		{ 1, -1, 20, 2, 1, 0 },
+		{ 1, -1, 5,  9, 1, 0 },
+		{ 1, -1, 5,  1, 2, 0 },
 	};
 	sort_rec(r, ARRLEN(r));
 	CHECK(r[0].name == 1 && r[0].line == 5 && r[0].col == 1);
@@ -398,7 +428,7 @@ test_sort(Arena *a)
 
 	Rec r2[9];
 	for (Size i = 0; i < ARRLEN(r2); ++i) {
-		r2[i] = (Rec){ CAST(i32, 9 - i), (u32)(9 - i), (u16)i, 1, 0 };
+		r2[i] = (Rec){ CAST(i32, 9 - i), -1, (u32)(9 - i), (u16)i, 1, 0 };
 	}
 	sort_rec(r2, ARRLEN(r2));
 	for (Size i = 1; i < ARRLEN(r2); ++i) {
@@ -414,9 +444,9 @@ test_segment(Arena *a)
 	Parsed p = {0};
 	Str names[2] = { S("bar"), S("foo") };
 	Rec recs[3] = {
-		{ 1, 30, 2, 2, 0 },
-		{ 0, 10, 1, 1, 0 },
-		{ 1, 5,  3, 2, 0 },
+		{ 1, 0,  30, 2, 2, 0 }, // foo, scoped to bar
+		{ 0, -1, 10, 1, 1, 0 }, // bar, no scope
+		{ 1, 1,  5,  3, 2, 0 }, // foo, scoped to foo
 	};
 	p.names = names;
 	p.nnames = 2;
@@ -463,14 +493,26 @@ test_segment(Arena *a)
 	CHECK(load_i32le(bytes.s + offs_off + 0) == 0);
 	CHECK(load_i32le(bytes.s + offs_off + 4) == 4);
 
-	// records are {i32 name offset, u32 line, u16 col, u8 kind, u8 attr}
+	// records are {i32 name, i32 scope, u32 line, u16 col, u8 kind, u8 attr}:
+	// sorted by name, scope offsets converted like name offsets, -1 kept
 	Size recs_off = offs_off + 2 * SIZEOF(i32);
-	CHECK(load_i32le(bytes.s + recs_off + 0) == 0);
-	CHECK(load_i32le(bytes.s + recs_off + 12) == 4);
-	CHECK(load_u32le(bytes.s + recs_off + 16) == 5);
-	CHECK(load_u16le(bytes.s + recs_off + 20) == 3);
-	CHECK(load_i32le(bytes.s + recs_off + 24) == 4);
-	CHECK(load_u32le(bytes.s + recs_off + 28) == 30);
+	CHECK(load_i32le(bytes.s + recs_off + 0) == 0);       // bar
+	CHECK(load_i32le(bytes.s + recs_off + 4) == -1);      // no scope
+	CHECK(load_i32le(bytes.s + recs_off + 16 + 0) == 4);  // foo
+	CHECK(load_i32le(bytes.s + recs_off + 16 + 4) == 4);  // scoped to foo
+	CHECK(load_u32le(bytes.s + recs_off + 16 + 8) == 5);
+	CHECK(load_u16le(bytes.s + recs_off + 16 + 12) == 3);
+	CHECK(load_i32le(bytes.s + recs_off + 32 + 0) == 4);  // foo
+	CHECK(load_i32le(bytes.s + recs_off + 32 + 4) == 0);  // scoped to bar
+	CHECK(load_u32le(bytes.s + recs_off + 32 + 8) == 30);
+	CHECK(segment_data_ok(bytes, h));
+	// a scope offset outside the blob is damage segment_data_ok rejects
+	os.seg[recs_off + 4] = 0xfe; os.seg[recs_off + 5] = 0xff;
+	os.seg[recs_off + 6] = 0xff; os.seg[recs_off + 7] = 0xff; // scope = -2
+	CHECK(!segment_data_ok(bytes, h));
+	os.seg[recs_off + 4] = 0xff; os.seg[recs_off + 5] = 0x27;
+	os.seg[recs_off + 6] = 0; os.seg[recs_off + 7] = 0;       // scope = 9999
+	CHECK(!segment_data_ok(bytes, h));
 
 	// a short file and a hostile header are rejected, not read past
 	CHECK(!segment_head((Str){ bytes.s, bytes.len - 1 }).ok);
@@ -511,6 +553,30 @@ parsed_has(Parsed p, Str name, u8 kind, u8 attr)
 	return parsed_find(p, name, kind, attr, NULL, NULL);
 }
 
+// some record of this name/kind/attr carries this scope (empty = no scope)
+static bool
+parsed_has_scope(Parsed p, Str name, u8 kind, u8 attr, Str scope)
+{
+	for (Size i = 0; i < p.nrecs; ++i) {
+		Rec r = p.recs[i];
+		if (r.kind != kind || r.attr != attr || r.name < 0 ||
+		    CAST(Size, r.name) >= p.nnames || !str_eq(p.names[r.name], name)) {
+			continue;
+		}
+		Str got = (Str){0};
+		if (r.scope >= 0) {
+			if (CAST(Size, r.scope) >= p.nnames) {
+				continue;
+			}
+			got = p.names[r.scope];
+		}
+		if (str_eq(got, scope)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // parse_source hands segment_write a name table that is sorted and unique
 static bool
 parsed_names_ok(Parsed p)
@@ -548,6 +614,29 @@ test_parse_c(Arena *a)
 		// the definition's own name is recorded once, not also as a plain use
 		CHECK(!parsed_has(p, S("add"), PK_NAME, PA_USE));
 		CHECK(parsed_has(p, S("x"), PK_NAME, PA_USE));
+		// scopes: the function itself is file-scoped, its params, local and
+		// uses are scoped to it, the prototype's params are file-scoped, and
+		// a call from main is scoped to main
+		CHECK(parsed_has_scope(p, S("add"), PK_FUNC, PA_DEF, (Str){0}));
+		CHECK(parsed_has_scope(p, S("x"), PK_PARAM, PA_DEF, S("add")));
+		CHECK(parsed_has_scope(p, S("x"), PK_PARAM, PA_DEF, (Str){0}));
+		CHECK(parsed_has_scope(p, S("z"), PK_VAR, PA_DEF, S("add")));
+		CHECK(parsed_has_scope(p, S("x"), PK_NAME, PA_USE, S("add")));
+		CHECK(parsed_has_scope(p, S("add"), PK_FUNC, PA_CALL, S("main")));
+	}
+
+	// the same local name in two functions and at file scope
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("v.c"), S(
+			"int v;\n"
+			"int f(void) { int v = 1; return v; }\n"
+			"int g(void) { int v = 2; return v; }\n"));
+		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, (Str){0}));
+		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, S("f")));
+		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, S("g")));
+		CHECK(parsed_has_scope(p, S("v"), PK_NAME, PA_USE, S("f")));
+		CHECK(parsed_has_scope(p, S("v"), PK_NAME, PA_USE, S("g")));
 	}
 
 	// a typedef'd struct with a field, and an enum with two constants
@@ -565,6 +654,39 @@ test_parse_c(Arena *a)
 		// the field and enumerator names are definitions, not uses
 		CHECK(!parsed_has(p, S("n"), PK_NAME, PA_USE));
 		CHECK(!parsed_has(p, S("A"), PK_NAME, PA_USE));
+		// a field is scoped to its tag; an enum constant keeps the enclosing
+		// (here file) scope, never the enum's name
+		CHECK(parsed_has_scope(p, S("n"), PK_FIELD, PA_DEF, S("S")));
+		CHECK(parsed_has_scope(p, S("A"), PK_ENUM, PA_DEF, (Str){0}));
+		CHECK(!parsed_has_scope(p, S("A"), PK_ENUM, PA_DEF, S("E")));
+	}
+
+	// an anonymous struct's fields take the typedef name; a named tag wins
+	// over it; an enum constant in a function takes the function as scope
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("t2.h"), S(
+			"typedef struct { int m; } T;\n"
+			"typedef struct S2 { int k; } Alias2;\n"
+			"int f(void) { enum E2 { B }; return B; }\n"));
+		CHECK(parsed_has_scope(p, S("m"), PK_FIELD, PA_DEF, S("T")));
+		CHECK(parsed_has_scope(p, S("k"), PK_FIELD, PA_DEF, S("S2")));
+		CHECK(!parsed_has_scope(p, S("k"), PK_FIELD, PA_DEF, S("Alias2")));
+		CHECK(parsed_has_scope(p, S("B"), PK_ENUM, PA_DEF, S("f")));
+		CHECK(!parsed_has_scope(p, S("B"), PK_ENUM, PA_DEF, S("E2")));
+	}
+
+	// an anonymous struct in a function keeps the function as its fields'
+	// scope, and a return type's enumerator stays at file scope while its
+	// use in the body takes the function
+	s = *a;
+	{
+		Parsed p = parse_source(&os, &s, S("anon.c"), S(
+			"int f(void) { struct { int m; } v; return v.m; }\n"
+			"enum E { A } g(void) { return A; }\n"));
+		CHECK(parsed_has_scope(p, S("m"), PK_FIELD, PA_DEF, S("f")));
+		CHECK(parsed_has_scope(p, S("A"), PK_ENUM, PA_DEF, (Str){0}));
+		CHECK(parsed_has_scope(p, S("A"), PK_NAME, PA_USE, S("g")));
 	}
 
 	s = *a;

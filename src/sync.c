@@ -283,7 +283,12 @@ segment_data_ok(Str bytes, SegHead h)
 		if (off < 0 || off >= h.names_bytes || (off > 0 && blob[off - 1] != 0)) {
 			return false;
 		}
-		if (rec[10] > PK_PARAM || rec[11] >= 8) {
+		i32 soff = load_i32le(rec + 4);
+		if (soff != -1 && (soff < 0 || soff >= h.names_bytes ||
+			(soff > 0 && blob[soff - 1] != 0))) {
+			return false;
+		}
+		if (rec[14] > PK_PARAM || rec[15] >= 8) {
 			return false;
 		}
 	}
@@ -515,11 +520,11 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 		const u8 *recs = blob + h.names_bytes + CAST(Size, h.name_count) * SIZEOF(i32);
 		for (Size r = 0; r < CAST(Size, h.rec_count); ++r) {
 			const u8 *rec = recs + r * SEG_REC_LEN;
-			if (rec[11] != PA_DEF) {
+			if (rec[15] != PA_DEF) {
 				continue;
 			}
 			StrVec *into = NULL;
-			u8 kind = rec[10];
+			u8 kind = rec[14];
 			if (kind == PK_MACRO) {
 				into = &define;
 			} else if (kind == PK_TYPE) {

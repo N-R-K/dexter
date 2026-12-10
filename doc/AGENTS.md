@@ -124,7 +124,7 @@ target does.
 | `os_parallel`, `Worker`, `pthread` (threading) | sync stage |
 | raw `os_open`/`os_read`/`os_pread` (partial segment reads) | query stage: the queries read whole segments with `os_read_file` for now |
 | `os_exit` (a fatal path that must flush first) | with that path |
-| `dexter assign`, naming the *calling function* of a call site | later: the scope field, see PLAN.md |
+| `dexter assign`; naming the *calling function* of a call site in `callers` output | later; the scope field landed (`SEG_FORMAT=3`, `--at` resolution), the annotation was declined, see PLAN.md |
 
 ## Conventions
 

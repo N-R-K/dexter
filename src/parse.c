@@ -51,11 +51,11 @@ static bool   field_is(TSNode n, u32 i, Str name);
 static bool   node_text_is(Str src, TSNode n, Str lit);
 static TSNode decl_name(TSNode d);
 static bool   declarator_is_function(TSNode d);
-static void   emit(ParseCtx *c, TSNode n, u8 kind, u8 attr);
-static void   walk(ParseCtx *c, TSNode n, TSNode skip);
-static void   walk_children(ParseCtx *c, TSNode n, TSNode skip);
-static void   handle_call(ParseCtx *c, TSNode fn);
-static void   handle_assign(ParseCtx *c, TSNode n);
+static void   emit(ParseCtx *c, TSNode n, u8 kind, u8 attr, Str scope);
+static void   walk(ParseCtx *c, TSNode n, TSNode skip, Str scope);
+static void   walk_children(ParseCtx *c, TSNode n, TSNode skip, Str scope);
+static void   handle_call(ParseCtx *c, TSNode fn, Str scope);
+static void   handle_assign(ParseCtx *c, TSNode n, Str scope);
 static bool   declaration_extern(ParseCtx *c, TSNode n);
 static Parsed parsed_finish(ParseCtx *c);
 
@@ -165,9 +165,10 @@ declarator_is_function(TSNode d)
 }
 
 // one record per named occurrence; a definition's own name node is passed down
-// as `skip` so the walk does not reach it again as a plain use
+// as `skip` so the walk does not reach it again as a plain use. an empty scope
+// is no scope (-1); a named one is interned in the same table as record names
 static void
-emit(ParseCtx *c, TSNode n, u8 kind, u8 attr)
+emit(ParseCtx *c, TSNode n, u8 kind, u8 attr, Str scope)
 {
 	if (ts_node_is_null(n)) {
 		return;
@@ -179,8 +180,14 @@ emit(ParseCtx *c, TSNode n, u8 kind, u8 attr)
 	TSPoint p = ts_node_start_point(n);
 	i32 idx = CAST(i32, c->names.len);
 	*vec_push(&c->names, c->a) = name;
+	i32 sidx = -1;
+	if (scope.s != NULL && scope.len > 0) {
+		sidx = CAST(i32, c->names.len);
+		*vec_push(&c->names, c->a) = scope;
+	}
 	Rec *r = vec_push(&c->recs, c->a);
 	r->name = idx;
+	r->scope = sidx;
 	r->line = CAST(u32, p.row + 1); // tree-sitter points are 0-based
 	r->col = CAST(u16, MIN((u64)p.column + 1, (u64)MAXOF(u16)));
 	r->kind = kind;
@@ -188,56 +195,56 @@ emit(ParseCtx *c, TSNode n, u8 kind, u8 attr)
 }
 
 static void
-walk_children(ParseCtx *c, TSNode n, TSNode skip)
+walk_children(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 {
 	u32 count = ts_node_named_child_count(n);
 	for (u32 i = 0; i < count; ++i) {
-		walk(c, ts_node_named_child(n, i), skip);
+		walk(c, ts_node_named_child(n, i), skip, scope);
 	}
 }
 
 // x(...), s->fn(...): the callee is a call, everything else is walked normally
 static void
-handle_call(ParseCtx *c, TSNode fn)
+handle_call(ParseCtx *c, TSNode fn, Str scope)
 {
 	if (ts_node_is_null(fn)) {
 		return;
 	}
 	if (type_is(fn, S("identifier"))) {
-		emit(c, fn, PK_FUNC, PA_CALL);
+		emit(c, fn, PK_FUNC, PA_CALL, scope);
 	} else if (type_is(fn, S("field_expression"))) {
 		TSNode arg = field(fn, S("argument"));
-		emit(c, field(fn, S("field")), PK_FUNC, PA_CALL);
+		emit(c, field(fn, S("field")), PK_FUNC, PA_CALL, scope);
 		if (!ts_node_is_null(arg)) {
-			walk(c, arg, (TSNode){0});
+			walk(c, arg, (TSNode){0}, scope);
 		}
 	} else {
-		walk(c, fn, (TSNode){0});
+		walk(c, fn, (TSNode){0}, scope);
 	}
 }
 
 // the left side of an assignment (or the argument of ++/--): a write target
 static void
-handle_assign(ParseCtx *c, TSNode n)
+handle_assign(ParseCtx *c, TSNode n, Str scope)
 {
 	if (ts_node_is_null(n)) {
 		return;
 	}
 	if (type_is(n, S("identifier"))) {
-		emit(c, n, PK_NAME, PA_ASSIGN);
+		emit(c, n, PK_NAME, PA_ASSIGN, scope);
 	} else if (type_is(n, S("field_expression"))) {
 		TSNode arg = field(n, S("argument"));
-		emit(c, field(n, S("field")), PK_FIELD, PA_ASSIGN);
+		emit(c, field(n, S("field")), PK_FIELD, PA_ASSIGN, scope);
 		if (!ts_node_is_null(arg)) {
-			walk(c, arg, (TSNode){0});
+			walk(c, arg, (TSNode){0}, scope);
 		}
 	} else if (type_is(n, S("pointer_expression"))) {
 		TSNode arg = field(n, S("argument"));
 		if (!ts_node_is_null(arg)) {
-			handle_assign(c, arg);
+			handle_assign(c, arg, scope);
 		}
 	} else {
-		walk(c, n, (TSNode){0});
+		walk(c, n, (TSNode){0}, scope);
 	}
 }
 
@@ -256,17 +263,29 @@ declaration_extern(ParseCtx *c, TSNode n)
 }
 
 // `skip` is a node already emitted as a definition: everything below it is
-// walked except that one node, so a declarator's name is not also a use
+// walked except that one node, so a declarator's name is not also a use.
+// `scope` is the enclosing function name (empty at file scope); a struct or
+// union body replaces it with the tag (or the typedef name, see the
+// type_definition case) for its fields, and an enum body keeps it, so enum
+// constants are scoped to where they are written, never to the enum
 static void
-walk(ParseCtx *c, TSNode n, TSNode skip)
+walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 {
 	if (ts_node_is_null(n) || n.id == skip.id) {
 		return;
 	}
 	if (type_is(n, S("function_definition"))) {
 		TSNode name = decl_name(field(n, S("declarator")));
-		emit(c, name, PK_FUNC, PA_DEF);
-		walk_children(c, n, name);
+		Str fname = ts_node_is_null(name) ? (Str){0} : node_span(c->src, name);
+		emit(c, name, PK_FUNC, PA_DEF, (Str){0});
+		// the return type is written at file scope; only the declarator and
+		// body belong to the function
+		TSNode ty = field(n, S("type"));
+		u32 count = ts_node_named_child_count(n);
+		for (u32 i = 0; i < count; ++i) {
+			TSNode ch = ts_node_named_child(n, i);
+			walk(c, ch, name, ch.id == ty.id ? scope : fname);
+		}
 		return;
 	}
 	if (type_is(n, S("declaration"))) {
@@ -280,86 +299,110 @@ walk(ParseCtx *c, TSNode n, TSNode skip)
 				TSNode name = decl_name(ch);
 				bool fn = declarator_is_function(ch);
 				emit(c, name, fn ? PK_FUNC : PK_VAR,
-					(fn || ext) ? PA_DECL : PA_DEF);
-				walk(c, ch, name);
+					(fn || ext) ? PA_DECL : PA_DEF, scope);
+				walk(c, ch, name, scope);
 			} else {
-				walk(c, ch, skip);
+				walk(c, ch, skip, scope);
 			}
 		}
 		return;
 	}
 	if (type_is(n, S("field_declaration"))) {
 		TSNode name = decl_name(field(n, S("declarator")));
-		emit(c, name, PK_FIELD, PA_DEF);
-		walk_children(c, n, name);
+		emit(c, name, PK_FIELD, PA_DEF, scope);
+		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("parameter_declaration"))) {
 		TSNode name = decl_name(field(n, S("declarator")));
-		emit(c, name, PK_PARAM, PA_DEF);
-		walk_children(c, n, name);
+		emit(c, name, PK_PARAM, PA_DEF, scope);
+		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("type_definition"))) {
 		TSNode name = decl_name(field(n, S("declarator")));
-		emit(c, name, PK_TYPE, PA_DEF);
-		walk_children(c, n, name);
+		Str tname = ts_node_is_null(name) ? (Str){0} : node_span(c->src, name);
+		emit(c, name, PK_TYPE, PA_DEF, scope);
+		// an anonymous struct or union takes the typedef name as its fields'
+		// scope; a named tag wins inside the specifier case below
+		TSNode ty = field(n, S("type"));
+		bool anon = !ts_node_is_null(ty) &&
+			(type_is(ty, S("struct_specifier")) || type_is(ty, S("union_specifier"))) &&
+			ts_node_is_null(field(ty, S("name")));
+		u32 count = ts_node_named_child_count(n);
+		for (u32 i = 0; i < count; ++i) {
+			TSNode ch = ts_node_named_child(n, i);
+			if (anon && ch.id == ty.id) {
+				walk_children(c, ch, (TSNode){0}, tname);
+			} else {
+				walk(c, ch, name, scope);
+			}
+		}
 		return;
 	}
-	if (type_is(n, S("struct_specifier")) || type_is(n, S("union_specifier")) ||
-	    type_is(n, S("enum_specifier"))) {
+	if (type_is(n, S("struct_specifier")) || type_is(n, S("union_specifier"))) {
 		TSNode body = field(n, S("body"));
 		TSNode name = field(n, S("name"));
+		// an anonymous body keeps the enclosing scope: a local struct's
+		// fields are the function's, a nested union's are the outer tag's
+		Str tag = ts_node_is_null(name) ? scope : node_span(c->src, name);
 		// a bare tag mention (`struct S *p;`) is a declaration, a written-out
-		// body is the definition
-		emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF);
-		walk_children(c, n, name);
+		// body is the definition; the tag itself keeps the enclosing scope
+		emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
+		walk_children(c, n, name, tag);
+		return;
+	}
+	if (type_is(n, S("enum_specifier"))) {
+		TSNode body = field(n, S("body"));
+		TSNode name = field(n, S("name"));
+		emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
+		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("enumerator"))) {
 		TSNode name = field(n, S("name"));
-		emit(c, name, PK_ENUM, PA_DEF);
-		walk_children(c, n, name);
+		emit(c, name, PK_ENUM, PA_DEF, scope);
+		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("preproc_def")) || type_is(n, S("preproc_function_def"))) {
 		TSNode name = field(n, S("name"));
-		emit(c, name, PK_MACRO, PA_DEF);
-		walk_children(c, n, name);
+		emit(c, name, PK_MACRO, PA_DEF, scope);
+		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("call_expression"))) {
 		TSNode fn = field(n, S("function"));
-		handle_call(c, fn);
-		walk_children(c, n, fn);
+		handle_call(c, fn, scope);
+		walk_children(c, n, fn, scope);
 		return;
 	}
 	if (type_is(n, S("assignment_expression"))) {
 		TSNode left = field(n, S("left"));
-		handle_assign(c, left);
-		walk_children(c, n, left);
+		handle_assign(c, left, scope);
+		walk_children(c, n, left, scope);
 		return;
 	}
 	if (type_is(n, S("update_expression"))) {
 		TSNode arg = field(n, S("argument"));
-		handle_assign(c, arg);
-		walk_children(c, n, arg);
+		handle_assign(c, arg, scope);
+		walk_children(c, n, arg, scope);
 		return;
 	}
 	if (type_is(n, S("field_expression"))) {
 		TSNode arg = field(n, S("argument"));
-		emit(c, field(n, S("field")), PK_FIELD, PA_USE);
+		emit(c, field(n, S("field")), PK_FIELD, PA_USE, scope);
 		if (!ts_node_is_null(arg)) {
-			walk(c, arg, skip);
+			walk(c, arg, skip, scope);
 		}
 		return;
 	}
 	if (type_is(n, S("identifier")) || type_is(n, S("type_identifier")) ||
 	    type_is(n, S("field_identifier"))) {
-		emit(c, n, PK_NAME, PA_USE);
+		emit(c, n, PK_NAME, PA_USE, scope);
 		return;
 	}
-	walk_children(c, n, skip);
+	walk_children(c, n, skip, scope);
 }
 
 // the record's name index is the name-table offset only after segment_write
@@ -389,6 +432,11 @@ parsed_finish(ParseCtx *c)
 		ASSERT(r->name >= 0 && CAST(Size, r->name) < n);
 		r->name = CAST(i32, strs_bsearch(uniq, nu, c->names.data[r->name]));
 		ASSERT(r->name >= 0);
+		if (r->scope >= 0) {
+			ASSERT(CAST(Size, r->scope) < n);
+			r->scope = CAST(i32, strs_bsearch(uniq, nu, c->names.data[r->scope]));
+			ASSERT(r->scope >= 0);
+		}
 	}
 	ret.names = uniq;
 	ret.nnames = nu;
@@ -429,7 +477,7 @@ parse_source(Os *os, Arena *a, Str rel, Str src)
 	ParseCtx c = {0};
 	c.a = a;
 	c.src = src;
-	walk(&c, ts_tree_root_node(tree), (TSNode){0});
+	walk(&c, ts_tree_root_node(tree), (TSNode){0}, (Str){0});
 
 	ts_tree_delete(tree);
 	ts_parser_delete(parser);

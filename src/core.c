@@ -106,9 +106,11 @@ typedef struct {
 // (`s == NULL`) until its option is seen, and a command reads these instead of
 // looking at argv again
 typedef struct {
-	Str root; // init's optional ROOT operand
-	Str path; // a query's optional --path PATH
-	Str name; // the one NAME the read commands take
+	Str  root; // init's optional ROOT operand
+	Str  path; // a query's optional --path PATH
+	Str  name; // the one NAME the read commands take
+	u32  at_line, at_col; // --at LINE:COL, 1-based; 0 when absent
+	bool has_at;
 } Cli;
 
 typedef struct {
@@ -566,6 +568,73 @@ strs_bsearch(Str *v, Size n, Str key)
 		}
 	}
 	return lo < n && str_eq(v[lo], key) ? lo : -1;
+}
+
+// parse_i64's verdict: PARSE_OK carries the value in [lo, hi]; an empty `s`
+// is PARSE_EMPTY, never 0, and a magnitude past i64 range is reported against
+// the bound it passed (positive overflow is PARSE_TOO_HIGH, negative too low)
+enum {
+	PARSE_OK = 0,
+	PARSE_EMPTY,
+	PARSE_INVALID,
+	PARSE_TOO_LOW,
+	PARSE_TOO_HIGH,
+};
+typedef struct { i64 val; int err; } I64Res;
+
+// a whole decimal i64 in `s` (one optional leading '-') within [lo, hi]
+static I64Res
+parse_i64(Str s, i64 lo, i64 hi)
+{
+	I64Res ret = {0};
+	ASSERT(lo <= hi);
+	if (s.len <= 0) {
+		ret.err = PARSE_EMPTY;
+		return ret;
+	}
+	bool neg = s.s[0] == '-';
+	Size i = neg ? 1 : 0;
+	if (i >= s.len) {
+		ret.err = PARSE_INVALID;
+		return ret;
+	}
+	u64 limit = (u64)MAXOF(i64) + (neg ? 1 : 0);
+	u64 mag = 0;
+	bool over = false;
+	for (; i < s.len; ++i) {
+		if (s.s[i] < '0' || s.s[i] > '9') {
+			ret.err = PARSE_INVALID;
+			return ret;
+		}
+		u64 d = (u64)(s.s[i] - '0');
+		if (over) {
+			continue; // keep scanning: a bad digit outranks the overflow
+		}
+		if (mag > (limit - d) / 10) {
+			over = true;
+			continue;
+		}
+		mag = mag * 10 + d;
+	}
+	if (over) {
+		ret.err = neg ? PARSE_TOO_LOW : PARSE_TOO_HIGH;
+		return ret;
+	}
+	if (!neg) {
+		ret.val = CAST(i64, mag);
+	} else if (mag == (u64)MAXOF(i64) + 1) {
+		ret.val = MINOF(i64);
+	} else {
+		ret.val = -CAST(i64, mag);
+	}
+	if (ret.val < lo) {
+		ret.err = PARSE_TOO_LOW;
+		ret.val = 0;
+	} else if (ret.val > hi) {
+		ret.err = PARSE_TOO_HIGH;
+		ret.val = 0;
+	}
+	return ret;
 }
 
 //// serialization

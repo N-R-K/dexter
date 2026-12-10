@@ -234,6 +234,133 @@ git(Os *os, Str dir, Str *rest, Size nrest)
 	return err_ok(sp.err) && sp.status == 0;
 }
 
+// --at resolves a cursor on a use to that name's definition in the enclosing
+// scope: a local shadows the global only inside its function, a global's refs
+// stay name-wide, and a cursor that is not on the name falls back to today
+static void
+test_scope(Os *os)
+{
+	Arena perm = fresh_arena();
+	Str proj = under(&perm, "scope/proj");
+	Str file = under(&perm, "scope/proj/scope.c");
+	make_dir(under(&perm, "scope"));
+	make_dir(proj);
+	put(file, S("int shared;\n"                    // 1
+		"int f(void)\n"                            // 2
+		"{\n"                                      // 3
+		"\tint shared = 1;\n"                      // 4, shared at col 6
+		"\treturn shared;\n"                       // 5, shared at col 9
+		"}\n"                                      // 6
+		"int g(void)\n"                            // 7
+		"{\n"                                      // 8
+		"\tint shared = 2;\n"                      // 9
+		"\treturn shared;\n"                       // 10
+		"}\n"                                      // 11
+		"int use_global(void)\n"                   // 12, name at col 5
+		"{\n"                                      // 13
+		"\treturn shared;\n"                       // 14, shared at col 9
+		"}\n"                                      // 15
+		"int target(void) { return 0; }\n"         // 16
+		"int caller(void)\n"                       // 17
+		"{\n"                                      // 18
+		"\treturn target();\n"                     // 19, target at col 9
+		"}\n"                                      // 20
+		"struct S { int x; };\n"                   // 21, field x at col 16
+		"int f2(struct S *p) { int x = 1; return p->x; }\n"));// 22, ->x at col 43
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+
+	// on the local use in f: only f's definition, and only f's occurrences
+	Str def_local[] = { S("def"), S("--path"), file, S("--at"), S("5:9"), S("shared") };
+	CHECK(run_cmd(os, proj, def_local, ARRLEN(def_local)) == 0);
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_has(cap_out, S("scope.c:4:")));
+	CHECK(!capture_has(cap_out, S("scope.c:1:")));
+	CHECK(!capture_has(cap_out, S("scope.c:9:")));
+	CHECK(capture_empty(cap_err));
+	Str refs_local[] = { S("refs"), S("--path"), file, S("--at"), S("5:9"), S("shared") };
+	CHECK(run_cmd(os, proj, refs_local, ARRLEN(refs_local)) == 0);
+	CHECK(capture_lines(cap_out) == 2);
+	CHECK(capture_has(cap_out, S("scope.c:4:")) && capture_has(cap_out, S("scope.c:5:")));
+	CHECK(!capture_has(cap_out, S("scope.c:10:")));
+
+	// on the global's use: only the global definition, but every occurrence
+	Str def_global[] = { S("def"), S("--path"), file, S("--at"), S("14:9"), S("shared") };
+	CHECK(run_cmd(os, proj, def_global, ARRLEN(def_global)) == 0);
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_has(cap_out, S("scope.c:1:")));
+	Str refs_global[] = { S("refs"), S("--path"), file, S("--at"), S("14:9"), S("shared") };
+	CHECK(run_cmd(os, proj, refs_global, ARRLEN(refs_global)) == 0);
+	CHECK(capture_lines(cap_out) == 6);
+
+	// on a call inside another function: the file-scope definition
+	Str def_target[] = { S("def"), S("--path"), file, S("--at"), S("19:9"), S("target") };
+	CHECK(run_cmd(os, proj, def_target, ARRLEN(def_target)) == 0);
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_has(cap_out, S("scope.c:16:")));
+
+	// no --at, a cursor off the name, and a cursor on a different name all
+	// keep today's name-wide answer: the three definitions of shared
+	Str def_plain[] = { S("def"), S("--path"), file, S("shared") };
+	CHECK(run_cmd(os, proj, def_plain, ARRLEN(def_plain)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+	Str def_off[] = { S("def"), S("--path"), file, S("--at"), S("5:2"), S("shared") };
+	CHECK(run_cmd(os, proj, def_off, ARRLEN(def_off)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+	Str def_mismatch[] = { S("def"), S("--path"), file, S("--at"), S("12:5"), S("shared") };
+	CHECK(run_cmd(os, proj, def_mismatch, ARRLEN(def_mismatch)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+
+	// a field use beside a same-named local stays name-wide: both the field
+	// definition and the local are answers, never the local alone
+	Str def_field[] = { S("def"), S("--path"), file, S("--at"), S("22:43"), S("x") };
+	CHECK(run_cmd(os, proj, def_field, ARRLEN(def_field)) == 0);
+	CHECK(capture_lines(cap_out) == 2);
+	CHECK(capture_has(cap_out, S("scope.c:21:")) && capture_has(cap_out, S("scope.c:22:")));
+	Str refs_field[] = { S("refs"), S("--path"), file, S("--at"), S("22:43"), S("x") };
+	CHECK(run_cmd(os, proj, refs_field, ARRLEN(refs_field)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+
+	// the = form parses, and --at with no --path has no buffer to resolve
+	// against, so it is the plain name-wide answer
+	Str def_eq[] = { S("def"), S("--path"), file, S("--at=5:9"), S("shared") };
+	CHECK(run_cmd(os, proj, def_eq, ARRLEN(def_eq)) == 0);
+	CHECK(capture_lines(cap_out) == 1 && capture_has(cap_out, S("scope.c:4:")));
+	Str def_nopath[] = { S("def"), S("--at"), S("5:9"), S("shared") };
+	CHECK(run_cmd(os, proj, def_nopath, ARRLEN(def_nopath)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+
+	// --at is a def/refs option only, and only well-formed
+	Str callers_at[] = { S("callers"), S("--path"), file, S("--at"), S("5:9"), S("shared") };
+	CHECK(run_cmd(os, proj, callers_at, ARRLEN(callers_at)) == 2);
+	CHECK(capture_empty(cap_out));
+	Str bad_at[] = { S("def"), S("--path"), file, S("--at"), S("0:1"), S("shared") };
+	CHECK(run_cmd(os, proj, bad_at, ARRLEN(bad_at)) == 2);
+	CHECK(capture_empty(cap_out));
+	Str bad_at2[] = { S("refs"), S("--path"), file, S("--at"), S("1:2:3"), S("shared") };
+	CHECK(run_cmd(os, proj, bad_at2, ARRLEN(bad_at2)) == 2);
+	CHECK(capture_empty(cap_out));
+
+	// two files with a same-named function holding a same-named local: the
+	// cursor's own file wins, the other file's local is not an answer
+	Str proj2 = under(&perm, "scope2/proj");
+	Str a2 = under(&perm, "scope2/proj/a.c");
+	Str b2 = under(&perm, "scope2/proj/b.c");
+	make_dir(under(&perm, "scope2"));
+	make_dir(proj2);
+	put(a2, S("int shared;\nint f(void) { int shared = 1; return shared; }\n"));
+	put(b2, S("int f(void) { int shared = 2; return shared; }\n"));
+	CHECK(run_init(os, proj2, (Str){0}) == 0);
+	Str def_a[] = { S("def"), S("--path"), a2, S("--at"), S("2:38"), S("shared") };
+	CHECK(run_cmd(os, proj2, def_a, ARRLEN(def_a)) == 0);
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_has(cap_out, S("a.c:2:")) && !capture_has(cap_out, S("b.c:")));
+	CHECK(!capture_has(cap_out, S("a.c:1:")));
+	Str refs_a[] = { S("refs"), S("--path"), a2, S("--at"), S("2:38"), S("shared") };
+	CHECK(run_cmd(os, proj2, refs_a, ARRLEN(refs_a)) == 0);
+	CHECK(capture_lines(cap_out) == 2);
+	CHECK(!capture_has(cap_out, S("b.c:")));
+}
+
 static void
 test_init(Os *os)
 {
@@ -931,6 +1058,7 @@ main(void)
 	snprintf(cap_err, sizeof(cap_err), "%s/capture.err", root);
 
 	test_init(&os);
+	test_scope(&os);
 	test_refresh(&os);
 	test_unreadable_source(&os);
 	test_symlink_and_git(&os);

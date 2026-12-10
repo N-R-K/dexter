@@ -57,6 +57,22 @@ int m = MAGIC;
 int StaleName;
 EOF
 
+cat >"$proj/src/b.c" <<'EOF'
+int shared;
+
+int sf(void)
+{
+    int shared = 1;
+    return shared;
+}
+
+int sg(void)
+{
+    int shared = 2;
+    return shared;
+}
+EOF
+
 # the index is local and built by an explicit init: no HOME/XDG injection, no
 # global cache, and nothing left for a query to index lazily
 "$bin" init "$proj" >/dev/null

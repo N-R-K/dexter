@@ -15,11 +15,24 @@ typedef struct { u32 *data; Size len, cap; } LineVec;
 typedef struct { i32 idx; bool ok; } NameHit;
 typedef struct { Str root; Str index; bool ok; } QueryReady;
 
+// the scope an --at query resolved to, compared by name text because a scope's
+// blob offset differs per segment: `use` is false for a name-wide answer, and
+// `only_buf` (a resolved local, which lives in the cursor's file) restricts
+// the emit scan to the buffer's segment, `buf_rel`
+typedef struct { bool use; bool only_buf; Str scope; Str buf_rel; } AtRes;
+
+// a blob offset in a segment, or a scope's text in one: -1/empty when absent,
+// `ok` false when what was read is damaged
+typedef struct { i32 off; bool ok; } OffHit;
+typedef struct { Str text; bool ok; } ScopeHit;
+
 static LineVec src_line_map(Arena *a, Str src);
 static Str     src_line(Str src, LineVec lines, u32 line);
 static NameHit seg_bsearch(Str seg, SegHead h, Str name);
 static bool    query_seg(Os *os, Str root, Out *out, Str seg,
-                         Str query, u8 attr_mask, Arena scratch);
+                         Str query, u8 attr_mask, AtRes at, Arena scratch);
+static AtRes   resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli,
+                          OsListing ls, Arena *a, u8 attr_mask);
 static QueryReady query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli);
 static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
 static int     cmd_def(Os *os, AppCtx *ctx, Cli cli);
@@ -96,25 +109,71 @@ seg_bsearch(Str seg, SegHead h, Str name)
 	return ret;
 }
 
+// the blob offset of `name` in this segment's table, -1 when absent; `ok` is
+// false when the table itself is damaged
+static OffHit
+seg_name_off(Str seg, SegHead h, Str name)
+{
+	OffHit ret = { .off = -1, .ok = true };
+	NameHit hit = seg_bsearch(seg, h, name);
+	if (!hit.ok) {
+		ret.ok = false;
+		return ret;
+	}
+	if (hit.idx < 0) {
+		return ret;
+	}
+	const u8 *table = seg.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
+	ret.off = load_i32le(table + CAST(Size, hit.idx) * SIZEOF(i32));
+	return ret;
+}
+
+// the scope text at a record's scope offset in this segment (-1 is empty),
+// bounded by the blob like a name; `ok` is false when the offset is damage
+static ScopeHit
+seg_scope_str(Str seg, SegHead h, i32 off)
+{
+	ScopeHit ret = { .ok = true };
+	if (off == -1) {
+		return ret;
+	}
+	if (off < 0 || off >= h.names_bytes) {
+		ret.ok = false;
+		return ret;
+	}
+	const u8 *blob = seg.s + SEG_HEADER_LEN + h.path.len;
+	Str rest = { (u8 *)blob + off, CAST(Size, h.names_bytes - off) };
+	Size end = str_index(rest, 0x0, 0x0);
+	if (end < 0) {
+		ret.ok = false;
+		return ret;
+	}
+	ret.text = (Str){ rest.s, end };
+	return ret;
+}
+
 // true when the segment could not be used: stale format or damage that leaves
 // the answer incomplete
 static bool
-query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, Arena scratch)
+query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at, Arena scratch)
 {
 	SegHead h = segment_head(seg);
 	if (!h.ok) {
 		return true;
 	}
+	if (at.only_buf && !str_eq(h.path, at.buf_rel)) {
+		return false; // a resolved local lives in the cursor's own segment
+	}
 	Size nrecs = CAST(Size, h.rec_count);
-	NameHit hit = seg_bsearch(seg, h, query);
+	OffHit hit = seg_name_off(seg, h, query);
 	if (!hit.ok) {
 		return true;
 	}
-	if (hit.idx < 0) {
+	i32 want = hit.off;
+	if (want < 0) {
 		return false;
 	}
 	const u8 *table = seg.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
-	i32 want = load_i32le(table + CAST(Size, hit.idx) * SIZEOF(i32)); // blob offset
 	const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
 
 	Str abs = path_join(&scratch, root, h.path);
@@ -128,24 +187,163 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, Arena sc
 		if (load_i32le(rec) != want) {
 			continue;
 		}
-		u8 attr = rec[11];
+		u8 attr = rec[15];
 		if (attr >= 8) {
 			return true; // an attr outside the attribute set is damage, not a miss
 		}
 		if (!(attr_mask & (1u << attr))) {
 			continue;
 		}
-		u32 line = load_u32le(rec + 4);
+		if (at.use) {
+			ScopeHit sh = seg_scope_str(seg, h, load_i32le(rec + 4));
+			if (!sh.ok) {
+				return true;
+			}
+			if (!str_eq(sh.text, at.scope)) {
+				continue;
+			}
+		}
+		u32 line = load_u32le(rec + 8);
 		out_str(out, abs);
 		out_str(out, S(":"));
 		out_i64(out, line);
 		out_str(out, S(":"));
-		out_i64(out, load_u16le(rec + 8));
+		out_i64(out, load_u16le(rec + 12));
 		out_str(out, S(": "));
 		out_str(out, src_line(src.text, lines, line));
 		out_str(out, S("\n"));
 	}
 	return false;
+}
+
+// resolve an --at cursor to the scope its definitions are restricted to: the
+// record under the cursor is found in the buffer file's own segment (named by
+// the hash of its root-relative path), then definitions of the name in that
+// segment are preferred in that record's scope, then file-scope definitions
+// anywhere; with neither, the answer stays name-wide. scoped to the buffer
+// segment only, so a same-named function in another file cannot match. `def`
+// takes any resolved scope; `refs` only a non-empty one whose definition is a
+// local variable or parameter, since a global's uses live in many scopes. a
+// field use (`p.x`) never resolves: the parser cannot know its struct, so a
+// same-named local must not claim it. a miss anywhere leaves `use` false,
+// which is today's name-only answer
+static AtRes
+resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, Arena *a, u8 attr_mask)
+{
+	AtRes ret = {0};
+	Str cursor_scope = {0};
+	bool found = false;
+	{
+		// read into `*a` itself: the scope dup below then allocates past the
+		// segment instead of over its start
+		Str seg_path = segment_path(a, seg_dir, buf_rel);
+		OsFile seg = os_read_file(os, a, seg_path);
+		if (!err_ok(seg.err)) {
+			return ret;
+		}
+		SegHead h = segment_head(seg.text);
+		if (!h.ok || !str_eq(h.path, buf_rel)) {
+			return ret;
+		}
+		OffHit hit = seg_name_off(seg.text, h, cli.name);
+		if (!hit.ok || hit.off < 0) {
+			return ret;
+		}
+		const u8 *table = seg.text.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
+		const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
+		for (Size i = 0; i < CAST(Size, h.rec_count); ++i) {
+			const u8 *rec = recs + i * SEG_REC_LEN;
+			if (load_i32le(rec) != hit.off) {
+				continue;
+			}
+			u16 col = load_u16le(rec + 12);
+			u64 at = (u64)cli.at_col;
+			u64 beg = (u64)col;
+			if (load_u32le(rec + 8) == cli.at_line && beg <= at &&
+			    at < beg + (u64)cli.name.len) {
+				if (rec[14] == PK_FIELD && rec[15] != PA_DEF) {
+					return ret; // a field use: name-wide, as today
+				}
+				ScopeHit sh = seg_scope_str(seg.text, h, load_i32le(rec + 4));
+				if (!sh.ok) {
+					return ret;
+				}
+				cursor_scope = str_dup(a, sh.text);
+				found = true;
+				break;
+			}
+		}
+	}
+	if (!found) {
+		return ret;
+	}
+	bool match_s = false, has_empty = false;
+	bool local_s = false, local_empty = false;
+	for (Size i = 0; i < ls.len; ++i) {
+		Arena scratch = *a;
+		if (!is_segment(ls.data[i])) {
+			continue;
+		}
+		Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
+		OsFile seg = os_read_file(os, &scratch, seg_path);
+		if (!err_ok(seg.err)) {
+			continue;
+		}
+		SegHead h = segment_head(seg.text);
+		if (!h.ok) {
+			continue;
+		}
+		bool in_buf = str_eq(h.path, buf_rel);
+		OffHit hit = seg_name_off(seg.text, h, cli.name);
+		if (!hit.ok || hit.off < 0) {
+			continue;
+		}
+		const u8 *table = seg.text.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
+		const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
+		for (Size j = 0; j < CAST(Size, h.rec_count); ++j) {
+			const u8 *rec = recs + j * SEG_REC_LEN;
+			if (load_i32le(rec) != hit.off || rec[15] != PA_DEF) {
+				continue;
+			}
+			i32 soff = load_i32le(rec + 4);
+			ScopeHit sh = seg_scope_str(seg.text, h, soff);
+			if (!sh.ok) {
+				continue;
+			}
+			bool local = rec[14] == PK_VAR || rec[14] == PK_PARAM;
+			if (in_buf && str_eq(sh.text, cursor_scope)) {
+				match_s = true;
+				local_s = local_s || local;
+			}
+			if (soff == -1) {
+				has_empty = true;
+				local_empty = local_empty || local;
+			}
+		}
+	}
+	Str dscope;
+	bool dlocal;
+	if (match_s) {
+		dscope = cursor_scope;
+		dlocal = local_s;
+	} else if (has_empty) {
+		dscope = (Str){0};
+		dlocal = local_empty;
+	} else {
+		return ret; // no definition in either scope: name-wide, as today
+	}
+	if (attr_mask == Q_DEF) {
+		ret.use = true;
+		ret.scope = dscope;
+	} else if (attr_mask == Q_ALL && dscope.len > 0 && dlocal) {
+		ret.use = true;
+		ret.scope = dscope;
+	}
+	if (ret.use && dscope.len > 0 && dlocal) {
+		ret.only_buf = true; // a local variable or parameter lives in this file
+		ret.buf_rel = buf_rel;
+	}
+	return ret;
 }
 
 //// commands
@@ -191,6 +389,24 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 		out_flush(err);
 		return 1;
 	}
+	// an --at cursor resolves against the buffer file --path names, as a
+	// root-relative path: without one there is no buffer to resolve against
+	AtRes at = {0};
+	if (cli.has_at && attr_mask != Q_CALL && cli.path.s != NULL) {
+		Str abs = path_canon(&a, ctx->cwd, cli.path);
+		Str buf_rel = {0};
+		bool have_rel = false;
+		if (abs.s != NULL && str_match(abs, ready.root, STR_HEAD)) {
+			Str rest = str_shave(abs, ready.root.len, STR_HEAD);
+			if (rest.len > 1 && str_eq(str_grab(rest, 1, STR_HEAD), S("/"))) {
+				buf_rel = str_shave(rest, 1, STR_HEAD);
+				have_rel = true;
+			}
+		}
+		if (have_rel) {
+			at = resolve_at(os, seg_dir, buf_rel, cli, ls, &a, attr_mask);
+		}
+	}
 	bool valid = true;
 	for (Size i = 0; i < ls.len; ++i) {
 		Arena scratch = a;
@@ -203,7 +419,7 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 			valid = false;
 			continue;
 		}
-		valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, scratch);
+		valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, at, scratch);
 	}
 	out_flush(out);
 	if (!valid) {
