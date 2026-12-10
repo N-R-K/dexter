@@ -362,19 +362,18 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 		}
 	}
 
-	Size cap = 4096;
 	u8 *buf = NULL;
 	Size len = 0;
 	if (err_ok(ret.err)) {
+		// the whole free arena in one buffer, rewound to fit the output;
+		// free space is the only limit, as in os_read_file
+		Size cap = a->end - a->beg;
 		buf = arena_array(a, u8, cap);
 		for (;;) {
 			if (len == cap) {
-				// like os_read_file: free arena space is the only limit
-				if ((u64)cap > (u64)(a->end - a->beg)) {
-					ret.err = err_fail(S("output too large"));
-					break;
-				}
-				buf = vec__grow(a, buf, &cap, SIZEOF(u8), (Size)_Alignof(u8));
+				// full: an exactly-filled arena would leave the caller no space
+				ret.err = err_fail(S("output too large"));
+				break;
 			}
 			ssize_t n = read(fd, buf + len, (size_t)(cap - len));
 			if (n < 0 && errno == EINTR) {
@@ -419,6 +418,9 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 		} else {
 			ret.status = 1;
 		}
+	}
+	if (buf != NULL) {
+		arena_rewind(a, err_ok(ret.err) ? buf + len : buf);
 	}
 	return ret;
 }
@@ -535,18 +537,16 @@ std_fds(void)
 static Str
 get_cwd(Arena *a)
 {
-	Size cap = 256;
-	u8 *buf = arena_array(a, u8, cap);
-	for (;;) {
-		if (getcwd((char *)buf, CAST(size_t, cap))) {
-			return str_from_cstr((char *)buf);
-		}
-		if (errno != ERANGE || cap >= (1 << 20)) {
-			break;
-		}
-		buf = vec__grow(a, buf, &cap, SIZEOF(*buf), (Size)_Alignof(*buf));
+	// the whole free arena in one call, rewound to fit what was used;
+	Size cap = a->end - a->beg;
+	char *buf = arena_array(a, char, cap);
+	if (!getcwd(buf, CAST(size_t, cap))) {
+		arena_rewind(a, (u8 *)buf);
+		return (Str){0}; // absent: the caller must not trust a relative path then
 	}
-	return (Str){0}; // absent: the caller must not trust a relative path then
+	Str ret = str_from_cstr(buf);
+	arena_rewind(a, ret.s + ret.len);
+	return ret;
 }
 
 int
