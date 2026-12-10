@@ -55,8 +55,7 @@ typedef struct { i64 size; i64 mtime_ns; u8 kind; OsError err; } OsStat;
 typedef struct { Str name; u8 kind; } OsEnt;
 typedef struct { OsEnt *data; Size len, cap; OsError err; } OsListing;
 
-typedef enum { OS_LOCK_OK, OS_LOCK_FAIL } OsLockCode;
-typedef struct { iptr fd; OsLockCode code; OsError err; } OsLock;
+typedef struct { iptr fd; OsError err; } OsLock;
 typedef struct { Str out; i32 status; OsError err; } OsSpawn;
 typedef struct { iptr sym; OsError err; } OsSymbol;
 

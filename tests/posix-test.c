@@ -929,7 +929,7 @@ test_blocking_wait(Os *os)
 
 	Str lock_path = path_join(&a, index, S("lock"));
 	OsLock lock = os_lock(os, lock_path, a);
-	CHECK(lock.code == OS_LOCK_OK);
+	CHECK(err_ok(lock.err));
 	put(src, S("int waited(void) { return 1; }\n"));
 
 	pid_t pid = fork();
@@ -1239,10 +1239,10 @@ main(void)
 		Arena s = fresh_arena();
 		Str lock_path = under(&s, "dir/lock");
 		OsLock l1 = os_lock(&os, lock_path, s);
-		CHECK(l1.code == OS_LOCK_OK);
+		CHECK(err_ok(l1.err));
 		CHECK(err_ok(os_close(&os, l1.fd)));
 		OsLock l2 = os_lock(&os, lock_path, s);
-		CHECK(l2.code == OS_LOCK_OK);
+		CHECK(err_ok(l2.err));
 		CHECK(err_ok(os_close(&os, l2.fd)));
 		os_unlink(&os, lock_path, s);
 	}

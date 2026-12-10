@@ -101,7 +101,7 @@ os_read_file(Os *os, Arena *a, Str path)
 		close(fd);
 		return ret;
 	}
-	if (st.st_size < 0 || (u64)st.st_size > (u64)(a->end - a->beg)) {
+	if ((u64)st.st_size > (u64)(a->end - a->beg)) {
 		ret.err = err_fail(S("file too large")); // the arena's free space is the only limit
 		close(fd);
 		return ret;
@@ -128,6 +128,12 @@ os_read_file(Os *os, Arena *a, Str path)
 	return ret;
 }
 
+static u8
+file_kind(mode_t m)
+{
+	return S_ISREG(m) ? OS_FILE : S_ISDIR(m) ? OS_DIR : OS_OTHER;
+}
+
 static OsStat
 os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 {
@@ -140,20 +146,10 @@ os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 		ret.err = err_of(errno);
 		return ret;
 	}
-	if (st.st_size < 0) {
-		ret.err = err_fail(S("negative file size"));
-		return ret;
-	}
 	ret.size = CAST(i64, st.st_size);
 	ret.mtime_ns = CAST(i64, st.st_mtim.tv_sec) * 1000000000
 		+ CAST(i64, st.st_mtim.tv_nsec);
-	if (S_ISREG(st.st_mode)) {
-		ret.kind = OS_FILE;
-	} else if (S_ISDIR(st.st_mode)) {
-		ret.kind = OS_DIR;
-	} else {
-		ret.kind = OS_OTHER; // includes symlinks unless FOLLOW was requested
-	}
+	ret.kind = file_kind(st.st_mode); // symlinks are OS_OTHER unless FOLLOW was requested
 	return ret;
 }
 
@@ -197,13 +193,7 @@ os_listing(Os *os, Arena *a, Str path)
 				ret.err = err_of(errno);
 				break;
 			}
-			if (S_ISREG(st.st_mode)) {
-				kind = OS_FILE;
-			} else if (S_ISDIR(st.st_mode)) {
-				kind = OS_DIR;
-			} else {
-				kind = OS_OTHER;
-			}
+			kind = file_kind(st.st_mode);
 		} else if (de->d_type == DT_REG) {
 			kind = OS_FILE;
 		} else if (de->d_type == DT_DIR) {
@@ -432,7 +422,6 @@ os_lock(Os *os, Str path, Arena scratch)
 	OsLock ret = {0};
 	int fd = open(str_to_cstr(path, &scratch), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	if (fd < 0) {
-		ret.code = OS_LOCK_FAIL;
 		ret.err = err_of(errno);
 		return ret;
 	}
@@ -443,13 +432,11 @@ os_lock(Os *os, Str path, Arena scratch)
 		if (errno == EINTR) {
 			continue;
 		}
-		ret.code = OS_LOCK_FAIL;
 		ret.err = err_of(errno);
 		close(fd);
 		return ret;
 	}
 	ret.fd = CAST(iptr, fd);
-	ret.code = OS_LOCK_OK;
 	return ret;
 }
 
@@ -521,17 +508,16 @@ os_parallel(Os *os, Worker *ws, i32 n, void (*fn)(Worker *))
 static void
 std_fds(void)
 {
-	for (int fd = 0; fd < 3; ++fd) {
-		if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) {
-			continue;
+	// each open takes the lowest free fd, so looping until past 2 fills
+	// whichever standard fds are missing; /dev/null is required, so a
+	// failed open is fatal rather than leaving a standard fd closed
+	int fd;
+	while ((fd = open("/dev/null", O_RDWR)) <= 2) {
+		if (fd < 0) {
+			abort();
 		}
-		int n = open("/dev/null", O_RDWR);
-		if (n < 0 || n == fd) {
-			continue;
-		}
-		UNUSED(dup2(n, fd));
-		close(n);
 	}
+	close(fd);
 }
 
 static Str

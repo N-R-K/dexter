@@ -175,7 +175,7 @@ static OsLock
 os_lock(Os *os, Str path, Arena scratch)
 {
 	UNUSED(os); UNUSED(path); UNUSED(scratch);
-	return (OsLock){ .code = OS_LOCK_FAIL, .err = err_fail(S("fake: not implemented")) };
+	return (OsLock){ .err = err_fail(S("fake: not implemented")) };
 }
 
 extern const TSLanguage *tree_sitter_c(void); // the fake suite's one linked grammar

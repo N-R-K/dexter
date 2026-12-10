@@ -886,7 +886,7 @@ sync_update(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena 
 	}
 	Str lock_path = path_join(&scratch, index, S("lock"));
 	OsLock lock = os_lock(os, lock_path, scratch);
-	if (lock.code != OS_LOCK_OK) {
+	if (!err_ok(lock.err)) {
 		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return 1;
@@ -920,7 +920,7 @@ cmd_init(Os *os, AppCtx *ctx, Cli cli)
 	}
 	Str lock_path = path_join(&a, index, S("lock"));
 	OsLock lock = os_lock(os, lock_path, a);
-	if (lock.code != OS_LOCK_OK) {
+	if (!err_ok(lock.err)) {
 		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return 1;
