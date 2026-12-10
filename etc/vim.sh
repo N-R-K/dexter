@@ -5,9 +5,9 @@
 # 'loadplugins' plus filetype detection are forced so the plugin also works
 # when the wrapper is handed -u NONE.
 #
-# The keys are IDEA.md's, the ones the old cscope setup had (<c-\>a assigned
-# nothing then and `dexter assign` is not in the CLI yet); the definition keeps
-# Ctrl+], through 'tagfunc'. Vim 9.2 reads `<c-\>` as the Ctrl-Bslash key the
+# The keys are the old cscope setup's (<c-\>a assigned nothing then and
+# `dexter assign` is not in the CLI yet); the definition keeps Ctrl+],
+# through 'tagfunc'. Vim 9.2 reads `<c-\>` as the Ctrl-Bslash key the
 # kitty or modifyOtherKeys protocol reports, which a plain terminal does not
 # send: it sends the raw byte, which does not reach the notation's mapping, so
 # both forms are mapped.

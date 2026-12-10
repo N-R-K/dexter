@@ -1,6 +1,6 @@
 # Plan (ground facts / parsing + extraction schema)
 
-## Goal (from IDEA)
+## Goal
 
 Replace cscope + quickr_cscope + `.semHighlight.vim` for C navigation/highlight in Vim.
 Required operations (must keep): go-to-definition (`Ctrl+]`), all occurrences of a symbol (quickfix), callers of a function (quickfix). Current script also emits `cDefine`/`cType` highlight keywords from `cscope.out`.
@@ -9,7 +9,7 @@ Constraints: C11 + NRK style, fast fresh indexing (multi-core), fast Vim startup
 
 ## Verified ground facts
 
-- Repo is only `IDEA.md` (`e7e348c init`). Env: Vim 9.2 present; no cscope/ctags/quicktags/nvim installed.
+- Env: Vim 9.2 present; no cscope/ctags/quicktags/nvim installed.
 - **tree-sitter (lib + tree-sitter-c built locally, probes run):**
   - Allocator: `ts_set_allocator(malloc,calloc,realloc,free)` = 4 fn ptrs, **no context pointer**, global mutable state (`ts_current_*`). Doc: set before any other API call; replace only when no live objects or allocators share state. Not NRK-arena/context friendly (and no safe per-parse arena shim because core uses realloc/free semantics).
   - Lifetimes: explicit create/delete (`TSParser`/`TSTree`/query/cursor). `TSNode` is a 32B handle into tree (no alloc, valid only while tree lives). Not arena-owned.

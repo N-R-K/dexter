@@ -175,7 +175,8 @@ dexter groups, and a reload sourcing them again. It pins Vim's own behaviour —
 that breaks the glue is caught here. Without `vim` it prints one note and exits
 0: the core does not depend on it. `etc/vim.sh` does the same by hand for a real
 file: it runs Vim with `etc/vim/` on the runtimepath, with `g:dexter_cmd` at this
-checkout's own `./dexter` (building it if needed) and with IDEA.md's two keys, so
+checkout's own `./dexter` (building it if needed) and with the old cscope
+setup's two keys, so
 the glue can be tried without installing anything.
 
 Prefer the fake platform; reach for `posix-test` only for what only the real
