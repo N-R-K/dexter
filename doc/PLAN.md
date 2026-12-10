@@ -107,18 +107,31 @@ the store is chosen so the same files serve both.
 
 ### Layout
 
-`$XDG_CACHE_HOME/dexter/<hash64(absolute root)>/` (fallback `~/.cache`):
+`ROOT/.dexter/`:
 
-- `root` — absolute project root.
 - `format` — the segment format (`SEG_FORMAT`) in hex; a mismatch with the binary
   wipes `seg/` and rebuilds.
-- `lock` — `flock` target that serialises syncs.
+- `lock` — `flock` target that serialises updates.
 - `seg/<hash64(root-relative path)>.seg` — one segment per source file.
+- `highlight.vim` — the Vim keyword list (see below).
 
-Root = nearest ancestor with `.git`/`.hg`/`.svn`, else the file's own directory;
-overridable. Files indexed = `git ls-files -co --exclude-standard '*.c' '*.h'`
-(prospero: 13 files/0.1MB, shiba: 30, where those trees hold 94 and 1086 `.c/.h` on
-disk). Non-VCS dirs: walk `*.c/*.h` skipping `.git`, `.hg`, `.svn` and hidden dirs.
+There is no `root` file: `.dexter` itself is the repository marker and its parent
+is the root. The name may be a real directory or a symlink to one, and the index
+below it is used through ordinary path resolution; a dangling symlink is an error
+rather than something init creates. Ownership is deliberately not recorded, so two
+repositories sharing one symlink target get no protection or namespacing.
+
+A query finds the root by walking up from `--path` (or the cwd) to the nearest
+directory holding `.dexter` and fails with a hint to run `dexter init` when there
+is none; there is no `.git`/`.hg`/`.svn` search and no fallback to the starting
+directory. `dexter init [ROOT]` names the root explicitly (default cwd, used
+literally after lexical canonicalization), creates `.dexter/seg` and indexes
+before it returns. Files indexed = `git ls-files -co --exclude-standard '*.c'
+'*.h'` (prospero: 13 files/0.1MB, shiba: 30, where those trees hold 94 and 1086
+`.c/.h` on disk). Non-VCS dirs: walk `*.c/*.h` skipping hidden dirs.
+
+`.dexter` is local data, so it wants a user/global VCS ignore rule; dexter never
+edits an ignore file itself.
 
 ### Segment format
 
@@ -140,13 +153,13 @@ line text: the line text for quickfix/tag lists is read from the source file at 
 time (as cscope does), so no source text is duplicated in the index.
 
 Segments are read with `pread`, never `mmap`. A query reads each segment's header
-plus name table in one small read (median segment 2KB) and `pread`s only the matching
-record ranges (not yet: the queries read whole segments, see "Query (`def`,
-`refs`, `callers`)"). Writes are
-temp file + `rename`, so a query racing a sync sees the old or the new segment;
-queries never lock and never write. Known scaling limit of having no global index:
-query cost grows with the number of source files (name tables total ~0.5MB for the 93
-files here; ~5MB and a few ms for 1000 files).
+plus name table in one small read (median segment 2KB) and `pread`s only the
+matching record ranges (not yet: the queries read whole segments, see "Query
+(`def`, `refs`, `callers`)"). Writes are temp file + `rename`, so a reader racing
+an update sees the old or the new segment; every query takes the `lock` and runs
+its own freshness pass before reading. Known scaling limit of having no global
+index: query cost grows with the number of source files (name tables total ~0.5MB
+for the 93 files here; ~5MB and a few ms for 1000 files).
 
 `codec` is reserved for zstd (measured: zstd -3 = 3.15x, 1.9MB total, 0.11s to
 compress the whole tree, 3.0ms to decode the largest segment; lz4's 1.79x is not
@@ -161,19 +174,35 @@ free at index time because parsing reads the bytes anyway. The default gate is
 size+mtime; hash-based checking is a later config option that needs no reindex.
 Unsaved buffer content is never indexed — only files on disk.
 
-### Sync (the only writer)
+### Init and refresh (the only writer)
 
-`dexter sync --root R` derives the file list, stats each file, reparses only files
-whose size/mtime differ from their segment header (or that have none), writes only
-those segments, and unlinks segments whose source file is gone. `flock` on `lock`
-(non-blocking): a second sync exits immediately. There is no global manifest —
+`dexter init` is the one explicit setup step; every query then runs the same
+update before it reads anything (`def`, `refs`, `callers` and `vim-highlight`
+share that path). An update takes the index `lock` with a blocking exclusive
+`flock`, derives the file list (full discovery on every invocation), stats each
+file, reparses only files whose size/mtime differ from their segment header (or
+that have none), writes only those segments, sweeps segments whose source file is
+gone, recreates a missing `highlight.vim` and resets data left by another format.
+A second updater blocks in the kernel and, once the lock is free, runs its own
+freshness pass before answering: there is no busy exit and no stale answer. A
+valid current-format index makes `init` report `already initialized` without a
+source refresh; anything incomplete or damaged is repaired by that same update,
+since the index is disposable cache data. There is no global manifest —
 file→segment is `hash64(path)` and orphans are found by `readdir`, so there is
-nothing to keep consistent and nothing to merge. A full rebuild is `rm -rf` of the
-index dir.
+nothing to keep consistent and nothing to merge. A full rebuild is `rm -rf` of
+`ROOT/.dexter`.
+
+Routine refreshes are silent: only `init` reports what it indexed. A failed
+update exits nonzero before any answer is printed.
 
 ### Query (`def`, `refs`, `callers`)
 
-`dexter refs NAME` walks `seg/` in `os_listing` order and reads each whole
+Every query first walks up from `--path` (the buffer's file in Vim) or the cwd to
+the nearest `.dexter`, refreshes that index (see above) and only then reads. A
+missing marker or a failed refresh exits nonzero with a diagnostic and no old or
+partial results, and the diagnostic points at `dexter init`.
+
+`dexter refs NAME` then walks `seg/` in `os_listing` order and reads each whole
 segment with `os_read_file`, deliberately not the `pread` model above: the
 median segment is 2 KB and the whole tree is ~6 MB, so a whole-file read is the
 shortest complete change and `os_open`/`os_pread` stay deferred. It
@@ -181,11 +210,10 @@ binary-searches the segment's name table for NAME, then linearly scans that
 segment's records for the name's blob offset and prints
 `<absolute path>:<line>:<col>: <text>`, taking the text from the source file
 (empty when the source is gone or shorter than the record's line). Paths are
-absolute so a quickfix jump does not depend on the cwd. A query creates, writes,
-locks and unlinks nothing — sync's `lock` is untouched; hits come out in listing
-and record order, unsorted; an empty result exits 0. A segment that fails
-`segment_head` counts as stale and one `dexter: index out of date (run dexter
-sync)` line goes to stderr after the hits.
+absolute so a quickfix jump does not depend on the cwd. Hits come out in listing
+and record order, unsorted, and an empty result exits 0. A segment that fails
+`segment_head` is what the refresh repairs, so the read path has no stale-segment
+advisory any more.
 
 `def` and `callers` are the same read path over a mask on the record's `attr`
 byte: `def` keeps `PA_DEF` only, with no fallback to `PA_DECL` prototypes
@@ -193,28 +221,21 @@ byte: `def` keeps `PA_DEF` only, with no fallback to `PA_DECL` prototypes
 `PA_CALL` only, and `refs` keeps everything. The segment is user-writable, so
 the byte is bounded before it shifts. No new index data and no `SEG_FORMAT`
 bump: what needs the scope field is naming the *calling function* of a call
-site, not the three answers. All three accept `--root DIR` and `--path PATH`:
-`--root` names the project root (no walk-up), `--path` is the walk-up starting
-file or directory when `--root` is absent (the parent is used when PATH is not
-a directory). If both are given, `--root` wins. Without either, the walk-up
-starts from the process cwd. `assign` is the fourth op and is not there yet;
-the record already carries `PA_ASSIGN`.
-entry shows before any Vim glue exists, and it costs one source read per matched
-file plus `hits × line length` of output. Drop it once the glue fills entry text
-itself (`setqflist` + the buffer's own lines or `getbufline`): then a hit is
-`path:line:col`, the query opens no source file at all, and the output shrinks to
-coordinates.
+site, not the three answers. All three accept `--path PATH` only: the walk-up
+starts at PATH when it is a directory and at PATH's parent otherwise, and at the
+process cwd when there is no `--path`. `--root` is gone. `assign` is the fourth
+op and is not there yet; the record already carries `PA_ASSIGN`.
 
 ### Vim highlight (`vim-highlight`)
 
-`dexter vim-highlight [--root DIR] [--path PATH]` takes no NAME and prints one
-absolute path: `$XDG_CACHE_HOME/dexter/<hash64(root)>/highlight.vim`, next to the
-segments. `sync` is the only writer and rewrites it atomically (temp + rename)
-when a segment was indexed or removed, the format was reset, or the file is
-missing; an unchanged sync leaves its mtime alone, so Vim sees no change. The
-command reads the format marker and the file's kind and prints the path; an
-absent index or cache exits 1 with a diagnostic like the other queries, and
-`rm -rf` of the index removes the cache too.
+`dexter vim-highlight [--path PATH]` takes no NAME, refreshes the index like the
+other queries and prints the absolute path `ROOT/.dexter/highlight.vim`, next to
+the segments. The update is the only writer and rewrites it atomically (temp +
+rename) when a segment was indexed or removed, the format was reset, or the file
+is missing; an unchanged refresh leaves its mtime alone, so Vim sees no change.
+An absent marker or a failed refresh exits 1 with a diagnostic like the other
+queries, before the path is printed. Another project's query never touches it,
+and `rm -rf` of `.dexter` removes it too.
 
 The file holds `syn keyword` lines for definitions only (`attr == PA_DEF`):
 `PK_MACRO` -> `dexterDefine`, `PK_TYPE` -> `dexterType` (typedefs and
@@ -223,12 +244,12 @@ to `cDefine`, `cType` and `Constant` and clears them before each source, so a
 renamed name stops matching. Names are sorted, deduplicated and chunked at
 512 per line; an empty group is omitted, and no names at all makes a zero-byte
 file. The Vim glue sources it on `BufEnter` for C/C++ buffers only when
-`getftime()` differs from `b:dexter_hl_mtime`; a miss is silent because the
-first save or query syncs. There is no validation: the plugin `:source`s a
-user-owned cache, so a tampered file can run Vimscript (`:sandbox source`
-cannot be used: Vim rejects `:syntax` with E48 in a sandbox). A ~22k-name,
-434 KB list sources in ~13 ms; this repo yields roughly 1.3k `cDefine` and
-0.3k `cType` names.
+`getftime()` differs from `b:dexter_hl_mtime`; a miss is silent, since the fix is
+running `dexter init` in the project, not indexing from Vim. There is no
+validation: the plugin `:source`s a user-owned cache, so a tampered file can run
+Vimscript (`:sandbox source` cannot be used: Vim rejects `:syntax` with E48 in a
+sandbox). A ~22k-name, 434 KB list sources in ~13 ms; this repo yields roughly
+1.3k `cDefine` and 0.3k `cType` names.
 
 ### Rejected, with measurements
 
@@ -246,7 +267,7 @@ cannot be used: Vim rejects `:syntax` with E48 in a sandbox). A ~22k-name,
 
 zstd compression. Hash-based staleness checking. A parked thread pool, if job rate ever
 demands one (see above). Vim-side, the daemon is what is left; the
-`tagfunc`/quickfix glue, the cold-start query behaviour and the highlight list
+`tagfunc`/quickfix glue, the buffer-relative discovery and the highlight list
 landed in `etc/vim/`.
 
 - **Scope/namespace on the record:** the `SEG_FORMAT=2` record is

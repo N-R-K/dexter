@@ -13,12 +13,14 @@ typedef struct { u32 *data; Size len, cap; } LineVec;
 // a name's place in a segment: `idx` is -1 when it is absent, `ok` is false when
 // the table itself is damaged
 typedef struct { i32 idx; bool ok; } NameHit;
+typedef struct { Str root; Str index; bool ok; } QueryReady;
 
 static LineVec src_line_map(Arena *a, Str src);
 static Str     src_line(Str src, LineVec lines, u32 line);
 static NameHit seg_bsearch(Str seg, SegHead h, Str name);
 static bool    query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg,
                          Str query, u8 attr_mask);
+static QueryReady query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli);
 static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
 static int     cmd_def(Os *os, AppCtx *ctx, Cli cli);
 static int     cmd_refs(Os *os, AppCtx *ctx, Cli cli);
@@ -148,61 +150,67 @@ query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query, u8 attr
 
 //// commands
 
+// the returned root and index stay allocated in `a` for the query that follows
+static QueryReady
+query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli)
+{
+	QueryReady ret = {0};
+	IndexRes found = sync_find(os, a, ctx, cli.path);
+	if (found.root.s == NULL) {
+		out_strv(ctx->err, S("dexter: "), found.err.text, S("\n"));
+		out_flush(ctx->err);
+		return ret;
+	}
+	// refresh is silent; diagnostics still go to the context's stderr
+	Out log = { .fd = -2 };
+	if (sync_update(os, *a, found.root, found.index, &log, ctx->err) != 0) {
+		return ret;
+	}
+	ret.root = found.root;
+	ret.index = found.index;
+	ret.ok = true;
+	return ret;
+}
+
 // the three query commands are one read path over an attribute mask: `refs`
 // answers everything, `def` definitions only, `callers` call sites only
 static int
 cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 {
 	Arena a = ctx->mem;
-	Out *out = out_create(&a, os, 1, 1 << 14);
-	Out *err = out_create(&a, os, 2, 1024);
-
-	Str query = cli.name;
-	PathRes root = sync_root(os, &a, ctx, cli.root, cli.path);
-	if (root.path.s == NULL) {
-		out_strv(err, S("dexter: "), root.err.text, S("\n"));
-		out_flush(err);
+	Out *out = ctx->out;
+	Out *err = ctx->err;
+	QueryReady ready = query_prepare(os, &a, ctx, cli);
+	if (!ready.ok) {
 		return 1;
 	}
-	PathRes cache = sync_cache_base(&a, ctx);
-	if (cache.path.s == NULL) {
-		out_strv(err, S("dexter: "), cache.err.text, S("\n"));
-		out_flush(err);
-		return 1;
-	}
-	Str index = sync_index_dir(&a, cache.path, root.path);
-	Str seg_dir = path_join(&a, index, S("seg"));
-
-	// a query never creates, writes or locks anything: the seg listing says
-	// whether an index is there at all
+	Str seg_dir = path_join(&a, ready.index, S("seg"));
 	OsListing ls = os_listing(os, &a, seg_dir);
 	if (!err_ok(ls.err)) {
-		out_strv(err, S("dexter: no index for "), root.path, S(" (run dexter sync)\n"));
+		out_strv(err, S("dexter: cannot read index: "), ls.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
-	bool stale = false;
+	bool valid = true;
 	for (Size i = 0; i < ls.len; ++i) {
-		Arena scratch = a; // the same front each round: a segment's reads at a time
-		Str seg_name = ls.data[i].name;
-		if (!str_match(seg_name, S(".seg"), STR_TAIL)) {
+		Arena scratch = a;
+		if (!is_segment(ls.data[i])) {
 			continue;
 		}
-		Str seg_path = path_join(&scratch, seg_dir, seg_name);
+		Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
 		OsFile seg = os_read_file(os, &scratch, seg_path);
 		if (!err_ok(seg.err)) {
-			// a racing sync unlinks segments; any other refusal is damage
-			stale |= seg.err.code != OS_ERR_MISSING;
+			valid = false;
 			continue;
 		}
-		stale |= query_seg(os, scratch, root.path, out, seg.text, query, attr_mask);
+		valid &= !query_seg(os, scratch, ready.root, out, seg.text, cli.name, attr_mask);
 	}
 	out_flush(out);
-	if (stale) {
-		out_str(err, S("dexter: index out of date (run dexter sync)\n"));
+	if (!valid) {
+		out_str(err, S("dexter: index changed while querying\n"));
 	}
 	out_flush(err);
-	if (out->err || err->err) { // a lost write loses the answer
+	if (!valid || out->err || err->err) {
 		return 1;
 	}
 	return 0;
@@ -226,49 +234,17 @@ cmd_callers(Os *os, AppCtx *ctx, Cli cli)
 	return cmd_lookup(os, ctx, cli, Q_CALL);
 }
 
-// the cached syntax-keyword file `dexter sync` writes: print its path and let
-// the Vim glue source it. Read only, like the other queries
+// print the refreshed syntax-keyword file and let the Vim glue source it
 static int
 cmd_vim_highlight(Os *os, AppCtx *ctx, Cli cli)
 {
-	Arena scratch = ctx->mem;
-	Out *err = out_create(&scratch, os, 2, 1024);
-
-	PathRes root = sync_root(os, &scratch, ctx, cli.root, cli.path);
-	if (root.path.s == NULL) {
-		out_strv(err, S("dexter: "), root.err.text, S("\n"));
-		out_flush(err);
+	Arena a = ctx->mem;
+	Out *out = ctx->out;
+	QueryReady ready = query_prepare(os, &a, ctx, cli);
+	if (!ready.ok) {
 		return 1;
 	}
-	PathRes cache = sync_cache_base(&scratch, ctx);
-	if (cache.path.s == NULL) {
-		out_strv(err, S("dexter: "), cache.err.text, S("\n"));
-		out_flush(err);
-		return 1;
-	}
-	Str index = sync_index_dir(&scratch, cache.path, root.path);
-
-	// the format marker says an index is there at all, like the queries use the
-	// seg listing; a missing or foreign one means sync has not run here
-	Str fmt_path = path_join(&scratch, index, S("format"));
-	OsFile fmt = os_read_file(os, &scratch, fmt_path);
-	u8 hex[16];
-	Str want = hex_u64(hex, SEG_FORMAT);
-	if (!err_ok(fmt.err) || !str_eq(fmt.text, want)) {
-		out_strv(err, S("dexter: no index for "), root.path, S(" (run dexter sync)\n"));
-		out_flush(err);
-		return 1;
-	}
-
-	Str hl = path_join(&scratch, index, S("highlight.vim"));
-	OsStat st = os_stat(os, scratch, hl);
-	if (!err_ok(st.err) || st.kind != OS_FILE) {
-		out_strv(err, S("dexter: no highlight cache for "), root.path, S(" (run dexter sync)\n"));
-		out_flush(err);
-		return 1;
-	}
-
-	Out *out = out_create(&scratch, os, 1, 1024);
+	Str hl = path_join(&a, ready.index, S("highlight.vim"));
 	out_str(out, hl);
 	out_str(out, S("\n"));
 	out_flush(out);

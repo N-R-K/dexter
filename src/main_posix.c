@@ -55,12 +55,6 @@ err_of(int err)
 	return ret;
 }
 
-static Str
-env_str(char *name)
-{
-	return str_from_cstr(getenv(name));
-}
-
 _Noreturn static void
 oom(void)
 {
@@ -128,12 +122,14 @@ os_read_file(Os *os, Arena *a, Str path)
 }
 
 static OsStat
-os_stat(Os *os, Arena scratch, Str path)
+os_stat(Os *os, Arena scratch, Str path, OsStatFlags flags)
 {
 	(void)os;
 	OsStat ret = {0};
 	struct stat st;
-	if (lstat(str_to_cstr(path, &scratch), &st) != 0) {
+	char *cpath = str_to_cstr(path, &scratch);
+	int status = flags & OS_STAT_FOLLOW ? stat(cpath, &st) : lstat(cpath, &st);
+	if (status != 0) {
 		ret.err = err_of(errno);
 		return ret;
 	}
@@ -149,7 +145,7 @@ os_stat(Os *os, Arena scratch, Str path)
 	} else if (S_ISDIR(st.st_mode)) {
 		ret.kind = OS_DIR;
 	} else {
-		ret.kind = OS_OTHER; // lstat: a symlink is never followed here
+		ret.kind = OS_OTHER; // includes symlinks unless FOLLOW was requested
 	}
 	return ret;
 }
@@ -431,15 +427,16 @@ os_lock(Os *os, Arena scratch, Str path)
 		ret.err = err_of(errno);
 		return ret;
 	}
-	if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-		int e = errno;
-		close(fd);
-		if (e == EWOULDBLOCK) {
-			ret.code = OS_LOCK_BUSY;
-		} else {
-			ret.code = OS_LOCK_FAIL;
-			ret.err = err_of(e);
+	for (;;) {
+		if (flock(fd, LOCK_EX) == 0) {
+			break;
 		}
+		if (errno == EINTR) {
+			continue;
+		}
+		ret.code = OS_LOCK_FAIL;
+		ret.err = err_of(errno);
+		close(fd);
 		return ret;
 	}
 	ret.fd = CAST(iptr, fd);
@@ -504,8 +501,6 @@ main(int argc, char **argv)
 		ctx.args[i] = str_from_cstr(argv[i + 1]);
 	}
 	ctx.cwd = get_cwd(&ctx.mem);
-	ctx.env.HOME = env_str("HOME");
-	ctx.env.XDG_CACHE_HOME = env_str("XDG_CACHE_HOME"); // raw: core picks the fallback
 	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
 	ctx.ncpu = CAST(i32, MAX(1, MIN(ncpu, MAXOF(i32))));
 

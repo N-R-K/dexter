@@ -1,7 +1,7 @@
 vim9script
 # dexter: the navigation glue. Nothing here is loaded until a command, a <Plug>
 # mapping or 'tagfunc' calls it, so Vim's startup pays nothing for it. A query
-# passes the buffer's file as --path so dexter can walk up from it to the index.
+# passes the buffer's file as --path so dexter can walk up from it to `.dexter`.
 
 def Cmd(): string
   return get(g:, 'dexter_cmd', 'dexter')
@@ -19,13 +19,10 @@ def File(): string
   return expand('%:p')
 enddef
 
-# build a command. --root (g:dexter_root) overrides --path on the dexter side.
+# build a command. The buffer's file rides along as --path, so dexter finds the
+# nearest `.dexter` above it whatever Vim's cwd is.
 def Argv(args: list<string>, path: string): list<string>
   var cmd = [Cmd(), args[0]]
-  var root = get(g:, 'dexter_root', '')
-  if root != ''
-    cmd += ['--root', root]
-  endif
   if path != ''
     cmd += ['--path', path]
   endif
@@ -45,14 +42,15 @@ def Word(): string
   return expand('<cword>')
 enddef
 
-# run dexter; return stdout and the exit status
+# run dexter; return stdout and the exit status. Every query refreshes the index
+# itself before it answers, so a source edit needs no save hook here.
 def Run(args: list<string>, path: string): dict<any>
   if !executable(Cmd())
     echomsg 'dexter: not found (g:dexter_cmd)'
     return {out: [], status: 127}
   endif
   if path == ''
-    echomsg 'dexter: no file to locate the root from'
+    echomsg 'dexter: no file to find the index from'
     return {out: [], status: 127}
   endif
   var out: any = systemlist(Argv(args, path))
@@ -79,45 +77,9 @@ def Hits(lines: list<string>): list<dict<any>>
   return items
 enddef
 
-# the foreground sync of a query; `-q` is silent on success
-def Sync(path: string)
-  if path == '' || !executable(Cmd())
-    return
-  endif
-  var root = get(g:, 'dexter_root', '')
-  echomsg 'dexter: indexing ' .. (root == '' ? path : root)
-  for line in Run(['sync', '-q'], path).out
-    echomsg line
-  endfor
-enddef
-
-# a project with no index exits 1 (no index for ROOT), so the first query in a
-# fresh checkout syncs once and asks again
-def Query(args: list<string>, path: string): dict<any>
-  var r = Run(args, path)
-  if r.status == 1 && get(g:, 'dexter_sync', 1)
-    Sync(path)
-    r = Run(args, path)
-  endif
-  return r
-enddef
-
-# BufWritePost: index in the background and forget it. The current buffer is the
-# file just written, so no argument is needed and no output is read.
-export def SyncBg()
-  if !get(g:, 'dexter_sync', 1) || !executable(Cmd())
-    return
-  endif
-  var path = expand('%:p')
-  if path == ''
-    return
-  endif
-  job_start(Argv(['sync', '-q'], path), {out_io: 'null', err_io: 'null'})
-enddef
-
-# macros, types and enum constants, from the file dexter sync writes; source
+# macros, types and enum constants, from the file the query refreshes; source
 # only when the cached file changed. A miss is silent: no index yet means the
-# first save or query will build it.
+# user has not run `dexter init`.
 export def Highlight()
   var path = expand('%:p')
   if path == '' || !executable(Cmd()) || !exists('g:syntax_on')
@@ -140,16 +102,6 @@ export def Highlight()
   hi def link dexterConstant Constant
   execute 'source ' .. fnameescape(file)
   b:dexter_hl_mtime = ftime
-enddef
-
-# :DexterSync
-export def SyncHere()
-  var path = File()
-  if path == ''
-    echomsg 'dexter: no file to locate the root from'
-    return
-  endif
-  Sync(path)
 enddef
 
 # :DexterDef goes through 'tagfunc' as Ctrl+] does, so Vim opens the file the
@@ -181,7 +133,7 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
   var buf = &buftype == 'quickfix' ? '' : get(info, 'buf_ffname', '')
   var path = buf != '' ? fnamemodify(buf, ':p') : File()
   var items: list<dict<any>> = []
-  for h in Hits(Query(['def', name], path).out)
+  for h in Hits(Run(['def', name], path).out)
     items->add({name: name, filename: h.filename, kind: 'd',
       cmd: 'call cursor(' .. h.lnum .. ', ' .. h.col .. ')'})
   endfor
@@ -200,7 +152,7 @@ def Qf(cmd: string, name: string)
     echomsg 'dexter: no name under the cursor'
     return
   endif
-  var hits = Hits(Query([cmd, n], File()).out)
+  var hits = Hits(Run([cmd, n], File()).out)
   if empty(hits)
     echomsg 'dexter: no hits for ' .. n
     return

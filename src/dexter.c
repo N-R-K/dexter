@@ -51,22 +51,24 @@ static const Str CLI_USAGE = S(
 	"usage: dexter <command> [options]\n"
 	"\n"
 	"commands:\n"
-	"  sync    [-q] [--root DIR] [--path PATH]   reindex the sources under DIR\n"
-	"  def     [--root DIR] [--path PATH] NAME   jump to the definition of NAME\n"
-	"  refs    [--root DIR] [--path PATH] NAME   list every occurrence of NAME\n"
-	"  callers [--root DIR] [--path PATH] NAME   list every caller of NAME\n"
-	"  vim-highlight [--root DIR] [--path PATH]   print the cached highlight file path\n");
+	"  init [ROOT]                   initialize ROOT's local index\n"
+	"  def [--path PATH] NAME        jump to the definition of NAME\n"
+	"  refs [--path PATH] NAME       list every occurrence of NAME\n"
+	"  callers [--path PATH] NAME    list every caller of NAME\n"
+	"  vim-highlight [--path PATH]   print the cached highlight file path\n");
 
 static int
 dexter_run(Os *os, AppCtx *ctx)
 {
-	Out *err = out_create(&ctx->mem, os, 2, 4096);
+	ctx->out = out_create(&ctx->mem, os, 1, 1 << 14);
+	ctx->err = out_create(&ctx->mem, os, 2, 4096);
+	Out *err = ctx->err;
 
-	enum { CMD_NONE, CMD_SYNC, CMD_DEF, CMD_REFS, CMD_CALLERS, CMD_VIM_HIGHLIGHT };
+	enum { CMD_NONE, CMD_INIT, CMD_DEF, CMD_REFS, CMD_CALLERS, CMD_VIM_HIGHLIGHT };
 	Str cmd = ctx->nargs > 0 ? ctx->args[0] : (Str){0};
 	int id = CMD_NONE;
-	if (str_eq(cmd, S("sync"))) {
-		id = CMD_SYNC;
+	if (str_eq(cmd, S("init"))) {
+		id = CMD_INIT;
 	} else if (str_eq(cmd, S("def"))) {
 		id = CMD_DEF;
 	} else if (str_eq(cmd, S("refs"))) {
@@ -87,18 +89,8 @@ dexter_run(Os *os, AppCtx *ctx)
 	OptCtx o = { .args = ctx->args + 1, .nargs = ctx->nargs - 1 };
 	while (opt_next(&o)) {
 		Str arg = {0};
-		if (opt(&o, 0, S("root")) && opt_arg(&o, &arg)) {
-			cli.root = arg;
-		} else if (opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
+		if (id != CMD_INIT && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
 			cli.path = arg;
-		} else if (opt(&o, 'q', S("quiet"))) {
-			if (id != CMD_SYNC) {
-				out_strv(err, S("dexter: option `"), o.flag,
-					S("`: only valid on sync\n"));
-				out_flush(err);
-				return 2;
-			}
-			cli.quiet = true;
 		}
 	}
 	if (o.err) {
@@ -114,6 +106,15 @@ dexter_run(Os *os, AppCtx *ctx)
 			return 2;
 		}
 		cli.name = o.args[0];
+	} else if (id == CMD_INIT) {
+		if (o.nargs > 1) {
+			out_str(err, S("dexter: init accepts at most one ROOT\n"));
+			out_flush(err);
+			return 2;
+		}
+		if (o.nargs == 1) {
+			cli.root = o.args[0];
+		}
 	} else if (o.nargs > 0) {
 		out_strv(err, S("dexter: unexpected argument: "), o.args[0], S("\n"));
 		out_flush(err);
@@ -121,7 +122,7 @@ dexter_run(Os *os, AppCtx *ctx)
 	}
 
 	switch (id) {
-	case CMD_SYNC:          return cmd_sync(os, ctx, cli);
+	case CMD_INIT:          return cmd_init(os, ctx, cli);
 	case CMD_DEF:           return cmd_def(os, ctx, cli);
 	case CMD_REFS:          return cmd_refs(os, ctx, cli);
 	case CMD_CALLERS:       return cmd_callers(os, ctx, cli);

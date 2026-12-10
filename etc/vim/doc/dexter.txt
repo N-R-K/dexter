@@ -20,12 +20,13 @@ function. This plugin drives it from Vim:
 - `:DexterRefs` fills the quickfix list with every occurrence.
 - `:DexterCallers` fills it with the call sites.
 
-The index is rebuilt by `dexter sync`: in the background on every save, and
-once by the first query in a project that has none.
+The index is built once by `dexter init` in the project, and every query
+refreshes it before it answers, so an edited, added or deleted source needs no
+sync from Vim.
 
 Macro names, type names and enum constants are highlighted from a cached keyword
-list that `dexter sync` writes; the plugin sources it when a C/C++ buffer is
-entered and the cached file changed.
+list that dexter refreshes with the index; the plugin sources it when a C/C++
+buffer is entered and the cached file changed.
 
 ==============================================================================
 2. INSTALL					*dexter-install*
@@ -41,27 +42,28 @@ or as a package, which keeps it in one directory: >
 	mkdir -p ~/.vim/pack/dexter/start
 	cp -r etc/vim ~/.vim/pack/dexter/start/dexter
 
-Requires Vim 9.0 or later with `+job` and `+channel`. NOTE: the dexter binary
-must be on `$PATH`, or |g:dexter_cmd| must hold its path. The plugin passes the
-buffer's file to dexter as `--path`, so dexter can locate the project root
-without depending on Vim's process cwd.
+Requires Vim 9.0 or later. NOTE: the dexter binary must be on `$PATH`, or
+|g:dexter_cmd| must hold its path.
+
+Initialize each project once, from its root: >
+
+	cd ~/src/thing && dexter init
+
+That writes the index beneath `.dexter/` there. A query finds it by walking up
+from the buffer's file, which is passed to dexter as `--path`, so Vim's cwd does
+not matter.
+
+`.dexter/` is dexter's own local data and dexter never edits an ignore file. Add
+it to your global VCS ignore instead: for git, the file named by
+`core.excludesFile`, usually `~/.config/git/ignore`: >
+
+	.dexter/
 
 ==============================================================================
 3. OPTIONS					*dexter-options*
 
 						*g:dexter_cmd*
 The dexter program to run. Default: `'dexter'`.
-
-						*g:dexter_sync*
-When 1, a save of an indexed file (`.c .h .cc .cpp .cxx .hh .hpp .hxx`) starts
-`dexter sync -q` in the background, and a query that finds no index syncs once
-in the foreground and asks again. When 0, only |:DexterSync| indexes.
-Default: 1.
-
-						*g:dexter_root*
-When non-empty, passed to dexter as `--root DIR`: the project root that dexter
-resolves the index from. When empty, dexter walks up from the buffer's file
-(passed as `--path`). Default: `''`.
 
 ==============================================================================
 4. COMMANDS					*dexter-commands*
@@ -78,12 +80,12 @@ resolves the index from. When empty, dexter walks up from the buffer's file
 :DexterCallers [NAME]	The call sites of NAME (or of the word under the
 			cursor) in the quickfix list, and open it.
 
-						*:DexterSync*
-:DexterSync		Rebuild the index of the current buffer's project,
-			in the foreground.
+Every query refreshes the project's index before it answers, so a source change
+is visible to the next query without a sync command. A query in a project that
+was never initialized fails: run `dexter init` there once.
 
 NOTE: |:DexterRefs| and |:DexterCallers| take the name from the word under the
-cursor and the project root from the buffer's file. In the quickfix window the
+cursor and the index from the buffer's file. In the quickfix window the
 cursor comes to rest on the entry's file name rather than on the listed line, so
 both come from the entry under it instead: a list can be browsed, its entries'
 callers asked for with |<Plug>(dexter-callers)|, and a definition with

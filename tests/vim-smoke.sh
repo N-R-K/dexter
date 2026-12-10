@@ -1,7 +1,9 @@
 #!/bin/sh
 # Headless Vim check of the glue in etc/vim: 'tagfunc' navigation, the quickfix
-# queries, the lazy first sync and the sync on save. Vim is no dependency of the
-# core, so a missing vim or binary is a skip with one note, not a failure.
+# queries, the highlight list, and the automatic refresh behind every query. The
+# fixture is a local `.dexter` that `dexter init` built once, up front. Vim is no
+# dependency of the core, so a missing vim or binary is a skip with one note, not
+# a failure.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,8 +25,6 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# a cache and home of its own, so the user's index is never touched
-export XDG_CACHE_HOME="$tmp/cache" HOME="$tmp"
 
 proj=$tmp/proj
 mkdir -p "$proj/src" "$proj/.git"
@@ -56,6 +56,10 @@ enum Color { RED, GREEN };
 int m = MAGIC;
 int StaleName;
 EOF
+
+# the index is local and built by an explicit init: no HOME/XDG injection, no
+# global cache, and nothing left for a query to index lazily
+"$bin" init "$proj" >/dev/null
 
 # -u NONE leaves 'loadplugins' off, so ask for the plugin on the runtimepath;
 # the test then talks to the plugin as any other user's Vim would

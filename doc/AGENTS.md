@@ -1,13 +1,15 @@
 # dexter architecture
 
-`dexter sync` discovers the `.c`/`.h` sources under a root, parses each with
-tree-sitter into name and reference records, and writes one index segment per
-file. `dexter def`, `refs` and `callers` read those segments and print the
-records whose attribute the command selects: definitions, every occurrence, or
-call sites. The Vim glue ships in `etc/vim/` (`plugin/`, `autoload/`, `doc/`):
-`'tagfunc'` drives `def` for `Ctrl+]`, `refs` and `callers` fill the quickfix
-list, and `dexter sync` runs on save and once for a query that finds no index.
-The plugin passes the buffer path as `--path` so dexter can walk up from it.
+`dexter init [ROOT]` discovers the `.c`/`.h` sources under ROOT (default cwd),
+parses each with tree-sitter into name and reference records, and writes one
+index segment per file beneath `ROOT/.dexter`. `dexter def`, `refs` and
+`callers` find the nearest `.dexter` above `--path` (default cwd), refresh that
+index, and print the records whose attribute the command selects: definitions,
+every occurrence, or call sites. `init` is the only setup command: `sync`, the
+sync-only `-q`/`--quiet` flags and `--root` are gone. The Vim glue ships in
+`etc/vim/` (`plugin/`, `autoload/`, `doc/`): `'tagfunc'` drives `def` for
+`Ctrl+]`, `refs` and `callers` fill the quickfix list, and the buffer path rides
+along as `--path`.
 `dexter vim-highlight` prints the per-project file of macro, type and enum
 keywords the Vim glue sources; `dexter assign` is still to come. The stages and
 their decisions are in [PLAN.md](PLAN.md).
@@ -26,8 +28,9 @@ One translation unit per binary, no internal headers, every internal symbol
 `dexter_run`; the parts are `core.c` (strings, arena, `Out`, vec, options, byte
 codecs, `strs_bsearch`), `utils.c` (`path_*`), `segment.c` (the `Rec` record, its
 comparator and sort, the on-disk format), `parse.c` (the tree-sitter boundary),
-`sync.c` (the sync stage, which also writes the highlight cache) and `query.c`
-(the read path: `def`, `refs`, `callers`, `vim-highlight`). It is included, never
+`sync.c` (init and the refresh-before-query update, which also writes the
+highlight cache) and `query.c` (the read path: `def`, `refs`, `callers`,
+`vim-highlight`). It is included, never
 compiled alone. A test binary is its own entry point: `tests/posix-test.c`
 includes `main_posix.c` under
 `#define main dexter_main`, and
@@ -49,15 +52,14 @@ returns. No libc type or call leaks into the rest of the core.
 | Field | Meaning |
 | --- | --- |
 | `mem` | the platform's arena over one 1 GiB anonymous mapping; copy it by value for scratch |
+| `out`, `err` | buffered stdout/stderr, allocated from `mem` and recreated by each `dexter_run` |
 | `args` | `argv[1..]`, borrowed from the platform |
 | `cwd` | absolute path, borrowed; `s == NULL` if `getcwd` failed |
 | `ncpu` | logical processors, at least 1 |
-| `env.HOME`, `env.XDG_CACHE_HOME` | the raw environment values, `s == NULL` when unset |
 
-The environment is passed raw: `$XDG_CACHE_HOME` else `$HOME/.cache`, and the
-per-root index path built from it, are the sync stage's logic, not the
-platform's. The cache base must be an absolute path; a relative value is a
-hard error. Nothing resolves paths or reads the environment again after startup.
+The CLI operands and the platform's `cwd` are all the context there is: no
+environment value is read, and `sync.c` resolves `ROOT`, `--path` and the
+`.dexter` marker against `ctx->cwd`.
 
 The 1 GiB mapping has no `MAP_NORESERVE` (it only changes commit accounting);
 pages cost memory when touched. In `DEBUG`, `main` unmaps the block after
@@ -93,7 +95,7 @@ writes the path over live data.
 | Primitive | Contract |
 | --- | --- |
 | `os_read_file(os, a, path)` | the whole regular file into `a`; a file larger than the arena's free space is an error, never `oom()`; opening a FIFO cannot block |
-| `os_stat(os, scratch, path)` | `lstat` semantics with size, `mtime_ns` and kind; a symlink is `OS_OTHER` |
+| `os_stat(os, scratch, path, flags)` | `lstat` semantics with size, `mtime_ns` and kind by default, so a symlink is `OS_OTHER`; `OS_STAT_FOLLOW` uses `stat` and reports the target |
 | `os_listing(os, a, path)` | one level; `"."`/`".."` skipped; names copied into `a`; filesystem order, no sorting; an error after some entries leaves the partial data arena-owned and ignored |
 | `os_create(os, scratch, path)` | `0600`, truncating, never follows a symlink |
 | `os_write(os, fd, buf, len)` | all the bytes or an error; retries `EINTR` |
@@ -102,14 +104,18 @@ writes the path over live data.
 | `os_unlink(os, scratch, path)` | removes one name |
 | `os_mkdir(os, scratch, path)` | one level, `0700`; an existing directory is success, anything else at the path is an error |
 | `os_spawn(os, a, argv, nargs)` | `execvp`, no shell; stdout captured into `a`, stderr discarded |
-| `os_lock(os, scratch, path)` | non-blocking exclusive `flock`; the returned fd holds it until `os_close` |
+| `os_lock(os, scratch, path)` | blocking exclusive `flock` retrying interruptions, so a second updater waits in the kernel; the returned fd holds it until `os_close` |
 
 Directories are one primitive on purpose: `os_listing` returns `{name, kind}` and
 the **core** does the recursion, the `.c`/`.h` filter and the hidden-directory
 skip.
 
-`os_spawn` and `os_lock` serve sync alone: the optional `git ls-files -co`
-fast path (the listing walk is the fallback) and the index's `lock` file.
+`os_spawn` serves source discovery alone — the optional `git ls-files -co` fast
+path, with the listing walk as the fallback — and `os_lock` the index's `lock`
+file, held with the blocking exclusive flock across a whole refresh. `os_stat`
+is not used to classify the `.dexter` marker: the core checks that the name
+exists and then opens paths beneath it, so a symlinked marker works as its
+target does.
 
 ## Deferred
 
@@ -148,22 +154,23 @@ when something failed.
 | Suite | Covers |
 | --- | --- |
 | `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the usage text and the C extraction, all over a fake platform |
-| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, plus end-to-end `sync` and the `def`/`refs`/`callers` queries, so `make -j test` is safe |
+| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight` and the blocking `lock` wait, so `make -j test` is safe |
 
 `tests/vim-smoke.sh` (the phony `vim-test`, part of `test`) runs the glue in a
-headless Vim over a fixture project: the `FileType` autocmd, `'tagfunc'`
-navigation through a lazy first sync, the `refs` and `callers` quickfix entries,
-the commands and the `<Plug>` a user maps, a query typed in the quickfix window
-itself, a diagnostic that is not a hit, and the sync on save. The highlight
-cache is sourced on `BufEnter` when its mtime changed, so it also checks a
-macro, a type and an enum constant picking up their dexter groups, and a reload
-sourcing them again. It pins Vim's own
-behaviour — `systemlist()` merging stderr, `tagfunc` `cmd` coordinates — so a
-query change that breaks the glue is caught here. Without `vim` it prints one
-note and exits 0: the core does not depend on it. `etc/vim.sh` does the same by
-hand for a real file: it runs Vim with `etc/vim/` on the runtimepath, with
-`g:dexter_cmd` at this checkout's own `./dexter` (building it if needed) and
-with IDEA.md's two keys, so the glue can be tried without installing anything.
+headless Vim over a fixture project that ran `dexter init` once: the `FileType`
+autocmd, `'tagfunc'` navigation, the `refs` and `callers` quickfix entries, the
+commands and the `<Plug>` a user maps, a query typed in the quickfix window
+itself, a diagnostic that is not a hit, and the refresh before a query —
+including the highlight list re-sourced after a source edit, with no sync or
+save hook anywhere. The highlight cache is sourced on `BufEnter` when its mtime
+changed, so it also checks a macro, a type and an enum constant picking up their
+dexter groups, and a reload sourcing them again. It pins Vim's own behaviour —
+`systemlist()` merging stderr, `tagfunc` `cmd` coordinates — so a query change
+that breaks the glue is caught here. Without `vim` it prints one note and exits
+0: the core does not depend on it. `etc/vim.sh` does the same by hand for a real
+file: it runs Vim with `etc/vim/` on the runtimepath, with `g:dexter_cmd` at this
+checkout's own `./dexter` (building it if needed) and with IDEA.md's two keys, so
+the glue can be tried without installing anything.
 
 Prefer the fake platform; reach for `posix-test` only for what only the real
 syscalls show (kinds, `lstat`, I/O errors, listing).

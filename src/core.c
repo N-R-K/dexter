@@ -37,6 +37,7 @@ enum { ARENA_ZERO = 0x1, ARENA_SOFTFAIL = 0x2 };
 typedef struct Os Os;
 
 enum { OS_FILE = 1, OS_DIR, OS_OTHER };
+typedef enum { OS_STAT_FOLLOW = 1 << 0 } OsStatFlags;
 
 // every primitive returns its payload with an error: `err_ok` says it worked,
 // otherwise `text` holds a static, lower case clause and `code` the refusal the
@@ -51,7 +52,7 @@ typedef struct { i64 size; i64 mtime_ns; u8 kind; OsError err; } OsStat;
 typedef struct { Str name; u8 kind; } OsEnt;
 typedef struct { OsEnt *data; Size len, cap; OsError err; } OsListing;
 
-typedef enum { OS_LOCK_OK, OS_LOCK_BUSY, OS_LOCK_FAIL } OsLockCode;
+typedef enum { OS_LOCK_OK, OS_LOCK_FAIL } OsLockCode;
 typedef struct { iptr fd; OsLockCode code; OsError err; } OsLock;
 typedef struct { Str out; i32 status; OsError err; } OsSpawn;
 
@@ -80,14 +81,12 @@ typedef struct {
 // what the platform knows and the core needs; shiba's shape
 typedef struct {
 	Arena mem;   // the platform's block; copy it by value for scratch
+	Out  *out;   // buffered stdout, recreated by each dexter_run
+	Out  *err;   // buffered stderr, recreated by each dexter_run
 	Str  *args;  // argv[1..], borrowed from the platform
 	Size  nargs;
 	Str   cwd;   // absolute, borrowed
 	i32   ncpu;  // logical processors, at least 1
-	struct {
-		Str HOME;           // $HOME, empty (`s == NULL`) when unset
-		Str XDG_CACHE_HOME; // $XDG_CACHE_HOME, empty (`s == NULL`) when unset
-	} env;
 } AppCtx;
 
 enum { OPT_ERR_UNKNOWN = 1, OPT_ERR_TOO_MANY, OPT_ERR_NOT_ENOUGH };
@@ -107,10 +106,9 @@ typedef struct {
 // (`s == NULL`) until its option is seen, and a command reads these instead of
 // looking at argv again
 typedef struct {
-	Str  root;   // --root DIR
-	Str  path;   // --path PATH
-	Str  name;   // the one NAME the read commands take
-	bool quiet;  // -q: the sync command alone
+	Str root; // init's optional ROOT operand
+	Str path; // a query's optional --path PATH
+	Str name; // the one NAME the read commands take
 } Cli;
 
 typedef struct {
@@ -128,16 +126,19 @@ _Noreturn static void oom(void);
 //     arena's free space is an error, never oom()
 //   os_listing: one level, "." and ".." skipped, names copied into `a`,
 //     filesystem order, no sorting
-//   os_stat: does not follow symlinks, so a symlink is OS_OTHER
+//   os_stat: lstat by default; OS_STAT_FOLLOW uses stat and reports the target
 //   os_create: truncating, never follows a symlink
 //   os_mkdir: one level; an existing directory is success, anything else
 //     already at the path is an error
 //   os_write: all the bytes or an error
 //   os_spawn: execvp, no shell; stdout captured into `a`, stderr discarded
-//   os_lock: non-blocking exclusive flock; fd holds it until os_close
+// every query refreshes under the exclusive lock: contenders wait and rerun
+// freshness rather than failing busy or reading before the first update finishes
+//   os_lock: blocking exclusive flock, retrying interruptions; fd holds it
+//     until os_close
 static OsFile    os_read_file(Os *os, Arena *a, Str path);
 static OsListing os_listing(Os *os, Arena *a, Str path);
-static OsStat    os_stat(Os *os, Arena scratch, Str path);
+static OsStat    os_stat(Os *os, Arena scratch, Str path, OsStatFlags flags);
 static OsFd      os_create(Os *os, Arena scratch, Str path);
 static OsError   os_write(Os *os, iptr fd, u8 *buf, Size len);
 static OsError   os_close(Os *os, iptr fd);

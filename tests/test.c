@@ -65,9 +65,9 @@ os_listing(Os *os, Arena *a, Str path)
 }
 
 static OsStat
-os_stat(Os *os, Arena scratch, Str path)
+os_stat(Os *os, Arena scratch, Str path, OsStatFlags flags)
 {
-	(void)os; (void)scratch; (void)path;
+	(void)os; (void)scratch; (void)path; (void)flags;
 	return (OsStat){ .err = err_fail(S("fake: not implemented")) };
 }
 
@@ -268,11 +268,37 @@ test_usage(Arena *a)
 		"usage: dexter <command> [options]\n"
 		"\n"
 		"commands:\n"
-		"  sync    [-q] [--root DIR] [--path PATH]   reindex the sources under DIR\n"
-		"  def     [--root DIR] [--path PATH] NAME   jump to the definition of NAME\n"
-		"  refs    [--root DIR] [--path PATH] NAME   list every occurrence of NAME\n"
-		"  callers [--root DIR] [--path PATH] NAME   list every caller of NAME\n"
-		"  vim-highlight [--root DIR] [--path PATH]   print the cached highlight file path\n"));
+		"  init [ROOT]                   initialize ROOT's local index\n"
+		"  def [--path PATH] NAME        jump to the definition of NAME\n"
+		"  refs [--path PATH] NAME       list every occurrence of NAME\n"
+		"  callers [--path PATH] NAME    list every caller of NAME\n"
+		"  vim-highlight [--path PATH]   print the cached highlight file path\n"));
+}
+
+static void
+test_cli_errors(Arena scratch)
+{
+	Os os = {0};
+	AppCtx ctx = {0};
+	ctx.mem = scratch;
+	ctx.ncpu = 1;
+	Str *cases[] = {
+		(Str[]){ S("sync") },
+		(Str[]){ S("def"), S("--root"), S("/tmp"), S("foo") },
+		(Str[]){ S("refs"), S("-q"), S("foo") },
+		(Str[]){ S("init"), S("--path"), S("/tmp") },
+		(Str[]){ S("init"), S("one"), S("two") },
+		(Str[]){ S("vim-highlight"), S("extra") },
+		(Str[]){ S("callers") },
+	};
+	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1 };
+	for (Size i = 0; i < ARRLEN(cases); ++i) {
+		os.captured = 0;
+		ctx.args = cases[i];
+		ctx.nargs = nargs[i];
+		CHECK_ROW("cli-error", i, dexter_run(&os, &ctx) == 2);
+		CHECK_ROW("cli-diagnostic", i, os.captured > 0);
+	}
 }
 
 static void
@@ -598,6 +624,8 @@ main(void)
 	test_out(&a);
 	a = fresh_arena();
 	test_usage(&a);
+	a = fresh_arena();
+	test_cli_errors(a);
 	a = fresh_arena();
 	test_hash_hex();
 	a = fresh_arena();

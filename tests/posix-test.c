@@ -5,6 +5,7 @@
 #undef main
 
 #include "harness.c"
+#include <time.h>
 
 enum { ROOT_MAX = 256 };
 static char root[ROOT_MAX];
@@ -36,7 +37,7 @@ cstr(Str p)
 
 // send stdout and stderr to two files while a command runs, so a case can check
 // each one; silence on success means expected messages have to be captured too
-static int cap_out, cap_err;
+static int saved_out, saved_err;
 
 static void
 capture2(Str out_path, Str err_path)
@@ -45,9 +46,9 @@ capture2(Str out_path, Str err_path)
 	ASSERT(fd1 >= 0);
 	int fd2 = open(cstr(err_path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 	ASSERT(fd2 >= 0);
-	cap_out = dup(1);
-	cap_err = dup(2);
-	ASSERT(cap_out >= 0 && cap_err >= 0);
+	saved_out = dup(1);
+	saved_err = dup(2);
+	ASSERT(saved_out >= 0 && saved_err >= 0);
 	ASSERT(dup2(fd1, 1) >= 0);
 	ASSERT(dup2(fd2, 2) >= 0);
 	close(fd1);
@@ -59,29 +60,28 @@ capture_end(void)
 {
 	fflush(stdout);
 	fflush(stderr);
-	ASSERT(dup2(cap_out, 1) >= 0);
-	ASSERT(dup2(cap_err, 2) >= 0);
-	close(cap_out);
-	close(cap_err);
+	ASSERT(dup2(saved_out, 1) >= 0);
+	ASSERT(dup2(saved_err, 2) >= 0);
+	close(saved_out);
+	close(saved_err);
 }
 
-// run a command from `cwd`, capturing both streams into two files
+static char cap_out[ROOT_MAX + 32];
+static char cap_err[ROOT_MAX + 32];
+static u8 cmd_mem[TEST_ARENA_SIZE];
+
+// run a command from `cwd`, capturing both streams into the shared capture files
 static int
-run_cmd(Os *os, Str cwd, Str cache, Str out_path, Str err_path, Str *args, Size nargs)
+run_cmd(Os *os, Str cwd, Str *args, Size nargs)
 {
-	Arena s = fresh_arena();
+	Arena s = arena_create(cmd_mem, SIZEOF(cmd_mem));
 	AppCtx ctx = {0};
-	Str cwd1 = str_dup(&s, cwd);
-	Str cache1 = str_dup(&s, cache);
-	Str out1 = str_dup(&s, out_path);
-	Str err1 = str_dup(&s, err_path);
-	ctx.mem = s; // after every input: the front dexter may start writing at
-	ctx.cwd = cwd1;
-	ctx.env.XDG_CACHE_HOME = cache1;
+	ctx.mem = s;
+	ctx.cwd = str_dup(&ctx.mem, cwd);
 	ctx.ncpu = 1;
 	ctx.args = args;
 	ctx.nargs = nargs;
-	capture2(out1, err1);
+	capture2(str_from_cstr(cap_out), str_from_cstr(cap_err));
 	int status = dexter_run(os, &ctx);
 	capture_end();
 	return status;
@@ -96,6 +96,620 @@ line_count(Str s)
 		n += s.s[i] == '\n';
 	}
 	return n;
+}
+
+static u8 cap_buf[1 << 16];
+
+static Str
+capture(char *path)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return (Str){0};
+	}
+	ssize_t n = read(fd, cap_buf, SIZEOF(cap_buf));
+	close(fd);
+	return n < 0 ? (Str){0} : (Str){ cap_buf, n };
+}
+
+static bool
+capture_empty(char *path)
+{
+	return capture(path).len == 0;
+}
+
+static bool
+capture_has(char *path, Str text)
+{
+	return str_index_str(capture(path), text, 0x0) >= 0;
+}
+
+static bool
+capture_has_c(char *path, char *text)
+{
+	return capture_has(path, str_from_cstr(text));
+}
+
+static bool
+capture_is(char *path, Str text)
+{
+	return str_eq(capture(path), text);
+}
+
+static Size
+capture_lines(char *path)
+{
+	return line_count(capture(path));
+}
+
+static void
+put(Str path, Str text)
+{
+	int fd = open(cstr(path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	ASSERT(fd >= 0);
+	ASSERT(write(fd, text.s, CAST(size_t, text.len)) == text.len);
+	close(fd);
+}
+
+static void
+make_dir(Str path)
+{
+	ASSERT(mkdir(cstr(path), 0700) == 0);
+}
+
+static void
+make_symlink(Str target, Str path)
+{
+	char target_buf[ROOT_MAX + 32];
+	ASSERT(target.len < SIZEOF(target_buf));
+	for (Size i = 0; i < target.len; ++i) {
+		target_buf[i] = (char)target.s[i];
+	}
+	target_buf[target.len] = '\0';
+	ASSERT(symlink(target_buf, cstr(path)) == 0);
+}
+
+static int
+run_init(Os *os, Str cwd, Str init_root)
+{
+	if (init_root.s == NULL) {
+		Str args[] = { S("init") };
+		return run_cmd(os, cwd, args, ARRLEN(args));
+	}
+	Str args[] = { S("init"), init_root };
+	return run_cmd(os, cwd, args, ARRLEN(args));
+}
+
+static Size
+segment_count(Os *os, Arena scratch, Str index)
+{
+	Str seg_dir = path_join(&scratch, index, S("seg"));
+	OsListing ls = os_listing(os, &scratch, seg_dir);
+	if (!err_ok(ls.err)) {
+		return 0;
+	}
+	Size n = 0;
+	for (Size i = 0; i < ls.len; ++i) {
+		n += str_match(ls.data[i].name, S(".seg"), STR_TAIL);
+	}
+	return n;
+}
+
+static Str
+segment_for(Os *os, Arena *a, Str index, Str rel)
+{
+	Arena scratch = *a;
+	Str seg_dir = path_join(&scratch, index, S("seg"));
+	OsListing ls = os_listing(os, &scratch, seg_dir);
+	if (!err_ok(ls.err)) {
+		return (Str){0};
+	}
+	for (Size i = 0; i < ls.len; ++i) {
+		Arena tmp = scratch;
+		if (!str_match(ls.data[i].name, S(".seg"), STR_TAIL)) {
+			continue;
+		}
+		Str path = path_join(&tmp, seg_dir, ls.data[i].name);
+		OsFile seg = os_read_file(os, &tmp, path);
+		SegHead h = segment_head(seg.text);
+		if (err_ok(seg.err) && h.ok && str_eq(h.path, rel)) {
+			return str_dup(a, path);
+		}
+	}
+	return (Str){0};
+}
+
+static u8 git_mem[TEST_ARENA_SIZE];
+
+static bool
+git(Os *os, Str dir, Str *rest, Size nrest)
+{
+	Arena a = arena_create(git_mem, SIZEOF(git_mem));
+	Str argv[8] = { S("git"), S("-C"), dir };
+	ASSERT(nrest + 3 <= ARRLEN(argv));
+	for (Size i = 0; i < nrest; ++i) {
+		argv[i + 3] = rest[i];
+	}
+	OsSpawn sp = os_spawn(os, &a, argv, nrest + 3);
+	return err_ok(sp.err) && sp.status == 0;
+}
+
+static void
+test_init(Os *os)
+{
+	Arena a = fresh_arena();
+	Str local = under(&a, "local");
+	Str proj = under(&a, "local/proj");
+	Str sub = under(&a, "local/proj/sub");
+	Str elsewhere = under(&a, "local/elsewhere");
+	Str relative = under(&a, "local/relative");
+	Str other_file = under(&a, "local/notdir");
+	Str missing_root = under(&a, "local/missing");
+	Str badroot = under(&a, "badroot");
+	Str vcs = under(&a, "vcs");
+	Str a_c = under(&a, "local/proj/a.c");
+	Str alias_c = under(&a, "local/proj/alias.c");
+	Str nested_c = under(&a, "local/proj/sub/nested.c");
+	Str r_c = under(&a, "local/relative/r.c");
+	make_dir(local);
+	make_dir(proj);
+	make_dir(sub);
+	make_dir(elsewhere);
+	make_dir(relative);
+	make_dir(badroot);
+	make_dir(vcs);
+	make_dir(under(&a, "vcs/.git"));
+	put(a_c, S("static int add(int x, int y) { return x + y; }\n"
+		"int main(void) { return add(1, 2); }\n"));
+	put(r_c, S("int relative_name(void) { return 0; }\n"));
+	put(nested_c, S("int inner(void) { return 0; }\n"));
+	put(other_file, S("not a directory\n"));
+	put(under(&a, "badroot/.dexter"), S("not a directory\n"));
+
+	// uninitialized: fail, direct at init, and create nothing
+	Str q[] = { S("def"), S("add") };
+	CHECK(run_cmd(os, proj, q, ARRLEN(q)) == 1);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("run dexter init")));
+	CHECK(os_stat(os, a, path_join(&a, proj, S(".dexter")), 0).err.code == OS_ERR_MISSING);
+	// a VCS directory is not an index marker and gets no fallback index
+	CHECK(run_cmd(os, vcs, q, ARRLEN(q)) == 1);
+	CHECK(capture_empty(cap_out));
+	CHECK(os_stat(os, a, path_join(&a, vcs, S(".dexter")), 0).err.code == OS_ERR_MISSING);
+
+	// init defaults to cwd and is immediately usable from a nested directory
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+	CHECK(capture_has(cap_out, S("indexed a.c")));
+	CHECK(capture_empty(cap_err));
+	Str index = path_join(&a, proj, S(".dexter"));
+	CHECK(os_stat(os, a, path_join(&a, index, S("format")), 0).kind == OS_FILE);
+	CHECK(os_stat(os, a, path_join(&a, index, S("lock")), 0).kind == OS_FILE);
+	CHECK(os_stat(os, a, path_join(&a, index, S("highlight.vim")), 0).kind == OS_FILE);
+	CHECK(os_stat(os, a, path_join(&a, index, S("seg")), 0).kind == OS_DIR);
+	CHECK(os_stat(os, a, path_join(&a, index, S("root")), 0).err.code == OS_ERR_MISSING);
+	CHECK(segment_count(os, a, index) == 2);
+	CHECK(run_cmd(os, sub, q, ARRLEN(q)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(capture_lines(cap_out) == 1);
+
+	// an existing valid local index is a no-op, even when sources changed
+	Str seg_a = segment_for(os, &a, index, S("a.c"));
+	CHECK(seg_a.s != NULL);
+	OsStat before = os_stat(os, a, seg_a, 0);
+	put(a_c, S("int add(void) { return 0; }\nint after_noop;\n"));
+	CHECK(run_init(os, elsewhere, proj) == 0);
+	CHECK(capture_is(cap_out, S("already initialized\n")));
+	CHECK(capture_empty(cap_err));
+	OsStat after = os_stat(os, a, seg_a, 0);
+	CHECK(before.mtime_ns == after.mtime_ns);
+	Str after_name[] = { S("def"), S("after_noop") };
+	CHECK(run_cmd(os, proj, after_name, ARRLEN(after_name)) == 0);
+	CHECK(capture_has(cap_out, S("a.c:2:")));
+
+	// relative ROOT is canonicalized lexically
+	CHECK(run_init(os, local, S("relative/./sub/..")) == 0);
+	Str rel_name[] = { S("def"), S("relative_name") };
+	CHECK(run_cmd(os, relative, rel_name, ARRLEN(rel_name)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(relative)));
+
+	// nested roots are independent and nearest-marker selection wins
+	CHECK(run_init(os, sub, (Str){0}) == 0);
+	Str inner[] = { S("def"), S("inner") };
+	CHECK(run_cmd(os, sub, inner, ARRLEN(inner)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(sub)));
+	CHECK(run_cmd(os, sub, q, ARRLEN(q)) == 0);
+	CHECK(capture_empty(cap_out)); // outer-only name is not in the nested index
+
+	// --path starts at itself for a directory, and at the parent otherwise
+	Str path_dir[] = { S("def"), S("--path"), proj, S("add") };
+	CHECK(run_cmd(os, elsewhere, path_dir, ARRLEN(path_dir)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(proj)));
+	Str path_file[] = { S("def"), S("--path"), a_c, S("add") };
+	CHECK(run_cmd(os, elsewhere, path_file, ARRLEN(path_file)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(symlink("a.c", cstr(alias_c)) == 0);
+	Str path_link[] = { S("def"), S("--path"), alias_c, S("add") };
+	CHECK(run_cmd(os, elsewhere, path_link, ARRLEN(path_link)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(proj)));
+	Str path_missing[] = { S("def"), S("--path"),
+		under(&a, "local/proj/missing.c"), S("add") };
+	CHECK(run_cmd(os, elsewhere, path_missing, ARRLEN(path_missing)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(proj)));
+	Str path_relative[] = { S("def"), S("--path"), S("a.c"), S("add") };
+	CHECK(run_cmd(os, proj, path_relative, ARRLEN(path_relative)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(proj)));
+
+	// ROOT validation: existing directory only; no marker is created on failure
+	CHECK(run_init(os, elsewhere, other_file) == 1);
+	CHECK(!err_ok(os_stat(os, a, path_join(&a, other_file, S(".dexter")), 0).err));
+	CHECK(run_init(os, elsewhere, missing_root) == 1);
+	CHECK(os_stat(os, a, missing_root, 0).err.code == OS_ERR_MISSING);
+
+	// a ROOT that is a symlink to a real directory is accepted and indexes the
+	// target; ROOT validation follows the link and requires a directory
+	Str realroot = under(&a, "local/realroot");
+	Str rootlink = under(&a, "local/rootlink");
+	Str filelink = under(&a, "local/filelink");
+	make_dir(realroot);
+	put(under(&a, "local/realroot/linked_root.c"),
+		S("int symlinked_root(void) { return 0; }\n"));
+	make_symlink(realroot, rootlink);
+	CHECK(run_init(os, elsewhere, rootlink) == 0);
+	CHECK(capture_has(cap_out, S("indexed linked_root.c")) && capture_empty(cap_err));
+	Str real_index = path_join(&a, realroot, S(".dexter"));
+	CHECK(os_stat(os, a, path_join(&a, real_index, S("format")), 0).kind == OS_FILE);
+	CHECK(segment_count(os, a, real_index) == 1);
+	Str sym_root[] = { S("def"), S("symlinked_root") };
+	CHECK(run_cmd(os, rootlink, sym_root, ARRLEN(sym_root)) == 0);
+	CHECK(capture_has(cap_out, S("linked_root.c:1:")) && capture_empty(cap_err));
+
+	// a symlink to a regular file is not a ROOT: it fails and leaves no cache
+	make_symlink(other_file, filelink);
+	CHECK(run_init(os, elsewhere, filelink) == 1);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("ROOT is not a directory")));
+	CHECK(!err_ok(os_stat(os, a, path_join(&a, filelink, S(".dexter")), 0).err));
+
+	// a non-directory .dexter fails and stays untouched
+	CHECK(run_init(os, badroot, (Str){0}) == 1);
+	CHECK(os_stat(os, a, path_join(&a, badroot, S(".dexter")), 0).kind == OS_FILE);
+	CHECK(run_cmd(os, badroot, q, ARRLEN(q)) == 1);
+	CHECK(capture_empty(cap_out));
+
+	// no-op validation repairs missing highlights, damaged segments and old formats
+	CHECK(err_ok(os_unlink(os, a, path_join(&a, index, S("highlight.vim")))));
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+	CHECK(!capture_is(cap_out, S("already initialized\n")));
+	CHECK(os_stat(os, a, path_join(&a, index, S("highlight.vim")), 0).kind == OS_FILE);
+	put(seg_a, S("junk"));
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+	CHECK(!capture_is(cap_out, S("already initialized\n")));
+	CHECK(run_cmd(os, proj, after_name, ARRLEN(after_name)) == 0);
+	CHECK(capture_has(cap_out, S("a.c:2:")));
+	put(path_join(&a, index, S("format")), S("OLD"));
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+	CHECK(!capture_is(cap_out, S("already initialized\n")));
+	CHECK(run_cmd(os, proj, after_name, ARRLEN(after_name)) == 0);
+	CHECK(capture_has(cap_out, S("a.c:2:")));
+}
+
+static void
+test_refresh(Os *os)
+{
+	Arena a = fresh_arena();
+	Str proj = under(&a, "refresh");
+	Str a_c = under(&a, "refresh/a.c");
+	Str b_c = under(&a, "refresh/b.c");
+	Str index = path_join(&a, proj, S(".dexter"));
+	Str seg_dir = path_join(&a, index, S("seg"));
+	Str hl = path_join(&a, index, S("highlight.vim"));
+	make_dir(proj);
+	put(a_c, S("#define OLD_MACRO 1\n"
+		"typedef struct OldType { int x; } OldType;\n"
+		"enum OldEnum { OLD_ENUM };\n"
+		"static int old_name(void) { return 0; }\n"
+		"int call_old(void) { return old_name(); }\n"));
+	Str init_args[] = { S("init"), proj };
+	CHECK(run_cmd(os, proj, init_args, ARRLEN(init_args)) == 0);
+	CHECK(capture_empty(cap_err));
+
+	// all four commands refresh and stay silent on an unchanged tree
+	Str def_old[] = { S("def"), S("old_name") };
+	Str refs_old[] = { S("refs"), S("old_name") };
+	Str callers_old[] = { S("callers"), S("old_name") };
+	Str vim[] = { S("vim-highlight") };
+	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
+	CHECK(capture_has(cap_out, S("a.c:4:")) && capture_empty(cap_err));
+	CHECK(run_cmd(os, proj, refs_old, ARRLEN(refs_old)) == 0);
+	CHECK(capture_lines(cap_out) == 2 && capture_empty(cap_err));
+	CHECK(run_cmd(os, proj, callers_old, ARRLEN(callers_old)) == 0);
+	CHECK(capture_lines(cap_out) == 1 && capture_empty(cap_err));
+	CHECK(run_cmd(os, proj, vim, ARRLEN(vim)) == 0);
+	Str want_hl = str_cat(&a, hl, S("\n"));
+	CHECK(capture_is(cap_out, want_hl) && capture_empty(cap_err));
+	OsFile hl_file = os_read_file(os, &a, hl);
+	CHECK(str_index_str(hl_file.text, S("OLD_MACRO"), 0x0) >= 0);
+	CHECK(str_index_str(hl_file.text, S("OldType"), 0x0) >= 0);
+	CHECK(str_index_str(hl_file.text, S("OLD_ENUM"), 0x0) >= 0);
+
+	Str seg_a = segment_for(os, &a, index, S("a.c"));
+	CHECK(seg_a.s != NULL);
+	OsStat unchanged = os_stat(os, a, seg_a, 0);
+	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
+	CHECK(os_stat(os, a, seg_a, 0).mtime_ns == unchanged.mtime_ns);
+
+	// def refreshes an edit
+	put(a_c, S("static int new_name(void) { return 0; }\n"
+		"int call_new(void) { return new_name(); }\n"));
+	Str def_new[] = { S("def"), S("new_name") };
+	Str refs_new[] = { S("refs"), S("new_name") };
+	Str callers_new[] = { S("callers"), S("new_name") };
+	CHECK(run_cmd(os, proj, def_new, ARRLEN(def_new)) == 0);
+	CHECK(capture_has(cap_out, S("new_name")) && capture_empty(cap_err));
+	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
+	CHECK(capture_empty(cap_out));
+
+	// refs refreshes an addition
+	put(a_c, S("static int new_name(void) { return 0; }\n"
+		"int call_new(void) { return new_name(); }\n"
+		"int refs_added;\n"));
+	Str refs_added[] = { S("refs"), S("refs_added") };
+	CHECK(run_cmd(os, proj, refs_added, ARRLEN(refs_added)) == 0);
+	CHECK(capture_lines(cap_out) == 1 && capture_empty(cap_err));
+
+	// callers refreshes a new call site
+	put(a_c, S("static int new_name(void) { return 0; }\n"
+		"int call_new(void) { return new_name(); }\n"
+		"int refs_added;\n"
+		"int call_added(void) { return new_name(); }\n"));
+	CHECK(run_cmd(os, proj, callers_new, ARRLEN(callers_new)) == 0);
+	CHECK(capture_lines(cap_out) == 2 && capture_empty(cap_err));
+	CHECK(run_cmd(os, proj, refs_new, ARRLEN(refs_new)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+
+	// vim-highlight refreshes source changes too
+	put(a_c, S("static int new_name(void) { return 0; }\n"
+		"int call_new(void) { return new_name(); }\n"
+		"int refs_added;\n"
+		"int call_added(void) { return new_name(); }\n"
+		"#define FRESH_MACRO 1\n"));
+	CHECK(run_cmd(os, proj, vim, ARRLEN(vim)) == 0);
+	hl_file = os_read_file(os, &a, hl);
+	CHECK(str_index_str(hl_file.text, S("FRESH_MACRO"), 0x0) >= 0);
+	CHECK(capture_empty(cap_err));
+
+	// added file appears, then deletion removes its orphan segment
+	put(b_c, S("int added_name(void) { return 0; }\n"));
+	Str def_added[] = { S("def"), S("added_name") };
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")) && capture_empty(cap_err));
+	CHECK(segment_count(os, a, index) == 2);
+	CHECK(unlink(cstr(a_c)) == 0);
+	CHECK(run_cmd(os, proj, def_new, ARRLEN(def_new)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(segment_count(os, a, index) == 1);
+
+	// malformed data, a stale per-segment format and an old global format rebuild
+	Str seg_b = segment_for(os, &a, index, S("b.c"));
+	CHECK(seg_b.s != NULL);
+	put(seg_b, S("junk"));
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")));
+	Arena bad = a;
+	OsFile damaged = os_read_file(os, &bad, seg_b);
+	SegHead h = segment_head(damaged.text);
+	CHECK(h.ok);
+	Size offs = SEG_HEADER_LEN + h.path.len + h.names_bytes;
+	for (Size i = 0; i < CAST(Size, h.name_count) * SIZEOF(i32); ++i) {
+		damaged.text.s[offs + i] = 0xff;
+	}
+	put(seg_b, damaged.text);
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")));
+	for (Size i = 8; i < 12; ++i) {
+		damaged.text.s[i] = 0;
+	}
+	put(seg_b, damaged.text);
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")));
+	put(path_join(&a, index, S("format")), S("OLD"));
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")));
+
+	// missing highlight and missing segment are repaired by a query
+	CHECK(err_ok(os_unlink(os, a, hl)));
+	OsStat seg_before = os_stat(os, a, seg_b, 0);
+	CHECK(run_cmd(os, proj, vim, ARRLEN(vim)) == 0);
+	CHECK(os_stat(os, a, seg_b, 0).mtime_ns == seg_before.mtime_ns);
+	CHECK(err_ok(os_unlink(os, a, seg_b)));
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")));
+
+	// an orphan temp file is swept
+	Str tmp = path_join(&a, seg_dir, S("orphan.seg.tmp"));
+	put(tmp, S("junk"));
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(os_stat(os, a, tmp, 0).err.code == OS_ERR_MISSING);
+
+	// a stale directory in seg is skipped: unlink on it fails, so reading it as a
+	// cache entry or removing it would brick every later refresh
+	Str stale_seg = path_join(&a, seg_dir, S("x.seg"));
+	Str stale_tmp = path_join(&a, seg_dir, S("y.seg.tmp"));
+	make_dir(stale_seg);
+	make_dir(stale_tmp);
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")) && capture_empty(cap_err));
+	// a query that has to index something, and one that resets an old format
+	put(b_c, S("int added_name(void) { return 0; }\nint after_dir;\n"));
+	Str def_after_dir[] = { S("def"), S("after_dir") };
+	CHECK(run_cmd(os, proj, def_after_dir, ARRLEN(def_after_dir)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:2:")) && capture_empty(cap_err));
+	put(path_join(&a, index, S("format")), S("OLD"));
+	CHECK(run_cmd(os, proj, def_after_dir, ARRLEN(def_after_dir)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:2:")) && capture_empty(cap_err));
+	CHECK(os_stat(os, a, stale_seg, 0).kind == OS_DIR);
+	CHECK(rmdir(cstr(stale_seg)) == 0);
+	CHECK(rmdir(cstr(stale_tmp)) == 0);
+
+	// a failed refresh reports and emits no stale answer
+	Str lock_path = path_join(&a, index, S("lock"));
+	CHECK(err_ok(os_unlink(os, a, lock_path)));
+	make_dir(lock_path);
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 1);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("cannot lock index")));
+	CHECK(rmdir(cstr(lock_path)) == 0);
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_has(cap_out, S("b.c:1:")));
+}
+
+static void
+test_unreadable_source(Os *os)
+{
+	Arena scratch = fresh_arena();
+	Str proj = under(&scratch, "unreadable");
+	Str u_c = under(&scratch, "unreadable/u.c");
+	Str v_c = under(&scratch, "unreadable/v.c");
+	if (geteuid() == 0) {
+		return; // root reads through the mode bits, so nothing here is unreadable
+	}
+	make_dir(proj);
+	put(u_c, S("int kept_name(void) { return 0; }\n"));
+	put(v_c, S("int hidden_name(void) { return 0; }\n"));
+	Str init[] = { S("init"), proj };
+	CHECK(run_cmd(os, proj, init, ARRLEN(init)) == 0);
+	Str kept[] = { S("def"), S("kept_name") };
+	CHECK(run_cmd(os, proj, kept, ARRLEN(kept)) == 0);
+	CHECK(capture_has(cap_out, S("u.c:1:")) && capture_empty(cap_err));
+
+	// a source the refresh cannot read is a reported failure, never a silent
+	// stale answer: exit 1, no hit, and one diagnostic on stderr
+	Str hidden[] = { S("def"), S("hidden_name") };
+	put(v_c, S("int hidden_name(void) { return 0; }\nint later;\n"));
+	CHECK(chmod(cstr(v_c), 0000) == 0);
+	CHECK(run_cmd(os, proj, hidden, ARRLEN(hidden)) == 1);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("v.c: permission denied")));
+	CHECK(chmod(cstr(v_c), 0600) == 0); // restored whatever the checks above found
+	CHECK(run_cmd(os, proj, hidden, ARRLEN(hidden)) == 0);
+	CHECK(capture_has(cap_out, S("v.c:1:")) && capture_empty(cap_err));
+}
+
+static void
+test_symlink_and_git(Os *os)
+{
+	Arena a = fresh_arena();
+	Str sproj = under(&a, "sproj");
+	Str starget = under(&a, "starget");
+	Str dproj = under(&a, "dproj");
+	Str dtarget = under(&a, "dmissing");
+	Str walk = under(&a, "walk");
+	Str outside = under(&a, "outside.c");
+	Str gproj = under(&a, "gproj");
+	make_dir(sproj);
+	make_dir(starget);
+	make_dir(dproj);
+	make_dir(walk);
+	put(under(&a, "sproj/linked.c"), S("int linked_name(void) { return 0; }\n"));
+	put(under(&a, "dproj/dangling.c"), S("int dangling_name(void) { return 0; }\n"));
+	put(under(&a, "walk/real.c"), S("int real_sym(void) { return 0; }\n"));
+	put(outside, S("int external(void) { return 0; }\n"));
+	make_symlink(starget, under(&a, "sproj/.dexter"));
+	make_symlink(dtarget, under(&a, "dproj/.dexter"));
+
+	Str init_s[] = { S("init"), sproj };
+	CHECK(run_cmd(os, sproj, init_s, ARRLEN(init_s)) == 0);
+	Str linked[] = { S("def"), S("linked_name") };
+	CHECK(run_cmd(os, sproj, linked, ARRLEN(linked)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(sproj)));
+	CHECK(os_stat(os, a, path_join(&a, starget, S("format")), 0).kind == OS_FILE);
+	CHECK(os_stat(os, a, path_join(&a, sproj, S(".dexter/root")), 0).err.code == OS_ERR_MISSING);
+
+	Str init_d[] = { S("init"), dproj };
+	CHECK(run_cmd(os, dproj, init_d, ARRLEN(init_d)) == 1);
+	CHECK(os_stat(os, a, dtarget, 0).err.code == OS_ERR_MISSING);
+	Str dangling[] = { S("def"), S("dangling_name") };
+	CHECK(run_cmd(os, dproj, dangling, ARRLEN(dangling)) == 1);
+	CHECK(capture_empty(cap_out));
+	CHECK(os_stat(os, a, dtarget, 0).err.code == OS_ERR_MISSING);
+
+	// the no-git walk sees regular files only, never a symlink to a source
+	make_symlink(outside, under(&a, "walk/link.c"));
+	Str init_w[] = { S("init"), walk };
+	CHECK(run_cmd(os, walk, init_w, ARRLEN(init_w)) == 0);
+	Str external[] = { S("def"), S("external") };
+	Str real_sym[] = { S("def"), S("real_sym") };
+	CHECK(run_cmd(os, walk, external, ARRLEN(external)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(run_cmd(os, walk, real_sym, ARRLEN(real_sym)) == 0);
+	CHECK(capture_has_c(cap_out, cstr(walk)));
+	CHECK(segment_count(os, a, path_join(&a, walk, S(".dexter"))) == 1);
+
+	// git's ignore rules are part of its discovery fast path
+	make_dir(gproj);
+	put(under(&a, "gproj/.gitignore"), S("ignored.c\n"));
+	put(under(&a, "gproj/ignored.c"), S("int ignored_name(void) { return 0; }\n"));
+	Str tracked = under(&a, "gproj/tracked.c");
+	put(tracked, S("int tracked_name(void) { return 0; }\n"));
+	Str gi[] = { S("init"), S("-q") };
+	Str ga[] = { S("add"), S("tracked.c") };
+	CHECK(git(os, gproj, gi, ARRLEN(gi)));
+	CHECK(git(os, gproj, ga, ARRLEN(ga)));
+	Str init_g[] = { S("init"), gproj };
+	CHECK(run_cmd(os, gproj, init_g, ARRLEN(init_g)) == 0);
+	Str ignored[] = { S("def"), S("ignored_name") };
+	CHECK(run_cmd(os, gproj, ignored, ARRLEN(ignored)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(unlink(cstr(tracked)) == 0);
+	Str tracked_name[] = { S("def"), S("tracked_name") };
+	CHECK(run_cmd(os, gproj, tracked_name, ARRLEN(tracked_name)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(segment_count(os, a, path_join(&a, gproj, S(".dexter"))) == 0);
+}
+
+static void
+test_blocking_wait(Os *os)
+{
+	Arena a = fresh_arena();
+	Str proj = under(&a, "waiter");
+	Str src = under(&a, "waiter/w.c");
+	Str index = path_join(&a, proj, S(".dexter"));
+	make_dir(proj);
+	put(src, S("int before_wait(void) { return 0; }\n"));
+	Str init[] = { S("init"), proj };
+	CHECK(run_cmd(os, proj, init, ARRLEN(init)) == 0);
+
+	Str lock_path = path_join(&a, index, S("lock"));
+	OsLock lock = os_lock(os, a, lock_path);
+	CHECK(lock.code == OS_LOCK_OK);
+	put(src, S("int waited(void) { return 1; }\n"));
+
+	pid_t pid = fork();
+	CHECK(pid >= 0);
+	if (pid == 0) {
+		close(CAST(int, lock.fd)); // the child must not inherit the parent's lock
+		Str args[] = { S("def"), S("waited") };
+		_exit(run_cmd(os, proj, args, ARRLEN(args)));
+	}
+	struct timespec pause = { .tv_sec = 0, .tv_nsec = 200000000 };
+	CHECK(nanosleep(&pause, NULL) == 0);
+	int state = 0;
+	CHECK(waitpid(pid, &state, WNOHANG) == 0); // still blocked in flock
+	CHECK(capture_empty(cap_out));
+	CHECK(err_ok(os_close(os, lock.fd)));
+	for (;;) {
+		pid_t w = waitpid(pid, &state, 0);
+		if (w < 0 && errno == EINTR) {
+			continue;
+		}
+		CHECK(w == pid);
+		break;
+	}
+	CHECK(WIFEXITED(state) && WEXITSTATUS(state) == 0);
+	CHECK(capture_has(cap_out, S("w.c:1:")));
+	CHECK(capture_empty(cap_err));
 }
 
 int
@@ -128,7 +742,7 @@ main(void)
 	CHECK(r.text.s == NULL);
 	r = os_mkdir(&os, a, dir);
 	CHECK(err_ok(r));
-	OsStat st = os_stat(&os, a, dir);
+	OsStat st = os_stat(&os, a, dir, 0);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_DIR);
 
@@ -138,7 +752,7 @@ main(void)
 	CHECK(r.code == OS_ERR_MISSING);
 	CHECK(r.text.s != NULL);
 	CHECK(r.text.len > 0);
-	CHECK(os_stat(&os, a, missing).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(&os, a, missing, 0).err.code == OS_ERR_MISSING);
 	CHECK(os_read_file(&os, &a, missing).err.code == OS_ERR_MISSING);
 	CHECK(os_create(&os, a, dir).err.code == OS_ERR_FAIL); // a directory
 
@@ -151,7 +765,7 @@ main(void)
 	OsFile back = os_read_file(&os, &a, file);
 	CHECK(err_ok(back.err));
 	check_str(back.text, hello);
-	st = os_stat(&os, a, file);
+	st = os_stat(&os, a, file, 0);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_FILE);
 	CHECK(st.size == 6);
@@ -211,11 +825,17 @@ main(void)
 	CHECK(!err_ok(huge.err));
 	CHECK(huge.err.text.len > 0);
 
-	// lstat: a symlink is an other, not what it points at
+	// no-follow sees the link itself; FOLLOW sees its regular-file target
 	CHECK(symlink("empty", cstr(link)) == 0);
-	st = os_stat(&os, a, link);
+	st = os_stat(&os, a, link, 0);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_OTHER);
+	st = os_stat(&os, a, link, OS_STAT_FOLLOW);
+	CHECK(err_ok(st.err));
+	CHECK(st.kind == OS_FILE);
+	// creation never follows the link, so its empty target is untouched
+	CHECK(!err_ok(os_create(&os, a, link).err));
+	CHECK(os_read_file(&os, &a, empty).text.len == 0);
 
 	// rename replaces the target and the source is gone
 	OsFd o = os_create(&os, a, other);
@@ -283,1206 +903,46 @@ main(void)
 		CHECK(!err_ok(sp.err));
 	}
 
-	// os_lock: busy then relock after close
+	// os_lock: close releases it, so the next acquisition succeeds
 	{
 		Arena s = fresh_arena();
 		Str lock_path = under(&s, "dir/lock");
 		OsLock l1 = os_lock(&os, s, lock_path);
 		CHECK(l1.code == OS_LOCK_OK);
-		OsLock l2 = os_lock(&os, s, lock_path);
-		CHECK(l2.code == OS_LOCK_BUSY);
 		CHECK(err_ok(os_close(&os, l1.fd)));
-		OsLock l3 = os_lock(&os, s, lock_path);
-		CHECK(l3.code == OS_LOCK_OK);
-		CHECK(err_ok(os_close(&os, l3.fd)));
+		OsLock l2 = os_lock(&os, s, lock_path);
+		CHECK(l2.code == OS_LOCK_OK);
+		CHECK(err_ok(os_close(&os, l2.fd)));
 		os_unlink(&os, s, lock_path);
 	}
 
-	// end-to-end sync
+	// the environment must have no say in where indexes live
 	{
-		char proj_c[ROOT_MAX + 32];
-		char proj_src_c[ROOT_MAX + 32];
-		char cache_c[ROOT_MAX + 32];
-		char a_c_path[ROOT_MAX + 64];
-		char b_h_path[ROOT_MAX + 64];
-		char note_path[ROOT_MAX + 64];
-		char outpath_c[ROOT_MAX + 64];
-		char hlerr_c[ROOT_MAX + 64];
-		snprintf(proj_c, sizeof(proj_c), "%s/proj", root);
-		snprintf(proj_src_c, sizeof(proj_src_c), "%s/proj/src", root);
-		snprintf(cache_c, sizeof(cache_c), "%s/cache", root);
-		snprintf(a_c_path, sizeof(a_c_path), "%s/proj/src/a.c", root);
-		snprintf(b_h_path, sizeof(b_h_path), "%s/proj/src/b.h", root);
-		snprintf(note_path, sizeof(note_path), "%s/proj/note.txt", root);
-
-		CHECK(mkdir(proj_c, 0700) == 0);
-		CHECK(mkdir(proj_src_c, 0700) == 0);
-		CHECK(mkdir(cache_c, 0700) == 0);
-		{
-			int fd = open(a_c_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, "int a;\n", 7) == 7);
-			close(fd);
-		}
-		{
-			const char bsrc[] =
-				"#define B 1\n"
-				"typedef struct Point { int x; } Point;\n"
-				"enum Color { RED, GREEN };\n";
-			int fd = open(b_h_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, bsrc, SIZEOF(bsrc) - 1) == SIZEOF(bsrc) - 1);
-			close(fd);
-		}
-		{
-			int fd = open(note_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, "ignore\n", 7) == 7);
-			close(fd);
-		}
-
-		Str proj = str_from_cstr(proj_c);
-		Str cache = str_from_cstr(cache_c);
-
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out.txt", root);
-		{
-			Arena s1 = fresh_arena();
-			Str proj1 = str_dup(&s1, proj);
-			Str cache1 = str_dup(&s1, cache);
-			AppCtx ctx = {0};
-			ctx.mem = s1;
-			ctx.cwd = proj1;
-			ctx.env.XDG_CACHE_HOME = cache1;
-			ctx.ncpu = 1;
-			Str args1[] = { S("sync"), S("--root"), proj1 };
-			ctx.args = args1;
-			ctx.nargs = ARRLEN(args1);
-
-			int saved = dup(1);
-			CHECK(saved >= 0);
-			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s1 = fresh_arena();
-			OsFile out1 = os_read_file(&os, &s1, str_from_cstr(outpath_c));
-			CHECK(err_ok(out1.err));
-			CHECK(str_index_str(out1.text, S("indexed src/a.c"), 0x0) >= 0);
-			CHECK(str_index_str(out1.text, S("indexed src/b.h"), 0x0) >= 0);
-			CHECK(str_index_str(out1.text, S("files=2 indexed=2"), 0x0) >= 0);
-		}
-		{
-			Arena s1 = fresh_arena();
-			Str proj1 = str_dup(&s1, proj);
-			Str cache1 = str_dup(&s1, cache);
-			Str index_dir = sync_index_dir(&s1, cache1, proj1);
-			Str seg_dir = path_join(&s1, index_dir, S("seg"));
-			OsListing segs = os_listing(&os, &s1, seg_dir);
-			CHECK(err_ok(segs.err));
-			Size seg_count = 0;
-			for (Size i = 0; i < segs.len; ++i) {
-				if (str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
-					seg_count++;
-				}
-			}
-			CHECK(seg_count == 2);
-		}
-		/* sync writes the cached highlight keywords too */
-		{
-			Arena s1 = fresh_arena();
-			Str proj1 = str_dup(&s1, proj);
-			Str cache1 = str_dup(&s1, cache);
-			Str index_dir = sync_index_dir(&s1, cache1, proj1);
-			Str hl_path = path_join(&s1, index_dir, S("highlight.vim"));
-			OsFile hl = os_read_file(&os, &s1, hl_path);
-			CHECK(err_ok(hl.err));
-			CHECK(str_index_str(hl.text, S("syn keyword dexterDefine B\n"), 0x0) >= 0);
-			CHECK(str_index_str(hl.text, S("syn keyword dexterType "), 0x0) >= 0);
-			CHECK(str_index_str(hl.text, S(" Point"), 0x0) >= 0);
-			CHECK(str_index_str(hl.text, S("syn keyword dexterConstant "), 0x0) >= 0);
-			CHECK(str_index_str(hl.text, S(" RED"), 0x0) >= 0);
-			CHECK(str_index_str(hl.text, S(" a\n"), 0x0) < 0);
-		}
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/hl.txt", root);
-		snprintf(hlerr_c, sizeof(hlerr_c), "%s/proj/hl.err", root);
-		{
-			Str args[] = { S("vim-highlight"), S("--root"), proj };
-			CHECK(run_cmd(&os, proj, cache, str_from_cstr(outpath_c),
-				str_from_cstr(hlerr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s1 = fresh_arena();
-			OsFile out = os_read_file(&os, &s1, str_from_cstr(outpath_c));
-			CHECK(err_ok(out.err));
-			Str proj1 = str_dup(&s1, proj);
-			Str cache1 = str_dup(&s1, cache);
-			Str index_dir = sync_index_dir(&s1, cache1, proj1);
-			Str hl_path = path_join(&s1, index_dir, S("highlight.vim"));
-			Str want = str_cat(&s1, hl_path, S("\n"));
-			check_str(out.text, want);
-		}
-
-		/* rerun -> skipped */
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out2.txt", root);
-		{
-			Arena s2 = fresh_arena();
-			Str proj2 = str_dup(&s2, proj);
-			Str cache2 = str_dup(&s2, cache);
-			AppCtx ctx2 = {0};
-			ctx2.mem = s2;
-			ctx2.cwd = proj2;
-			ctx2.env.XDG_CACHE_HOME = cache2;
-			ctx2.ncpu = 1;
-			Str args2[] = { S("sync"), S("--root"), proj2 };
-			ctx2.args = args2;
-			ctx2.nargs = ARRLEN(args2);
-			int saved = dup(1);
-			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx2);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s2 = fresh_arena();
-			OsFile out2 = os_read_file(&os, &s2, str_from_cstr(outpath_c));
-			CHECK(err_ok(out2.err));
-			CHECK(str_index_str(out2.text, S("skipped=2"), 0x0) >= 0);
-			CHECK(str_index_str(out2.text, S("indexed=0"), 0x0) >= 0);
-		}
-
-		/* a removed highlight cache is regenerated even when nothing changed */
-		{
-			Arena s2 = fresh_arena();
-			Str proj2 = str_dup(&s2, proj);
-			Str cache2 = str_dup(&s2, cache);
-			Str index_dir = sync_index_dir(&s2, cache2, proj2);
-			Str hl_path = path_join(&s2, index_dir, S("highlight.vim"));
-			CHECK(err_ok(os_unlink(&os, s2, hl_path)));
-		}
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out2b.txt", root);
-		{
-			Str args[] = { S("sync"), S("--root"), proj };
-			CHECK(run_cmd(&os, proj, cache, str_from_cstr(outpath_c),
-				str_from_cstr(hlerr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s2 = fresh_arena();
-			Str proj2 = str_dup(&s2, proj);
-			Str cache2 = str_dup(&s2, cache);
-			Str index_dir = sync_index_dir(&s2, cache2, proj2);
-			Str hl_path = path_join(&s2, index_dir, S("highlight.vim"));
-			OsStat hl = os_stat(&os, s2, hl_path);
-			CHECK(err_ok(hl.err));
-			CHECK(hl.kind == OS_FILE);
-			OsFile out = os_read_file(&os, &s2, str_from_cstr(outpath_c));
-			CHECK(err_ok(out.err));
-			CHECK(str_index_str(out.text, S("indexed=0"), 0x0) >= 0);
-		}
-
-		/* change a.c */
-		{
-			int fd = open(a_c_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, "int a = 1;\n", 11) == 11);
-			close(fd);
-		}
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out3.txt", root);
-		{
-			Arena s3 = fresh_arena();
-			Str proj3 = str_dup(&s3, proj);
-			Str cache3 = str_dup(&s3, cache);
-			AppCtx ctx3 = {0};
-			ctx3.mem = s3;
-			ctx3.cwd = proj3;
-			ctx3.env.XDG_CACHE_HOME = cache3;
-			ctx3.ncpu = 1;
-			Str args3[] = { S("sync"), S("--root"), proj3 };
-			ctx3.args = args3;
-			ctx3.nargs = ARRLEN(args3);
-			int saved = dup(1);
-			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx3);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s3 = fresh_arena();
-			OsFile out3 = os_read_file(&os, &s3, str_from_cstr(outpath_c));
-			CHECK(err_ok(out3.err));
-			CHECK(str_index_str(out3.text, S("indexed=1"), 0x0) >= 0);
-		}
-
-		/* remove b.h */
-		CHECK(unlink(b_h_path) == 0);
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out4.txt", root);
-		{
-			Arena s4 = fresh_arena();
-			Str proj4 = str_dup(&s4, proj);
-			Str cache4 = str_dup(&s4, cache);
-			AppCtx ctx4 = {0};
-			ctx4.mem = s4;
-			ctx4.cwd = proj4;
-			ctx4.env.XDG_CACHE_HOME = cache4;
-			ctx4.ncpu = 1;
-			Str args4[] = { S("sync"), S("--root"), proj4 };
-			ctx4.args = args4;
-			ctx4.nargs = ARRLEN(args4);
-			int saved = dup(1);
-			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx4);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s4 = fresh_arena();
-			OsFile out4 = os_read_file(&os, &s4, str_from_cstr(outpath_c));
-			CHECK(err_ok(out4.err));
-			CHECK(str_index_str(out4.text, S("removed=1"), 0x0) >= 0);
-		}
-		{
-			Arena s4 = fresh_arena();
-			Str proj4 = str_dup(&s4, proj);
-			Str cache4 = str_dup(&s4, cache);
-			Str index_dir = sync_index_dir(&s4, cache4, proj4);
-			Str seg_dir = path_join(&s4, index_dir, S("seg"));
-			OsListing segs2 = os_listing(&os, &s4, seg_dir);
-			CHECK(err_ok(segs2.err));
-			Size seg_count = 0;
-			for (Size i = 0; i < segs2.len; ++i) {
-				if (str_match(segs2.data[i].name, S(".seg"), STR_TAIL)) {
-					seg_count++;
-				}
-			}
-			CHECK(seg_count == 1);
-		}
-		/* a stale format marker wipes seg and rebuilds */
-		{
-			Arena s5 = fresh_arena();
-			Str proj5 = str_dup(&s5, proj);
-			Str cache5 = str_dup(&s5, cache);
-			Str index_dir = sync_index_dir(&s5, cache5, proj5);
-			Str fmt_path = path_join(&s5, index_dir, S("format"));
-			Str seg_dir5 = path_join(&s5, index_dir, S("seg"));
-			Str bogus = path_join(&s5, seg_dir5, S("BOGUSBOGUSBOGUS.seg"));
-			OsFd mf = os_create(&os, s5, fmt_path);
-			CHECK(err_ok(mf.err));
-			CHECK(err_ok(os_write(&os, mf.fd, S("0\n").s, 2)));
-			CHECK(err_ok(os_close(&os, mf.fd)));
-			OsFd bf = os_create(&os, s5, bogus);
-			CHECK(err_ok(bf.err));
-			CHECK(err_ok(os_write(&os, bf.fd, S("junk").s, 4)));
-			CHECK(err_ok(os_close(&os, bf.fd)));
-		}
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out5.txt", root);
-		{
-			Arena s5 = fresh_arena();
-			Str proj5 = str_dup(&s5, proj);
-			Str cache5 = str_dup(&s5, cache);
-			AppCtx ctx5 = {0};
-			ctx5.mem = s5;
-			ctx5.cwd = proj5;
-			ctx5.env.XDG_CACHE_HOME = cache5;
-			ctx5.ncpu = 1;
-			Str args5[] = { S("sync"), S("--root"), proj5 };
-			ctx5.args = args5;
-			ctx5.nargs = ARRLEN(args5);
-			int saved = dup(1);
-			CHECK(saved >= 0);
-			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx5);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s5 = fresh_arena();
-			OsFile out5 = os_read_file(&os, &s5, str_from_cstr(outpath_c));
-			CHECK(err_ok(out5.err));
-			CHECK(str_index_str(out5.text, S("files=1 indexed=1"), 0x0) >= 0);
-			Str proj5 = str_dup(&s5, proj);
-			Str cache5 = str_dup(&s5, cache);
-			Str index_dir = sync_index_dir(&s5, cache5, proj5);
-			Str seg_dir5 = path_join(&s5, index_dir, S("seg"));
-			Str bogus = path_join(&s5, seg_dir5, S("BOGUSBOGUSBOGUS.seg"));
-			CHECK(!err_ok(os_stat(&os, s5, bogus).err));
-			Str fmt_path = path_join(&s5, index_dir, S("format"));
-			OsFile fmt = os_read_file(&os, &s5, fmt_path);
-			CHECK(err_ok(fmt.err));
-			u8 hex[16];
-			CHECK(str_eq(fmt.text, hex_u64(hex, SEG_FORMAT)));
-		}
-
-		/* quiet */
-		snprintf(outpath_c, sizeof(outpath_c), "%s/proj/out6.txt", root);
-		{
-			Arena s6 = fresh_arena();
-			Str proj6 = str_dup(&s6, proj);
-			Str cache6 = str_dup(&s6, cache);
-			AppCtx ctx6 = {0};
-			ctx6.mem = s6;
-			ctx6.cwd = proj6;
-			ctx6.env.XDG_CACHE_HOME = cache6;
-			ctx6.ncpu = 1;
-			Str args6[] = { S("sync"), S("-q"), S("--root"), proj6 };
-			ctx6.args = args6;
-			ctx6.nargs = ARRLEN(args6);
-			int saved = dup(1);
-			int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx6);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s6 = fresh_arena();
-			OsFile out6 = os_read_file(&os, &s6, str_from_cstr(outpath_c));
-			CHECK(err_ok(out6.err));
-			CHECK(out6.text.len == 0);
-		}
-
-		/* deleted-but-tracked source: git ls-files still lists it */
-		{
-			char gproj_c[ROOT_MAX + 64];
-			char gcache_c[ROOT_MAX + 64];
-			char gsrc_c[ROOT_MAX + 64];
-			char ga_c[ROOT_MAX + 96];
-			snprintf(gproj_c, sizeof(gproj_c), "%s/gproj", root);
-			snprintf(gcache_c, sizeof(gcache_c), "%s/gcache", root);
-			snprintf(gsrc_c, sizeof(gsrc_c), "%s/gproj/src", root);
-			snprintf(ga_c, sizeof(ga_c), "%s/gproj/src/a.c", root);
-			CHECK(mkdir(gproj_c, 0700) == 0);
-			CHECK(mkdir(gsrc_c, 0700) == 0);
-			CHECK(mkdir(gcache_c, 0700) == 0);
-			{
-				int fd = open(ga_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-				CHECK(fd >= 0);
-				CHECK(write(fd, "int a;\n", 7) == 7);
-				close(fd);
-			}
-			{
-				Arena sg = fresh_arena();
-				Str argv0[] = { S("git"), S("-C"), str_from_cstr(gproj_c), S("init"), S("-q") };
-				OsSpawn sp = os_spawn(&os, &sg, argv0, ARRLEN(argv0));
-				CHECK(err_ok(sp.err) && sp.status == 0);
-				Str argv1[] = { S("git"), S("-C"), str_from_cstr(gproj_c), S("add"), S("src/a.c") };
-				sp = os_spawn(&os, &sg, argv1, ARRLEN(argv1));
-				CHECK(err_ok(sp.err) && sp.status == 0);
-			}
-
-			snprintf(outpath_c, sizeof(outpath_c), "%s/gproj/out1.txt", root);
-			{
-				Arena sg = fresh_arena();
-				Str gproj = str_dup(&sg, str_from_cstr(gproj_c));
-				Str gcache = str_dup(&sg, str_from_cstr(gcache_c));
-				AppCtx ctx = {0};
-				ctx.mem = sg; ctx.cwd = gproj; ctx.env.XDG_CACHE_HOME = gcache; ctx.ncpu = 1;
-				Str args[] = { S("sync"), S("--root"), gproj };
-				ctx.args = args; ctx.nargs = ARRLEN(args);
-				int saved = dup(1);
-				int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-				CHECK(outfd >= 0);
-				CHECK(dup2(outfd, 1) >= 0);
-				close(outfd);
-				int status = dexter_run(&os, &ctx);
-				fflush(stdout);
-				CHECK(dup2(saved, 1) >= 0);
-				close(saved);
-				CHECK(status == 0);
-			}
-
-			CHECK(unlink(ga_c) == 0);
-
-			snprintf(outpath_c, sizeof(outpath_c), "%s/gproj/out2.txt", root);
-			{
-				Arena sg = fresh_arena();
-				Str gproj = str_dup(&sg, str_from_cstr(gproj_c));
-				Str gcache = str_dup(&sg, str_from_cstr(gcache_c));
-				AppCtx ctx = {0};
-				ctx.mem = sg; ctx.cwd = gproj; ctx.env.XDG_CACHE_HOME = gcache; ctx.ncpu = 1;
-				Str args[] = { S("sync"), S("--root"), gproj };
-				ctx.args = args; ctx.nargs = ARRLEN(args);
-				int saved = dup(1);
-				int outfd = open(outpath_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-				CHECK(outfd >= 0);
-				CHECK(dup2(outfd, 1) >= 0);
-				close(outfd);
-				int status = dexter_run(&os, &ctx);
-				fflush(stdout);
-				CHECK(dup2(saved, 1) >= 0);
-				close(saved);
-				CHECK(status == 0);
-			}
-			{
-				Arena sg = fresh_arena();
-				OsFile out = os_read_file(&os, &sg, str_from_cstr(outpath_c));
-				CHECK(err_ok(out.err));
-				CHECK(str_index_str(out.text, S("errors=0"), 0x0) >= 0);
-				CHECK(str_index_str(out.text, S("removed=1"), 0x0) >= 0);
-
-				Str gproj = str_dup(&sg, str_from_cstr(gproj_c));
-				Str gcache = str_dup(&sg, str_from_cstr(gcache_c));
-				Str index_dir = sync_index_dir(&sg, gcache, gproj);
-				Str seg_dir = path_join(&sg, index_dir, S("seg"));
-				OsListing segs = os_listing(&os, &sg, seg_dir);
-				CHECK(err_ok(segs.err));
-				Size seg_count = 0;
-				for (Size i = 0; i < segs.len; ++i) {
-					if (str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
-						seg_count++;
-					}
-				}
-				CHECK(seg_count == 0);
-			}
-		}
+		Arena g = fresh_arena();
+		Str global = under(&g, "global");
+		Str cache = path_join(&g, global, S("xdg"));
+		Str home = path_join(&g, global, S("home"));
+		make_dir(global);
+		put(path_join(&g, global, S("sentinel")), S("keep\n"));
+		CHECK(setenv("XDG_CACHE_HOME", cstr(cache), 1) == 0);
+		CHECK(setenv("HOME", cstr(home), 1) == 0);
 	}
+	snprintf(cap_out, sizeof(cap_out), "%s/capture.out", root);
+	snprintf(cap_err, sizeof(cap_err), "%s/capture.err", root);
 
-	// end-to-end refs: a query reads the segments, answers and writes nothing
+	test_init(&os);
+	test_refresh(&os);
+	test_unreadable_source(&os);
+	test_symlink_and_git(&os);
+	test_blocking_wait(&os);
 	{
-		char rproj_c[ROOT_MAX + 32];
-		char rcache_c[ROOT_MAX + 32];
-		char rcache2_c[ROOT_MAX + 32];
-		char rmain_c[ROOT_MAX + 64];
-		char rextra_c[ROOT_MAX + 64];
-		char rout_c[ROOT_MAX + 64];
-		char rerr_c[ROOT_MAX + 64];
-		char rooteq_c[ROOT_MAX + 64];
-		snprintf(rproj_c, sizeof(rproj_c), "%s/rproj", root);
-		snprintf(rcache_c, sizeof(rcache_c), "%s/rcache", root);
-		snprintf(rcache2_c, sizeof(rcache2_c), "%s/rcache2", root);
-		snprintf(rmain_c, sizeof(rmain_c), "%s/rproj/main.c", root);
-		snprintf(rextra_c, sizeof(rextra_c), "%s/rproj/extra.c", root);
-		snprintf(rooteq_c, sizeof(rooteq_c), "--root=%s", rproj_c);
-		CHECK(mkdir(rproj_c, 0700) == 0);
-		CHECK(mkdir(rcache_c, 0700) == 0);
-		CHECK(mkdir(rcache2_c, 0700) == 0);
-		{
-			const char src[] =
-				"static int add(int x, int y) { return x + y; }\n"
-				"int main(void) { return add(1, 2); }\n";
-			int fd = open(rmain_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, src, SIZEOF(src) - 1) == SIZEOF(src) - 1);
-			close(fd);
-		}
-		{
-			const char src[] =
-				"int add(int x, int y);\n"
-				"int twice(int x) { return add(x, x); }\n"
-				"int proto_only(int y);\n"
-				"int never_called(void) { return 0; }\n"
-				"#define ADD(a, b) ((a) + (b))\n"
-				"int use_it(int x, int y) { return ADD(x, y); }\n";
-			int fd = open(rextra_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, src, SIZEOF(src) - 1) == SIZEOF(src) - 1);
-			close(fd);
-		}
-		Str rproj = str_from_cstr(rproj_c);
-		Str rcache = str_from_cstr(rcache_c);
-		Str rcache2 = str_from_cstr(rcache2_c); // empty: no index under any root
-
-		/* sync it, then drop the lock: refs must not recreate it */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/out.txt", root);
-		{
-			Arena s1 = fresh_arena();
-			Str proj1 = str_dup(&s1, rproj);
-			Str cache1 = str_dup(&s1, rcache);
-			AppCtx ctx = {0};
-			ctx.mem = s1;
-			ctx.cwd = proj1;
-			ctx.env.XDG_CACHE_HOME = cache1;
-			ctx.ncpu = 1;
-			Str args1[] = { S("sync"), S("--root"), proj1 };
-			ctx.args = args1;
-			ctx.nargs = ARRLEN(args1);
-			int saved = dup(1);
-			CHECK(saved >= 0);
-			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s1 = fresh_arena();
-			Str cache1 = str_dup(&s1, rcache);
-			Str proj1 = str_dup(&s1, rproj);
-			Str index_dir = sync_index_dir(&s1, cache1, proj1);
-			Str lock_path = path_join(&s1, index_dir, S("lock"));
-			CHECK(err_ok(os_unlink(&os, s1, lock_path)));
-		}
-
-		/* both the definition and the call, absolute and in listing order */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/refs.txt", root);
-		{
-			Arena s2 = fresh_arena();
-			Str cwd2 = str_dup(&s2, rproj);
-			Str cache2 = str_dup(&s2, rcache);
-			AppCtx ctx = {0};
-			ctx.mem = s2;
-			ctx.cwd = cwd2; // no .git above the temp dir: the root falls back to the cwd
-			ctx.env.XDG_CACHE_HOME = cache2;
-			ctx.ncpu = 1;
-			Str args2[] = { S("refs"), S("add") };
-			ctx.args = args2;
-			ctx.nargs = ARRLEN(args2);
-			int saved = dup(1);
-			CHECK(saved >= 0);
-			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s2 = fresh_arena();
-			OsFile hits = os_read_file(&os, &s2, str_from_cstr(rout_c));
-			CHECK(err_ok(hits.err));
-			char want_c[ROOT_MAX + 64];
-			snprintf(want_c, sizeof(want_c), "%s/rproj/main.c:1:", root);
-			CHECK(str_index_str(hits.text, str_from_cstr(want_c), 0x0) >= 0);
-			CHECK(str_index_str(hits.text,
-				S("static int add(int x, int y) { return x + y; }"), 0x0) >= 0);
-			snprintf(want_c, sizeof(want_c), "%s/rproj/main.c:2:", root);
-			CHECK(str_index_str(hits.text, str_from_cstr(want_c), 0x0) >= 0);
-			CHECK(str_index_str(hits.text,
-				S("int main(void) { return add(1, 2); }"), 0x0) >= 0);
-			Str cache2 = str_dup(&s2, rcache);
-			Str proj2 = str_dup(&s2, rproj);
-			Str index_dir = sync_index_dir(&s2, cache2, proj2);
-			Str lock_path = path_join(&s2, index_dir, S("lock"));
-			CHECK(!err_ok(os_stat(&os, s2, lock_path).err));
-		}
-
-		/* no such name: an empty result is not an error */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/none.txt", root);
-		{
-			Arena s3 = fresh_arena();
-			Str cwd3 = str_dup(&s3, rproj);
-			Str cache3 = str_dup(&s3, rcache);
-			AppCtx ctx = {0};
-			ctx.mem = s3;
-			ctx.cwd = cwd3;
-			ctx.env.XDG_CACHE_HOME = cache3;
-			ctx.ncpu = 1;
-			Str args3[] = { S("refs"), S("nosuchname") };
-			ctx.args = args3;
-			ctx.nargs = ARRLEN(args3);
-			int saved = dup(1);
-			CHECK(saved >= 0);
-			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx);
-			fflush(stdout);
-			CHECK(dup2(saved, 1) >= 0);
-			close(saved);
-			CHECK(status == 0);
-		}
-		{
-			Arena s3 = fresh_arena();
-			OsFile no_hits = os_read_file(&os, &s3, str_from_cstr(rout_c));
-			CHECK(err_ok(no_hits.err));
-			CHECK(no_hits.text.len == 0);
-		}
-
-		/* def is definitions only, callers call sites only: the same read path as
-		   refs, over the record's attribute byte */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/def.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/def.err", root);
-		{
-			Str args[] = { S("def"), S("add") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(line_count(got.text) == 1); // the definition, not the prototype
-			CHECK(str_index_str(got.text, S("main.c:1:"), 0x0) >= 0);
-			CHECK(str_index_str(got.text,
-				S("static int add(int x, int y) { return x + y; }"), 0x0) >= 0);
-			CHECK(str_index_str(got.text, S("extra.c"), 0x0) < 0);
-			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(note.text.len == 0);
-		}
-
-		/* callers: the two call sites, not the definition and not the prototype */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/callers.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/callers.err", root);
-		{
-			Str args[] = { S("callers"), S("add") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(line_count(got.text) == 2);
-			CHECK(str_index_str(got.text, S("main.c:2:"), 0x0) >= 0);
-			CHECK(str_index_str(got.text, S("extra.c:2:"), 0x0) >= 0);
-			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(note.text.len == 0);
-		}
-
-		/* refs still lists every occurrence: definition, prototype and calls */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/all.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/all.err", root);
-		{
-			Str args[] = { S("refs"), S("add") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(line_count(got.text) == 4);
-			CHECK(str_index_str(got.text, S("extra.c:1:"), 0x0) >= 0);
-			CHECK(str_index_str(got.text, S("main.c:2:"), 0x0) >= 0);
-			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(note.text.len == 0);
-		}
-
-		/* only declared, and defined but never called: an empty answer, exit 0 */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/decl.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/decl.err", root);
-		{
-			Str d[] = { S("def"), S("proto_only") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), d, ARRLEN(d)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(got.text.len == 0);
-			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(note.text.len == 0);
-		}
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/uncalled.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/uncalled.err", root);
-		{
-			Str c[] = { S("callers"), S("never_called") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), c, ARRLEN(c)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(got.text.len == 0);
-			OsFile note = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(note.text.len == 0);
-		}
-
-		/* --root reaches an index the cwd walk-up cannot, and without it the
-		   query still says there is no index */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/root.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/root.err", root);
-		{
-			Str args[] = { S("refs"), S("--root"), rproj, S("add") };
-			CHECK(run_cmd(&os, str_from_cstr(root), rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(str_index_str(got.text, S("main.c:1:"), 0x0) >= 0);
-		}
-		/* the other two spellings of the option: --root=DIR, and `--` ending the
-		   options so a NAME that looks like one is still a NAME */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/rooteq.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/rooteq.err", root);
-		{
-			Str args[] = { S("refs"), str_from_cstr(rooteq_c), S("add") };
-			CHECK(run_cmd(&os, str_from_cstr(root), rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(str_index_str(got.text, S("main.c:1:"), 0x0) >= 0);
-		}
-		{
-			Str args[] = { S("def"), S("--"), S("add") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rout_c));
-			CHECK(err_ok(got.err));
-			CHECK(line_count(got.text) == 1);
-		}
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/noroot.err", root);
-		{
-			Str args[] = { S("def"), S("add") };
-			CHECK(run_cmd(&os, str_from_cstr(root), rcache2, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 1);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile got = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(err_ok(got.err));
-			CHECK(str_index_str(got.text, S("dexter: no index for "), 0x0) >= 0);
-		}
-
-		/* an unknown option and an extra argument: exit 2 and say why */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/opt.out", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/opt.err", root);
-		{
-			Str bad[] = { S("refs"), S("--bogus"), S("add") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), bad, ARRLEN(bad)) == 2);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(err_ok(msg.err));
-			check_str(msg.text, S("dexter: option `--bogus`: unknown flag\n"));
-		}
-		{
-			Str extra[] = { S("callers"), S("add"), S("extra") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), extra, ARRLEN(extra)) == 2);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(err_ok(msg.err));
-			check_str(msg.text, S("dexter: callers needs one NAME\n"));
-		}
-		{
-			Str bare[] = { S("refs"), S("add"), S("--root") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), bare, ARRLEN(bare)) == 2);
-			Arena s = fresh_arena();
-			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(err_ok(msg.err));
-			check_str(msg.text, S("dexter: refs needs one NAME\n"));
-		}
-		{
-			Str novalue[] = { S("refs"), S("--root") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), novalue, ARRLEN(novalue)) == 2);
-			Arena s = fresh_arena();
-			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(err_ok(msg.err));
-			check_str(msg.text, S("dexter: option `--root`: requires an argument\n"));
-		}
-
-		/* a damaged segment: one out-of-date line on stderr, no hits, exit 0 */
-		{
-			Arena s = fresh_arena();
-			Str cache1 = str_dup(&s, rcache);
-			Str proj1 = str_dup(&s, rproj);
-			Str index_dir = sync_index_dir(&s, cache1, proj1);
-			Str seg_dir = path_join(&s, index_dir, S("seg"));
-			OsListing segs = os_listing(&os, &s, seg_dir);
-			CHECK(err_ok(segs.err));
-			// damage only main.c's segment: the first record's attr byte outside
-			// the attribute set, its name table intact
-			bool damaged = false;
-			for (Size i = 0; i < segs.len; ++i) {
-				if (!str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
-					continue;
-				}
-				Arena tmp = s;
-				Str seg_path = path_join(&tmp, seg_dir, segs.data[i].name);
-				OsFile seg = os_read_file(&os, &tmp, seg_path);
-				CHECK(err_ok(seg.err));
-				SegHead h = segment_head(seg.text);
-				CHECK(h.ok);
-				if (!str_eq(h.path, S("main.c"))) {
-					continue;
-				}
-				Size recs = SEG_HEADER_LEN + h.path.len + h.names_bytes
-					+ CAST(Size, h.name_count) * SIZEOF(i32);
-				CHECK(h.rec_count > 0 && recs + SEG_REC_LEN <= seg.text.len);
-				seg.text.s[recs + 11] = 8;
-				{
-					int fd = open(cstr(seg_path), O_WRONLY | O_TRUNC | O_CLOEXEC);
-					CHECK(fd >= 0);
-					CHECK(write(fd, seg.text.s, CAST(size_t, seg.text.len)) == seg.text.len);
-					close(fd);
-				}
-				damaged = true;
-			}
-			CHECK(damaged);
-		}
-		/* an attr outside the set makes its segment unusable, not a silent miss:
-		   main.c drops out whole while extra.c still answers */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/badattr.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/badattr.err", root);
-		{
-			Str args[] = { S("refs"), S("add") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-			Arena s5 = fresh_arena();
-			OsFile hits = os_read_file(&os, &s5, str_from_cstr(rout_c));
-			CHECK(err_ok(hits.err));
-			CHECK(line_count(hits.text) == 2); // only extra.c's two hits
-			CHECK(str_index_str(hits.text, S("main.c"), 0x0) < 0);
-			OsFile note = os_read_file(&os, &s5, str_from_cstr(rerr_c));
-			CHECK(err_ok(note.err));
-			check_str(note.text, S("dexter: index out of date (run dexter sync)\n"));
-		}
-
-		/* and a name table whose offsets all point outside the blob */
-		{
-			Arena s = fresh_arena();
-			Str cache1 = str_dup(&s, rcache);
-			Str proj1 = str_dup(&s, rproj);
-			Str index_dir = sync_index_dir(&s, cache1, proj1);
-			Str seg_dir = path_join(&s, index_dir, S("seg"));
-			OsListing segs = os_listing(&os, &s, seg_dir);
-			CHECK(err_ok(segs.err));
-			bool damaged = false;
-			for (Size i = 0; i < segs.len; ++i) {
-				if (!str_match(segs.data[i].name, S(".seg"), STR_TAIL)) {
-					continue;
-				}
-				Arena tmp = s;
-				Str seg_path = path_join(&tmp, seg_dir, segs.data[i].name);
-				OsFile seg = os_read_file(&os, &tmp, seg_path);
-				CHECK(err_ok(seg.err));
-				SegHead h = segment_head(seg.text);
-				CHECK(h.ok);
-				if (!str_eq(h.path, S("extra.c"))) { // where proto_only lives
-					continue;
-				}
-				Size off = SEG_HEADER_LEN + h.path.len + h.names_bytes;
-				Size n = CAST(Size, h.name_count) * SIZEOF(i32);
-				CHECK(off + n <= seg.text.len);
-				for (Size j = 0; j < n; ++j) {
-					seg.text.s[off + j] = 0xff;
-				}
-				{
-					int fd = open(cstr(seg_path), O_WRONLY | O_TRUNC | O_CLOEXEC);
-					CHECK(fd >= 0);
-					CHECK(write(fd, seg.text.s, CAST(size_t, seg.text.len)) == seg.text.len);
-					close(fd);
-				}
-				damaged = true;
-			}
-			CHECK(damaged);
-		}
-		/* the damaged segment answers nothing and says why, exit 0 */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/damaged.txt", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/rproj/damaged.err", root);
-		{
-			Str args[] = { S("refs"), S("proto_only") };
-			CHECK(run_cmd(&os, rproj, rcache, str_from_cstr(rout_c),
-				str_from_cstr(rerr_c), args, ARRLEN(args)) == 0);
-			Arena s5 = fresh_arena();
-			OsFile hits = os_read_file(&os, &s5, str_from_cstr(rout_c));
-			CHECK(err_ok(hits.err));
-			CHECK(hits.text.len == 0);
-			OsFile note = os_read_file(&os, &s5, str_from_cstr(rerr_c));
-			CHECK(err_ok(note.err));
-			check_str(note.text, S("dexter: index out of date (run dexter sync)\n"));
-		}
-
-		/* no index at all: exit 1, and the message says what to run */
-		{
-			char nproj_c[ROOT_MAX + 32];
-			char ncache_c[ROOT_MAX + 32];
-			snprintf(nproj_c, sizeof(nproj_c), "%s/nproj", root);
-			snprintf(ncache_c, sizeof(ncache_c), "%s/ncache", root);
-			CHECK(mkdir(nproj_c, 0700) == 0);
-			CHECK(mkdir(ncache_c, 0700) == 0);
-			snprintf(rout_c, sizeof(rout_c), "%s/nproj/out.txt", root);
-			snprintf(rerr_c, sizeof(rerr_c), "%s/nproj/err.txt", root);
-			Arena s6 = fresh_arena();
-			Str cwd6 = str_dup(&s6, str_from_cstr(nproj_c));
-			Str cache6 = str_dup(&s6, str_from_cstr(ncache_c));
-			AppCtx ctx = {0};
-			ctx.mem = s6;
-			ctx.cwd = cwd6;
-			ctx.env.XDG_CACHE_HOME = cache6;
-			ctx.ncpu = 1;
-			Str args6[] = { S("refs"), S("add") };
-			ctx.args = args6;
-			ctx.nargs = ARRLEN(args6);
-			capture2(str_dup(&s6, str_from_cstr(rout_c)), str_dup(&s6, str_from_cstr(rerr_c)));
-			CHECK(dexter_run(&os, &ctx) == 1);
-			capture_end();
-			Arena s7 = fresh_arena();
-			OsFile msg = os_read_file(&os, &s7, str_from_cstr(rerr_c));
-			CHECK(err_ok(msg.err));
-			CHECK(str_index_str(msg.text, S("dexter: no index for "), 0x0) >= 0);
-
-			/* vim-highlight without an index: exit 1, empty stdout */
-			snprintf(rout_c, sizeof(rout_c), "%s/nproj/hl.txt", root);
-			snprintf(rerr_c, sizeof(rerr_c), "%s/nproj/hl.err", root);
-			{
-				Str args[] = { S("vim-highlight"), S("--root"), str_from_cstr(nproj_c) };
-				CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(ncache_c),
-					str_from_cstr(rout_c), str_from_cstr(rerr_c), args, ARRLEN(args)) == 1);
-			}
-			{
-				Arena s8 = fresh_arena();
-				OsFile out = os_read_file(&os, &s8, str_from_cstr(rout_c));
-				CHECK(err_ok(out.err));
-				CHECK(out.text.len == 0);
-				OsFile msg2 = os_read_file(&os, &s8, str_from_cstr(rerr_c));
-				CHECK(err_ok(msg2.err));
-				CHECK(str_index_str(msg2.text, S("dexter: no index for "), 0x0) >= 0);
-			}
-		}
-
-		/* no NAME: exit 2 with its message on stderr, both captured here */
-		snprintf(rout_c, sizeof(rout_c), "%s/rproj/usage.txt", root);
-		{
-			Arena s4 = fresh_arena();
-			AppCtx ctx = {0};
-			ctx.mem = s4;
-			ctx.env.XDG_CACHE_HOME = rcache;
-			ctx.ncpu = 1;
-			Str args4[] = { S("refs") };
-			ctx.args = args4;
-			ctx.nargs = ARRLEN(args4);
-			int saved_out = dup(1);
-			int saved_err = dup(2);
-			CHECK(saved_out >= 0 && saved_err >= 0);
-			int outfd = open(rout_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(outfd >= 0);
-			CHECK(dup2(outfd, 1) >= 0);
-			CHECK(dup2(outfd, 2) >= 0);
-			close(outfd);
-			int status = dexter_run(&os, &ctx);
-			fflush(stdout);
-			fflush(stderr);
-			CHECK(dup2(saved_out, 1) >= 0);
-			CHECK(dup2(saved_err, 2) >= 0);
-			close(saved_out);
-			close(saved_err);
-			CHECK(status == 2);
-		}
-		{
-			Arena s4 = fresh_arena();
-			OsFile msg = os_read_file(&os, &s4, str_from_cstr(rout_c));
-			CHECK(err_ok(msg.err));
-			check_str(msg.text, S("dexter: refs needs one NAME\n"));
-		}
-	}
-
-
-	// relative cache base is a hard error
-	{
-		char rproj_c[ROOT_MAX + 32];
-		char rout_c[ROOT_MAX + 64];
-		char rerr_c[ROOT_MAX + 64];
-		snprintf(rproj_c, sizeof(rproj_c), "%s/relcacheproj", root);
-		snprintf(rout_c, sizeof(rout_c), "%s/relcache.out", root);
-		snprintf(rerr_c, sizeof(rerr_c), "%s/relcache.err", root);
-		CHECK(mkdir(rproj_c, 0700) == 0);
-		{
-			Str args[] = { S("sync"), S("--root"), str_from_cstr(rproj_c) };
-			CHECK(run_cmd(&os, str_from_cstr(rproj_c), S("relcache"),
-				str_from_cstr(rout_c), str_from_cstr(rerr_c), args, ARRLEN(args)) == 1);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(err_ok(msg.err));
-			check_str(msg.text, S("dexter: cache directory must be an absolute path\n"));
-		}
-		{
-			Arena s = fresh_arena();
-			AppCtx ctx = {0};
-			ctx.mem = s;
-			ctx.cwd = str_dup(&s, str_from_cstr(rproj_c));
-			ctx.env.HOME = S("relhome");
-			ctx.ncpu = 1;
-			Str args[] = { S("sync"), S("--root"), str_dup(&s, str_from_cstr(rproj_c)) };
-			ctx.args = args;
-			ctx.nargs = ARRLEN(args);
-			capture2(str_dup(&s, str_from_cstr(rout_c)), str_dup(&s, str_from_cstr(rerr_c)));
-			CHECK(dexter_run(&os, &ctx) == 1);
-			capture_end();
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile msg = os_read_file(&os, &s, str_from_cstr(rerr_c));
-			CHECK(err_ok(msg.err));
-			check_str(msg.text, S("dexter: cache directory must be an absolute path\n"));
-		}
-		rmdir(rproj_c);
-	}
-
-	// --path: walk-up start (file or dir), --root wins
-	{
-		char pproj_c[ROOT_MAX + 32];
-		char psrc_c[ROOT_MAX + 64];
-		char pfile_c[ROOT_MAX + 96];
-		char pother_c[ROOT_MAX + 32];
-		char pother_file_c[ROOT_MAX + 64];
-		char pcache_c[ROOT_MAX + 32];
-		char pout_c[ROOT_MAX + 64];
-		char perr_c[ROOT_MAX + 64];
-		snprintf(pproj_c, sizeof(pproj_c), "%s/pproj", root);
-		snprintf(psrc_c, sizeof(psrc_c), "%s/pproj/src", root);
-		snprintf(pfile_c, sizeof(pfile_c), "%s/pproj/src/a.c", root);
-		snprintf(pother_c, sizeof(pother_c), "%s/pother", root);
-		snprintf(pother_file_c, sizeof(pother_file_c), "%s/pother/b.c", root);
-		snprintf(pcache_c, sizeof(pcache_c), "%s/pcache", root);
-		snprintf(pout_c, sizeof(pout_c), "%s/ppath.out", root);
-		snprintf(perr_c, sizeof(perr_c), "%s/ppath.err", root);
-		CHECK(mkdir(pproj_c, 0700) == 0);
-		CHECK(mkdir(psrc_c, 0700) == 0);
-		CHECK(mkdir(pother_c, 0700) == 0);
-		CHECK(mkdir(pcache_c, 0700) == 0);
-		{
-			char git_c[ROOT_MAX + 64];
-			snprintf(git_c, sizeof(git_c), "%s/pproj/.git", root);
-			CHECK(mkdir(git_c, 0700) == 0);
-		}
-		{
-			int fd = open(pfile_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, "int foo(void) { return 0; }\n", 28) == 28);
-			close(fd);
-		}
-		{
-			int fd = open(pother_file_c, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-			CHECK(fd >= 0);
-			CHECK(write(fd, "int bar(void) { return 1; }\n", 28) == 28);
-			close(fd);
-		}
-
-		/* --path <file> discovers root by walking up from file's parent */
-		{
-			Str args[] = { S("sync"), S("--path"), str_from_cstr(pfile_c) };
-			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
-				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
-			CHECK(err_ok(out.err));
-			CHECK(str_index_str(out.text, S("files=1 indexed=1"), 0x0) >= 0);
-		}
-		{
-			Str args[] = { S("refs"), S("--path"), str_from_cstr(pfile_c), S("foo") };
-			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
-				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
-			CHECK(err_ok(out.err));
-			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
-		}
-
-		/* --path <dir> works */
-		{
-			Str args[] = { S("refs"), S("--path"), str_from_cstr(psrc_c), S("foo") };
-			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
-				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
-			CHECK(err_ok(out.err));
-			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
-		}
-
-		/* relative --path resolved against cwd */
-		{
-			Str args[] = { S("refs"), S("--path"), S("src/a.c"), S("foo") };
-			CHECK(run_cmd(&os, str_from_cstr(pproj_c), str_from_cstr(pcache_c),
-				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
-			CHECK(err_ok(out.err));
-			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
-		}
-
-		/* --root wins over --path */
-		{
-			Str args[] = { S("refs"), S("--root"), str_from_cstr(pproj_c),
-				S("--path"), str_from_cstr(pother_file_c), S("foo") };
-			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
-				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
-			CHECK(err_ok(out.err));
-			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
-			CHECK(str_index_str(out.text, S("pother"), 0x0) < 0);
-		}
-
-		/* missing file falls back to parent dir walk-up */
-		{
-			char missing_c[ROOT_MAX + 96];
-			snprintf(missing_c, sizeof(missing_c), "%s/pproj/src/nope.c", root);
-			Str args[] = { S("refs"), S("--path"), str_from_cstr(missing_c), S("foo") };
-			CHECK(run_cmd(&os, str_from_cstr(root), str_from_cstr(pcache_c),
-				str_from_cstr(pout_c), str_from_cstr(perr_c), args, ARRLEN(args)) == 0);
-		}
-		{
-			Arena s = fresh_arena();
-			OsFile out = os_read_file(&os, &s, str_from_cstr(pout_c));
-			CHECK(err_ok(out.err));
-			CHECK(str_index_str(out.text, S("src/a.c:1:"), 0x0) >= 0);
-		}
-
-		{
-			char git_c[ROOT_MAX + 64];
-			snprintf(git_c, sizeof(git_c), "%s/pproj/.git", root);
-			rmdir(git_c);
-		}
-		os_unlink(&os, a, str_from_cstr(pfile_c));
-		os_unlink(&os, a, str_from_cstr(pother_file_c));
-		rmdir(psrc_c);
-		rmdir(pproj_c);
-		rmdir(pother_c);
-		/* pcache_c may contain index files; leave for temp-root cleanup */
-		(void)pcache_c;
+		Arena g = fresh_arena();
+		Str global = under(&g, "global");
+		CHECK(os_stat(&os, g, path_join(&g, global, S("dexter")), 0).err.code == OS_ERR_MISSING);
+		CHECK(os_stat(&os, g, path_join(&g, global, S("xdg")), 0).err.code == OS_ERR_MISSING);
+		CHECK(os_stat(&os, g, path_join(&g, global, S("home")), 0).err.code == OS_ERR_MISSING);
+		OsFile sentinel = os_read_file(&os, &g, path_join(&g, global, S("sentinel")));
+		CHECK(err_ok(sentinel.err) && str_eq(sentinel.text, S("keep\n")));
 	}
 
 	// clean up what the cases made, then the directory itself
