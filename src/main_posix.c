@@ -115,7 +115,7 @@ os_read_file(Os *os, Arena *a, Str path)
 			continue;
 		}
 		if (n <= 0) {
-			ret.err = err_fail(S("cannot read the file")); // an error, or a file that shrank
+			ret.err = n < 0 ? err_of(errno) : err_fail(S("cannot read the file")); // an error, or a file that shrank
 			break;
 		}
 		cur += n;
