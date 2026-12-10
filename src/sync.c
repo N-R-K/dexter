@@ -59,7 +59,7 @@ sync_init_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg)
 		ret.err = err_fail(S("cannot resolve ROOT: current directory is unknown"));
 		return ret;
 	}
-	OsStat st = os_stat(os, *a, canon, OS_STAT_FOLLOW);
+	OsStat st = os_stat(os, canon, OS_STAT_FOLLOW, *a);
 	if (!err_ok(st.err)) {
 		ret.err = st.err;
 		return ret;
@@ -87,7 +87,7 @@ sync_find(Os *os, Arena *a, AppCtx *ctx, Str path_arg)
 			ret.err = err_fail(S("cannot resolve --path"));
 			return ret;
 		}
-		OsStat st = os_stat(os, *a, canon, 0);
+		OsStat st = os_stat(os, canon, 0, *a);
 		if (err_ok(st.err) && st.kind == OS_DIR) {
 			start = canon;
 		} else {
@@ -102,7 +102,7 @@ sync_find(Os *os, Arena *a, AppCtx *ctx, Str path_arg)
 	for (;;) {
 		Arena tmp = *a;
 		Str marker = path_join(&tmp, cur, S(".dexter"));
-		OsStat st = os_stat(os, tmp, marker, 0);
+		OsStat st = os_stat(os, marker, 0, tmp);
 		if (err_ok(st.err)) {
 			ret.root = cur;
 			ret.index = path_join(a, cur, S(".dexter"));
@@ -123,24 +123,24 @@ sync_find(Os *os, Arena *a, AppCtx *ctx, Str path_arg)
 }
 
 static OsError
-sync_ensure(Os *os, Arena scratch, Str index)
+sync_ensure(Os *os, Str index, Arena scratch)
 {
-	OsStat st = os_stat(os, scratch, index, 0);
+	OsStat st = os_stat(os, index, 0, scratch);
 	if (!err_ok(st.err) && st.err.code != OS_ERR_MISSING) {
 		return st.err;
 	}
 	if (st.err.code == OS_ERR_MISSING) {
-		OsError err = os_mkdir(os, scratch, index);
+		OsError err = os_mkdir(os, index, scratch);
 		if (!err_ok(err)) {
 			return err;
 		}
 	}
 	Str seg_dir = path_join(&scratch, index, S("seg"));
-	return os_mkdir(os, scratch, seg_dir);
+	return os_mkdir(os, seg_dir, scratch);
 }
 
 static FormatRes
-sync_format(Os *os, Arena scratch, Str index)
+sync_format(Os *os, Str index, Arena scratch)
 {
 	Str seg_dir = path_join(&scratch, index, S("seg"));
 	Str fmt_path = path_join(&scratch, index, S("format"));
@@ -158,9 +158,9 @@ sync_format(Os *os, Arena scratch, Str index)
 	for (Size i = 0; i < ls.len; ++i) {
 		Arena tmp = scratch;
 		Str p = path_join(&tmp, seg_dir, ls.data[i].name);
-		(void)os_unlink(os, tmp, p); // a directory in seg fails and stays
+		(void)os_unlink(os, p, tmp); // a directory in seg fails and stays
 	}
-	OsFd fd = os_create(os, scratch, fmt_path);
+	OsFd fd = os_create(os, fmt_path, scratch);
 	if (!err_ok(fd.err)) {
 		return (FormatRes){ .reset = true, .err = fd.err };
 	}
@@ -291,7 +291,7 @@ segment_data_ok(Str bytes, SegHead h)
 }
 
 static bool
-sync_current(Os *os, Arena scratch, Str seg_path, Str rel, i64 size, i64 mtime_ns)
+sync_current(Os *os, Str seg_path, Str rel, i64 size, i64 mtime_ns, Arena scratch)
 {
 	/* TODO: read only the header once a raw read/pread seam exists */
 	OsFile seg = os_read_file(os, &scratch, seg_path);
@@ -319,7 +319,7 @@ sync_current(Os *os, Arena scratch, Str seg_path, Str rel, i64 size, i64 mtime_n
 // init can skip discovery only when the local layout and every cached segment
 // are usable; anything incomplete takes the ordinary repair path
 static bool
-sync_layout_current(Os *os, Arena scratch, Str index)
+sync_layout_current(Os *os, Str index, Arena scratch)
 {
 	Str fmt_path = path_join(&scratch, index, S("format"));
 	OsFile fmt = os_read_file(os, &scratch, fmt_path);
@@ -328,7 +328,7 @@ sync_layout_current(Os *os, Arena scratch, Str index)
 		return false;
 	}
 	Str hl_path = path_join(&scratch, index, S("highlight.vim"));
-	OsStat hl = os_stat(os, scratch, hl_path, 0);
+	OsStat hl = os_stat(os, hl_path, 0, scratch);
 	if (!err_ok(hl.err) || hl.kind != OS_FILE) {
 		return false;
 	}
@@ -353,7 +353,7 @@ sync_layout_current(Os *os, Arena scratch, Str index)
 }
 
 static OsError
-sync_store(Os *os, Arena scratch, Str seg_path, Str rel, Str src, i64 size, i64 mtime_ns)
+sync_store(Os *os, Str seg_path, Str rel, Str src, i64 size, i64 mtime_ns, Arena scratch)
 {
 	Parsed parsed = parse_source(os, &scratch, rel, src);
 	SegMeta meta = {0};
@@ -364,30 +364,30 @@ sync_store(Os *os, Arena scratch, Str seg_path, Str rel, Str src, i64 size, i64 
 	meta.path_hash = str_hash(rel);
 
 	Str tmp = str_cat(&scratch, seg_path, S(".tmp"));
-	OsFd fd = os_create(os, scratch, tmp);
+	OsFd fd = os_create(os, tmp, scratch);
 	if (!err_ok(fd.err)) {
 		return fd.err;
 	}
-	OsError err = segment_write(os, scratch, fd.fd, parsed, meta);
+	OsError err = segment_write(os, fd.fd, parsed, meta, scratch);
 	OsError close_err = os_close(os, fd.fd);
 	if (!err_ok(err)) {
-		(void)os_unlink(os, scratch, tmp);
+		(void)os_unlink(os, tmp, scratch);
 		return err;
 	}
 	if (!err_ok(close_err)) {
-		(void)os_unlink(os, scratch, tmp);
+		(void)os_unlink(os, tmp, scratch);
 		return close_err;
 	}
-	OsError rn = os_rename(os, scratch, tmp, seg_path);
+	OsError rn = os_rename(os, tmp, seg_path, scratch);
 	if (!err_ok(rn)) {
-		(void)os_unlink(os, scratch, tmp);
+		(void)os_unlink(os, tmp, scratch);
 		return rn;
 	}
 	return (OsError){0};
 }
 
 static OsError
-sync_sweep(Os *os, Arena scratch, Str seg_dir, StrVec *files, SyncStats *st, Out *log)
+sync_sweep(Os *os, Str seg_dir, StrVec *files, SyncStats *st, Out *log, Arena scratch)
 {
 	OsListing ls = os_listing(os, &scratch, seg_dir);
 	if (!err_ok(ls.err)) {
@@ -401,7 +401,7 @@ sync_sweep(Os *os, Arena scratch, Str seg_dir, StrVec *files, SyncStats *st, Out
 		}
 		Str full = path_join(&tmp, seg_dir, name);
 		if (str_match(name, S(".tmp"), STR_TAIL)) {
-			OsError err = os_unlink(os, tmp, full);
+			OsError err = os_unlink(os, full, tmp);
 			if (!err_ok(err)) {
 				return err;
 			}
@@ -427,7 +427,7 @@ sync_sweep(Os *os, Arena scratch, Str seg_dir, StrVec *files, SyncStats *st, Out
 			}
 		}
 		if (remove) {
-			OsError err = os_unlink(os, tmp, full);
+			OsError err = os_unlink(os, full, tmp);
 			if (!err_ok(err)) {
 				return err;
 			}
@@ -484,7 +484,7 @@ highlight_group(Out *out, Str group, StrVec *names)
 // definitions from every segment, sorted and unique. `scratch` is the caller's
 // arena by value; nothing here outlives the call
 static OsError
-sync_highlight(Os *os, Arena scratch, Str hl_path, Str seg_dir)
+sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 {
 	StrVec define = {0};
 	StrVec type = {0};
@@ -548,7 +548,7 @@ sync_highlight(Os *os, Arena scratch, Str hl_path, Str seg_dir)
 	highlight_dedup(&constant);
 
 	Str tmp_path = str_cat(&pool, hl_path, S(".tmp"));
-	OsFd fd = os_create(os, pool, tmp_path);
+	OsFd fd = os_create(os, tmp_path, pool);
 	if (!err_ok(fd.err)) {
 		return fd.err;
 	}
@@ -560,20 +560,20 @@ sync_highlight(Os *os, Arena scratch, Str hl_path, Str seg_dir)
 	OsError werr = out->err ? err_fail(S("cannot write the highlight file")) : (OsError){0};
 	OsError cerr = os_close(os, fd.fd);
 	if (!err_ok(werr) || !err_ok(cerr)) {
-		(void)os_unlink(os, pool, tmp_path);
+		(void)os_unlink(os, tmp_path, pool);
 		return !err_ok(werr) ? werr : cerr;
 	}
-	OsError rn = os_rename(os, pool, tmp_path, hl_path);
+	OsError rn = os_rename(os, tmp_path, hl_path, pool);
 	if (!err_ok(rn)) {
-		(void)os_unlink(os, pool, tmp_path);
+		(void)os_unlink(os, tmp_path, pool);
 		return rn;
 	}
 	return (OsError){0};
 }
 static int
-sync_refresh(Os *os, Arena scratch, Str root, Str index, Out *out, Out *err)
+sync_refresh(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
 {
-	FormatRes fmt = sync_format(os, scratch, index);
+	FormatRes fmt = sync_format(os, index, scratch);
 	if (!err_ok(fmt.err)) {
 		out_strv(err, S("dexter: cannot prepare index: "), fmt.err.text, S("\n"));
 		return 1;
@@ -595,12 +595,12 @@ sync_refresh(Os *os, Arena scratch, Str root, Str index, Out *out, Out *err)
 		Arena tmp = scratch;
 		Str rel = files.data[i];
 		Str abs = path_join(&tmp, root, rel);
-		OsStat stt = os_stat(os, tmp, abs, 0);
+		OsStat stt = os_stat(os, abs, 0, tmp);
 		st.files++;
 		Str seg_path = segment_path(&tmp, seg_dir, rel);
 		if (!err_ok(stt.err)) {
 			if (stt.err.code == OS_ERR_MISSING) {
-				OsError rm = os_unlink(os, tmp, seg_path);
+				OsError rm = os_unlink(os, seg_path, tmp);
 				if (err_ok(rm)) {
 					st.removed++;
 					out_strv(out, S("removed "), rel, S("\n"));
@@ -622,14 +622,14 @@ sync_refresh(Os *os, Arena scratch, Str root, Str index, Out *out, Out *err)
 			continue;
 		}
 		keep[i] = 1;
-		if (sync_current(os, tmp, seg_path, rel, stt.size, stt.mtime_ns)) {
+		if (sync_current(os, seg_path, rel, stt.size, stt.mtime_ns, tmp)) {
 			st.skipped++;
 			continue;
 		}
 		OsFile src = os_read_file(os, &tmp, abs);
 		if (!err_ok(src.err)) {
 			if (src.err.code == OS_ERR_MISSING) {
-				OsError rm = os_unlink(os, tmp, seg_path);
+				OsError rm = os_unlink(os, seg_path, tmp);
 				if (err_ok(rm)) {
 					st.removed++;
 					out_strv(out, S("removed "), rel, S("\n"));
@@ -644,7 +644,7 @@ sync_refresh(Os *os, Arena scratch, Str root, Str index, Out *out, Out *err)
 			out_strv(err, S("dexter: "), rel, S(": "), src.err.text, S("\n"));
 			continue;
 		}
-		OsError wr = sync_store(os, tmp, seg_path, rel, src.text, stt.size, stt.mtime_ns);
+		OsError wr = sync_store(os, seg_path, rel, src.text, stt.size, stt.mtime_ns, tmp);
 		if (!err_ok(wr)) {
 			st.errors++;
 			out_strv(err, S("dexter: "), rel, S(": "), wr.text, S("\n"));
@@ -660,16 +660,16 @@ sync_refresh(Os *os, Arena scratch, Str root, Str index, Out *out, Out *err)
 			*vec_push(&live, &scratch) = files.data[i];
 		}
 	}
-	OsError sweep = sync_sweep(os, scratch, seg_dir, &live, &st, out);
+	OsError sweep = sync_sweep(os, seg_dir, &live, &st, out, scratch);
 	if (!err_ok(sweep)) {
 		st.errors++;
 		out_strv(err, S("dexter: cannot sweep index: "), sweep.text, S("\n"));
 	}
 	Str hl_path = path_join(&scratch, index, S("highlight.vim"));
-	OsStat hl = os_stat(os, scratch, hl_path, 0);
+	OsStat hl = os_stat(os, hl_path, 0, scratch);
 	bool hl_missing = !err_ok(hl.err) || hl.kind != OS_FILE;
 	if (st.indexed + st.removed > 0 || fmt_reset || hl_missing) {
-		OsError he = sync_highlight(os, scratch, hl_path, seg_dir);
+		OsError he = sync_highlight(os, hl_path, seg_dir, scratch);
 		if (!err_ok(he)) {
 			st.errors++;
 			out_strv(err, S("dexter: cannot write highlight: "), he.text, S("\n"));
@@ -707,22 +707,22 @@ sync_finish(Os *os, iptr lock_fd, int status, Out *out, Out *err)
 }
 
 static int
-sync_update(Os *os, Arena scratch, Str root, Str index, Out *out, Out *err)
+sync_update(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
 {
-	OsError ensure = sync_ensure(os, scratch, index);
+	OsError ensure = sync_ensure(os, index, scratch);
 	if (!err_ok(ensure)) {
 		out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
 	Str lock_path = path_join(&scratch, index, S("lock"));
-	OsLock lock = os_lock(os, scratch, lock_path);
+	OsLock lock = os_lock(os, lock_path, scratch);
 	if (lock.code != OS_LOCK_OK) {
 		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
-	int status = sync_refresh(os, scratch, root, index, out, err);
+	int status = sync_refresh(os, root, index, out, err, scratch);
 	return sync_finish(os, lock.fd, status, out, err);
 }
 
@@ -740,9 +740,9 @@ cmd_init(Os *os, AppCtx *ctx, Cli cli)
 		return 1;
 	}
 	Str index = path_join(&a, root.path, S(".dexter"));
-	OsStat marker = os_stat(os, a, index, 0);
+	OsStat marker = os_stat(os, index, 0, a);
 	if (!err_ok(marker.err)) {
-		OsError ensure = sync_ensure(os, a, index);
+		OsError ensure = sync_ensure(os, index, a);
 		if (!err_ok(ensure)) {
 			out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
 			out_flush(err);
@@ -750,13 +750,13 @@ cmd_init(Os *os, AppCtx *ctx, Cli cli)
 		}
 	}
 	Str lock_path = path_join(&a, index, S("lock"));
-	OsLock lock = os_lock(os, a, lock_path);
+	OsLock lock = os_lock(os, lock_path, a);
 	if (lock.code != OS_LOCK_OK) {
 		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
-	if (sync_layout_current(os, a, index)) {
+	if (sync_layout_current(os, index, a)) {
 		int status = sync_finish(os, lock.fd, 0, out, err);
 		if (status != 0) {
 			return status;
@@ -765,13 +765,13 @@ cmd_init(Os *os, AppCtx *ctx, Cli cli)
 		out_flush(out);
 		return out->err ? 1 : 0;
 	}
-	OsError ensure = sync_ensure(os, a, index);
+	OsError ensure = sync_ensure(os, index, a);
 	if (!err_ok(ensure)) {
 		(void)os_close(os, lock.fd);
 		out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
-	int status = sync_refresh(os, a, root.path, index, out, err);
+	int status = sync_refresh(os, root.path, index, out, err, a);
 	return sync_finish(os, lock.fd, status, out, err);
 }

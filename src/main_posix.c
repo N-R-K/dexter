@@ -122,7 +122,7 @@ os_read_file(Os *os, Arena *a, Str path)
 }
 
 static OsStat
-os_stat(Os *os, Arena scratch, Str path, OsStatFlags flags)
+os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 {
 	(void)os;
 	OsStat ret = {0};
@@ -212,7 +212,7 @@ os_listing(Os *os, Arena *a, Str path)
 }
 
 static OsFd
-os_create(Os *os, Arena scratch, Str path)
+os_create(Os *os, Str path, Arena scratch)
 {
 	(void)os;
 	int fd = open(str_to_cstr(path, &scratch),
@@ -254,7 +254,7 @@ os_close(Os *os, iptr fd)
 }
 
 static OsError
-os_rename(Os *os, Arena scratch, Str from, Str to)
+os_rename(Os *os, Str from, Str to, Arena scratch)
 {
 	(void)os;
 	char *cfrom = str_to_cstr(from, &scratch);
@@ -266,7 +266,7 @@ os_rename(Os *os, Arena scratch, Str from, Str to)
 }
 
 static OsError
-os_unlink(Os *os, Arena scratch, Str path)
+os_unlink(Os *os, Str path, Arena scratch)
 {
 	(void)os;
 	if (unlink(str_to_cstr(path, &scratch)) != 0) {
@@ -276,7 +276,7 @@ os_unlink(Os *os, Arena scratch, Str path)
 }
 
 static OsError
-os_mkdir(Os *os, Arena scratch, Str path)
+os_mkdir(Os *os, Str path, Arena scratch)
 {
 	(void)os;
 	char *cpath = str_to_cstr(path, &scratch);
@@ -417,7 +417,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 }
 
 static OsLock
-os_lock(Os *os, Arena scratch, Str path)
+os_lock(Os *os, Str path, Arena scratch)
 {
 	(void)os;
 	OsLock ret = {0};

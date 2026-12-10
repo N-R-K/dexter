@@ -181,7 +181,7 @@ run_init(Os *os, Str cwd, Str init_root)
 }
 
 static Size
-segment_count(Os *os, Arena scratch, Str index)
+segment_count(Os *os, Str index, Arena scratch)
 {
 	Str seg_dir = path_join(&scratch, index, S("seg"));
 	OsListing ls = os_listing(os, &scratch, seg_dir);
@@ -271,23 +271,23 @@ test_init(Os *os)
 	CHECK(run_cmd(os, proj, q, ARRLEN(q)) == 1);
 	CHECK(capture_empty(cap_out));
 	CHECK(capture_has(cap_err, S("run dexter init")));
-	CHECK(os_stat(os, a, path_join(&a, proj, S(".dexter")), 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(os, path_join(&a, proj, S(".dexter")), 0, a).err.code == OS_ERR_MISSING);
 	// a VCS directory is not an index marker and gets no fallback index
 	CHECK(run_cmd(os, vcs, q, ARRLEN(q)) == 1);
 	CHECK(capture_empty(cap_out));
-	CHECK(os_stat(os, a, path_join(&a, vcs, S(".dexter")), 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(os, path_join(&a, vcs, S(".dexter")), 0, a).err.code == OS_ERR_MISSING);
 
 	// init defaults to cwd and is immediately usable from a nested directory
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(capture_has(cap_out, S("indexed a.c")));
 	CHECK(capture_empty(cap_err));
 	Str index = path_join(&a, proj, S(".dexter"));
-	CHECK(os_stat(os, a, path_join(&a, index, S("format")), 0).kind == OS_FILE);
-	CHECK(os_stat(os, a, path_join(&a, index, S("lock")), 0).kind == OS_FILE);
-	CHECK(os_stat(os, a, path_join(&a, index, S("highlight.vim")), 0).kind == OS_FILE);
-	CHECK(os_stat(os, a, path_join(&a, index, S("seg")), 0).kind == OS_DIR);
-	CHECK(os_stat(os, a, path_join(&a, index, S("root")), 0).err.code == OS_ERR_MISSING);
-	CHECK(segment_count(os, a, index) == 2);
+	CHECK(os_stat(os, path_join(&a, index, S("format")), 0, a).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, index, S("lock")), 0, a).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, index, S("highlight.vim")), 0, a).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, index, S("seg")), 0, a).kind == OS_DIR);
+	CHECK(os_stat(os, path_join(&a, index, S("root")), 0, a).err.code == OS_ERR_MISSING);
+	CHECK(segment_count(os, index, a) == 2);
 	CHECK(run_cmd(os, sub, q, ARRLEN(q)) == 0);
 	CHECK(capture_has_c(cap_out, cstr(proj)));
 	CHECK(capture_lines(cap_out) == 1);
@@ -295,12 +295,12 @@ test_init(Os *os)
 	// an existing valid local index is a no-op, even when sources changed
 	Str seg_a = segment_for(os, &a, index, S("a.c"));
 	CHECK(seg_a.s != NULL);
-	OsStat before = os_stat(os, a, seg_a, 0);
+	OsStat before = os_stat(os, seg_a, 0, a);
 	put(a_c, S("int add(void) { return 0; }\nint after_noop;\n"));
 	CHECK(run_init(os, elsewhere, proj) == 0);
 	CHECK(capture_is(cap_out, S("already initialized\n")));
 	CHECK(capture_empty(cap_err));
-	OsStat after = os_stat(os, a, seg_a, 0);
+	OsStat after = os_stat(os, seg_a, 0, a);
 	CHECK(before.mtime_ns == after.mtime_ns);
 	Str after_name[] = { S("def"), S("after_noop") };
 	CHECK(run_cmd(os, proj, after_name, ARRLEN(after_name)) == 0);
@@ -341,9 +341,9 @@ test_init(Os *os)
 
 	// ROOT validation: existing directory only; no marker is created on failure
 	CHECK(run_init(os, elsewhere, other_file) == 1);
-	CHECK(!err_ok(os_stat(os, a, path_join(&a, other_file, S(".dexter")), 0).err));
+	CHECK(!err_ok(os_stat(os, path_join(&a, other_file, S(".dexter")), 0, a).err));
 	CHECK(run_init(os, elsewhere, missing_root) == 1);
-	CHECK(os_stat(os, a, missing_root, 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(os, missing_root, 0, a).err.code == OS_ERR_MISSING);
 
 	// a ROOT that is a symlink to a real directory is accepted and indexes the
 	// target; ROOT validation follows the link and requires a directory
@@ -357,8 +357,8 @@ test_init(Os *os)
 	CHECK(run_init(os, elsewhere, rootlink) == 0);
 	CHECK(capture_has(cap_out, S("indexed linked_root.c")) && capture_empty(cap_err));
 	Str real_index = path_join(&a, realroot, S(".dexter"));
-	CHECK(os_stat(os, a, path_join(&a, real_index, S("format")), 0).kind == OS_FILE);
-	CHECK(segment_count(os, a, real_index) == 1);
+	CHECK(os_stat(os, path_join(&a, real_index, S("format")), 0, a).kind == OS_FILE);
+	CHECK(segment_count(os, real_index, a) == 1);
 	Str sym_root[] = { S("def"), S("symlinked_root") };
 	CHECK(run_cmd(os, rootlink, sym_root, ARRLEN(sym_root)) == 0);
 	CHECK(capture_has(cap_out, S("linked_root.c:1:")) && capture_empty(cap_err));
@@ -368,19 +368,19 @@ test_init(Os *os)
 	CHECK(run_init(os, elsewhere, filelink) == 1);
 	CHECK(capture_empty(cap_out));
 	CHECK(capture_has(cap_err, S("ROOT is not a directory")));
-	CHECK(!err_ok(os_stat(os, a, path_join(&a, filelink, S(".dexter")), 0).err));
+	CHECK(!err_ok(os_stat(os, path_join(&a, filelink, S(".dexter")), 0, a).err));
 
 	// a non-directory .dexter fails and stays untouched
 	CHECK(run_init(os, badroot, (Str){0}) == 1);
-	CHECK(os_stat(os, a, path_join(&a, badroot, S(".dexter")), 0).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, badroot, S(".dexter")), 0, a).kind == OS_FILE);
 	CHECK(run_cmd(os, badroot, q, ARRLEN(q)) == 1);
 	CHECK(capture_empty(cap_out));
 
 	// no-op validation repairs missing highlights, damaged segments and old formats
-	CHECK(err_ok(os_unlink(os, a, path_join(&a, index, S("highlight.vim")))));
+	CHECK(err_ok(os_unlink(os, path_join(&a, index, S("highlight.vim")), a)));
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(!capture_is(cap_out, S("already initialized\n")));
-	CHECK(os_stat(os, a, path_join(&a, index, S("highlight.vim")), 0).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, index, S("highlight.vim")), 0, a).kind == OS_FILE);
 	put(seg_a, S("junk"));
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(!capture_is(cap_out, S("already initialized\n")));
@@ -434,9 +434,9 @@ test_refresh(Os *os)
 
 	Str seg_a = segment_for(os, &a, index, S("a.c"));
 	CHECK(seg_a.s != NULL);
-	OsStat unchanged = os_stat(os, a, seg_a, 0);
+	OsStat unchanged = os_stat(os, seg_a, 0, a);
 	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
-	CHECK(os_stat(os, a, seg_a, 0).mtime_ns == unchanged.mtime_ns);
+	CHECK(os_stat(os, seg_a, 0, a).mtime_ns == unchanged.mtime_ns);
 
 	// def refreshes an edit
 	put(a_c, S("static int new_name(void) { return 0; }\n"
@@ -483,13 +483,13 @@ test_refresh(Os *os)
 	Str def_added[] = { S("def"), S("added_name") };
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_has(cap_out, S("b.c:1:")) && capture_empty(cap_err));
-	CHECK(segment_count(os, a, index) == 2);
+	CHECK(segment_count(os, index, a) == 2);
 	CHECK(unlink(cstr(a_c)) == 0);
 	CHECK(run_cmd(os, proj, def_new, ARRLEN(def_new)) == 0);
 	CHECK(capture_empty(cap_out));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_has(cap_out, S("b.c:1:")));
-	CHECK(segment_count(os, a, index) == 1);
+	CHECK(segment_count(os, index, a) == 1);
 
 	// malformed data, a stale per-segment format and an old global format rebuild
 	Str seg_b = segment_for(os, &a, index, S("b.c"));
@@ -519,11 +519,11 @@ test_refresh(Os *os)
 	CHECK(capture_has(cap_out, S("b.c:1:")));
 
 	// missing highlight and missing segment are repaired by a query
-	CHECK(err_ok(os_unlink(os, a, hl)));
-	OsStat seg_before = os_stat(os, a, seg_b, 0);
+	CHECK(err_ok(os_unlink(os, hl, a)));
+	OsStat seg_before = os_stat(os, seg_b, 0, a);
 	CHECK(run_cmd(os, proj, vim, ARRLEN(vim)) == 0);
-	CHECK(os_stat(os, a, seg_b, 0).mtime_ns == seg_before.mtime_ns);
-	CHECK(err_ok(os_unlink(os, a, seg_b)));
+	CHECK(os_stat(os, seg_b, 0, a).mtime_ns == seg_before.mtime_ns);
+	CHECK(err_ok(os_unlink(os, seg_b, a)));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_has(cap_out, S("b.c:1:")));
 
@@ -531,7 +531,7 @@ test_refresh(Os *os)
 	Str tmp = path_join(&a, seg_dir, S("orphan.seg.tmp"));
 	put(tmp, S("junk"));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(os_stat(os, a, tmp, 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(os, tmp, 0, a).err.code == OS_ERR_MISSING);
 
 	// a stale directory in seg is skipped: unlink on it fails, so reading it as a
 	// cache entry or removing it would brick every later refresh
@@ -549,13 +549,13 @@ test_refresh(Os *os)
 	put(path_join(&a, index, S("format")), S("OLD"));
 	CHECK(run_cmd(os, proj, def_after_dir, ARRLEN(def_after_dir)) == 0);
 	CHECK(capture_has(cap_out, S("b.c:2:")) && capture_empty(cap_err));
-	CHECK(os_stat(os, a, stale_seg, 0).kind == OS_DIR);
+	CHECK(os_stat(os, stale_seg, 0, a).kind == OS_DIR);
 	CHECK(rmdir(cstr(stale_seg)) == 0);
 	CHECK(rmdir(cstr(stale_tmp)) == 0);
 
 	// a failed refresh reports and emits no stale answer
 	Str lock_path = path_join(&a, index, S("lock"));
-	CHECK(err_ok(os_unlink(os, a, lock_path)));
+	CHECK(err_ok(os_unlink(os, lock_path, a)));
 	make_dir(lock_path);
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 1);
 	CHECK(capture_empty(cap_out));
@@ -624,16 +624,16 @@ test_symlink_and_git(Os *os)
 	Str linked[] = { S("def"), S("linked_name") };
 	CHECK(run_cmd(os, sproj, linked, ARRLEN(linked)) == 0);
 	CHECK(capture_has_c(cap_out, cstr(sproj)));
-	CHECK(os_stat(os, a, path_join(&a, starget, S("format")), 0).kind == OS_FILE);
-	CHECK(os_stat(os, a, path_join(&a, sproj, S(".dexter/root")), 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(os, path_join(&a, starget, S("format")), 0, a).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, sproj, S(".dexter/root")), 0, a).err.code == OS_ERR_MISSING);
 
 	Str init_d[] = { S("init"), dproj };
 	CHECK(run_cmd(os, dproj, init_d, ARRLEN(init_d)) == 1);
-	CHECK(os_stat(os, a, dtarget, 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(os, dtarget, 0, a).err.code == OS_ERR_MISSING);
 	Str dangling[] = { S("def"), S("dangling_name") };
 	CHECK(run_cmd(os, dproj, dangling, ARRLEN(dangling)) == 1);
 	CHECK(capture_empty(cap_out));
-	CHECK(os_stat(os, a, dtarget, 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(os, dtarget, 0, a).err.code == OS_ERR_MISSING);
 
 	// the no-git walk sees regular files only, never a symlink to a source
 	make_symlink(outside, under(&a, "walk/link.c"));
@@ -645,7 +645,7 @@ test_symlink_and_git(Os *os)
 	CHECK(capture_empty(cap_out));
 	CHECK(run_cmd(os, walk, real_sym, ARRLEN(real_sym)) == 0);
 	CHECK(capture_has_c(cap_out, cstr(walk)));
-	CHECK(segment_count(os, a, path_join(&a, walk, S(".dexter"))) == 1);
+	CHECK(segment_count(os, path_join(&a, walk, S(".dexter")), a) == 1);
 
 	// git's ignore rules are part of its discovery fast path
 	make_dir(gproj);
@@ -666,7 +666,7 @@ test_symlink_and_git(Os *os)
 	Str tracked_name[] = { S("def"), S("tracked_name") };
 	CHECK(run_cmd(os, gproj, tracked_name, ARRLEN(tracked_name)) == 0);
 	CHECK(capture_empty(cap_out));
-	CHECK(segment_count(os, a, path_join(&a, gproj, S(".dexter"))) == 0);
+	CHECK(segment_count(os, path_join(&a, gproj, S(".dexter")), a) == 0);
 }
 
 static void
@@ -682,7 +682,7 @@ test_blocking_wait(Os *os)
 	CHECK(run_cmd(os, proj, init, ARRLEN(init)) == 0);
 
 	Str lock_path = path_join(&a, index, S("lock"));
-	OsLock lock = os_lock(os, a, lock_path);
+	OsLock lock = os_lock(os, lock_path, a);
 	CHECK(lock.code == OS_LOCK_OK);
 	put(src, S("int waited(void) { return 1; }\n"));
 
@@ -737,27 +737,27 @@ main(void)
 	Str big = under(&a, "dir/big");
 
 	// mkdir creates, is idempotent, and stat sees a directory
-	OsError r = os_mkdir(&os, a, dir);
+	OsError r = os_mkdir(&os, dir, a);
 	CHECK(err_ok(r));
 	CHECK(r.text.s == NULL);
-	r = os_mkdir(&os, a, dir);
+	r = os_mkdir(&os, dir, a);
 	CHECK(err_ok(r));
-	OsStat st = os_stat(&os, a, dir, 0);
+	OsStat st = os_stat(&os, dir, 0, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_DIR);
 
 	// a missing parent is an error with a clause and the code for "gone"
-	r = os_mkdir(&os, a, missing);
+	r = os_mkdir(&os, missing, a);
 	CHECK(!err_ok(r));
 	CHECK(r.code == OS_ERR_MISSING);
 	CHECK(r.text.s != NULL);
 	CHECK(r.text.len > 0);
-	CHECK(os_stat(&os, a, missing, 0).err.code == OS_ERR_MISSING);
+	CHECK(os_stat(&os, missing, 0, a).err.code == OS_ERR_MISSING);
 	CHECK(os_read_file(&os, &a, missing).err.code == OS_ERR_MISSING);
-	CHECK(os_create(&os, a, dir).err.code == OS_ERR_FAIL); // a directory
+	CHECK(os_create(&os, dir, a).err.code == OS_ERR_FAIL); // a directory
 
 	// write, read back, stat
-	OsFd f = os_create(&os, a, file);
+	OsFd f = os_create(&os, file, a);
 	CHECK(err_ok(f.err));
 	Str hello = S("hello\n");
 	CHECK(err_ok(os_write(&os, f.fd, hello.s, hello.len)));
@@ -765,19 +765,19 @@ main(void)
 	OsFile back = os_read_file(&os, &a, file);
 	CHECK(err_ok(back.err));
 	check_str(back.text, hello);
-	st = os_stat(&os, a, file, 0);
+	st = os_stat(&os, file, 0, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_FILE);
 	CHECK(st.size == 6);
 	CHECK(st.mtime_ns > 0);
 
 	// a non-directory already at the path is an error
-	r = os_mkdir(&os, a, file);
+	r = os_mkdir(&os, file, a);
 	CHECK(!err_ok(r));
 	CHECK(r.text.s != NULL);
 
 	// an empty file is not an error, a directory is not a file
-	OsFd e = os_create(&os, a, empty);
+	OsFd e = os_create(&os, empty, a);
 	CHECK(err_ok(e.err));
 	CHECK(err_ok(os_close(&os, e.fd)));
 	OsFile none = os_read_file(&os, &a, empty);
@@ -787,7 +787,7 @@ main(void)
 	CHECK(!err_ok(unreadable.err));
 	CHECK(unreadable.err.text.s != NULL);
 
-	r = os_mkdir(&os, a, subdir);
+	r = os_mkdir(&os, subdir, a);
 	CHECK(err_ok(r));
 
 	// one level, "." and ".." gone, kinds right
@@ -816,7 +816,7 @@ main(void)
 	CHECK(blocked.err.text.len > 0);
 
 	// a file bigger than the arena's free space is an error, never oom()
-	OsFd b = os_create(&os, a, big);
+	OsFd b = os_create(&os, big, a);
 	CHECK(err_ok(b.err));
 	CHECK(ftruncate(CAST(int, b.fd), 8192) == 0);
 	CHECK(err_ok(os_close(&os, b.fd)));
@@ -827,22 +827,22 @@ main(void)
 
 	// no-follow sees the link itself; FOLLOW sees its regular-file target
 	CHECK(symlink("empty", cstr(link)) == 0);
-	st = os_stat(&os, a, link, 0);
+	st = os_stat(&os, link, 0, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_OTHER);
-	st = os_stat(&os, a, link, OS_STAT_FOLLOW);
+	st = os_stat(&os, link, OS_STAT_FOLLOW, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_FILE);
 	// creation never follows the link, so its empty target is untouched
-	CHECK(!err_ok(os_create(&os, a, link).err));
+	CHECK(!err_ok(os_create(&os, link, a).err));
 	CHECK(os_read_file(&os, &a, empty).text.len == 0);
 
 	// rename replaces the target and the source is gone
-	OsFd o = os_create(&os, a, other);
+	OsFd o = os_create(&os, other, a);
 	CHECK(err_ok(o.err));
 	CHECK(err_ok(os_write(&os, o.fd, S("old\n").s, 4)));
 	CHECK(err_ok(os_close(&os, o.fd)));
-	r = os_rename(&os, a, file, other);
+	r = os_rename(&os, file, other, a);
 	CHECK(err_ok(r));
 	OsFile moved = os_read_file(&os, &a, other);
 	CHECK(err_ok(moved.err));
@@ -850,7 +850,7 @@ main(void)
 	CHECK(!err_ok(os_read_file(&os, &a, file).err));
 
 	// unlink removes, and a read afterwards fails with a clause
-	r = os_unlink(&os, a, other);
+	r = os_unlink(&os, other, a);
 	CHECK(err_ok(r));
 	OsFile gone = os_read_file(&os, &a, other);
 	CHECK(!err_ok(gone.err));
@@ -907,13 +907,13 @@ main(void)
 	{
 		Arena s = fresh_arena();
 		Str lock_path = under(&s, "dir/lock");
-		OsLock l1 = os_lock(&os, s, lock_path);
+		OsLock l1 = os_lock(&os, lock_path, s);
 		CHECK(l1.code == OS_LOCK_OK);
 		CHECK(err_ok(os_close(&os, l1.fd)));
-		OsLock l2 = os_lock(&os, s, lock_path);
+		OsLock l2 = os_lock(&os, lock_path, s);
 		CHECK(l2.code == OS_LOCK_OK);
 		CHECK(err_ok(os_close(&os, l2.fd)));
-		os_unlink(&os, s, lock_path);
+		os_unlink(&os, lock_path, s);
 	}
 
 	// the environment must have no say in where indexes live
@@ -938,18 +938,18 @@ main(void)
 	{
 		Arena g = fresh_arena();
 		Str global = under(&g, "global");
-		CHECK(os_stat(&os, g, path_join(&g, global, S("dexter")), 0).err.code == OS_ERR_MISSING);
-		CHECK(os_stat(&os, g, path_join(&g, global, S("xdg")), 0).err.code == OS_ERR_MISSING);
-		CHECK(os_stat(&os, g, path_join(&g, global, S("home")), 0).err.code == OS_ERR_MISSING);
+		CHECK(os_stat(&os, path_join(&g, global, S("dexter")), 0, g).err.code == OS_ERR_MISSING);
+		CHECK(os_stat(&os, path_join(&g, global, S("xdg")), 0, g).err.code == OS_ERR_MISSING);
+		CHECK(os_stat(&os, path_join(&g, global, S("home")), 0, g).err.code == OS_ERR_MISSING);
 		OsFile sentinel = os_read_file(&os, &g, path_join(&g, global, S("sentinel")));
 		CHECK(err_ok(sentinel.err) && str_eq(sentinel.text, S("keep\n")));
 	}
 
 	// clean up what the cases made, then the directory itself
-	os_unlink(&os, a, empty);
-	os_unlink(&os, a, big);
-	os_unlink(&os, a, fifo);
-	os_unlink(&os, a, link);
+	os_unlink(&os, empty, a);
+	os_unlink(&os, big, a);
+	os_unlink(&os, fifo, a);
+	os_unlink(&os, link, a);
 	rmdir(cstr(subdir));
 	rmdir(cstr(dir));
 	rmdir(root);

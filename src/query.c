@@ -18,8 +18,8 @@ typedef struct { Str root; Str index; bool ok; } QueryReady;
 static LineVec src_line_map(Arena *a, Str src);
 static Str     src_line(Str src, LineVec lines, u32 line);
 static NameHit seg_bsearch(Str seg, SegHead h, Str name);
-static bool    query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg,
-                         Str query, u8 attr_mask);
+static bool    query_seg(Os *os, Str root, Out *out, Str seg,
+                         Str query, u8 attr_mask, Arena scratch);
 static QueryReady query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli);
 static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
 static int     cmd_def(Os *os, AppCtx *ctx, Cli cli);
@@ -99,7 +99,7 @@ seg_bsearch(Str seg, SegHead h, Str name)
 // true when the segment could not be used: stale format or damage that leaves
 // the answer incomplete
 static bool
-query_seg(Os *os, Arena scratch, Str root, Out *out, Str seg, Str query, u8 attr_mask)
+query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, Arena scratch)
 {
 	SegHead h = segment_head(seg);
 	if (!h.ok) {
@@ -163,7 +163,7 @@ query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli)
 	}
 	// refresh is silent; diagnostics still go to the context's stderr
 	Out log = { .fd = -2 };
-	if (sync_update(os, *a, found.root, found.index, &log, ctx->err) != 0) {
+	if (sync_update(os, found.root, found.index, &log, ctx->err, *a) != 0) {
 		return ret;
 	}
 	ret.root = found.root;
@@ -203,7 +203,7 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 			valid = false;
 			continue;
 		}
-		valid &= !query_seg(os, scratch, ready.root, out, seg.text, cli.name, attr_mask);
+		valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, scratch);
 	}
 	out_flush(out);
 	if (!valid) {

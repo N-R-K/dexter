@@ -32,29 +32,6 @@ path_parent(Str p)
 	return pair.head;
 }
 
-static void
-path_canon_push(StrVec *parts, Arena *a, Str path)
-{
-	Str rest = path;
-	for (;;) {
-		StrPair pair = str_chop(rest, '/', 0x0);
-		Str part = pair.head;
-		if (part.len == 0 || str_eq(part, S("."))) {
-			/* skip */
-		} else if (str_eq(part, S(".."))) {
-			if (parts->len > 0) {
-				parts->len--;
-			}
-		} else {
-			*vec_push(parts, a) = part;
-		}
-		if (!pair.found) {
-			break;
-		}
-		rest = pair.tail;
-	}
-}
-
 // joins `path` onto `out`, which ends at the arena front: each part is appended
 // in place and a `..` gives the last one back
 static Str

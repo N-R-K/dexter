@@ -65,16 +65,16 @@ os_listing(Os *os, Arena *a, Str path)
 }
 
 static OsStat
-os_stat(Os *os, Arena scratch, Str path, OsStatFlags flags)
+os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 {
-	(void)os; (void)scratch; (void)path; (void)flags;
+	(void)os; (void)path; (void)flags; (void)scratch;
 	return (OsStat){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsFd
-os_create(Os *os, Arena scratch, Str path)
+os_create(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)scratch; (void)path;
+	(void)os; (void)path; (void)scratch;
 	return (OsFd){ .err = err_fail(S("fake: not implemented")) };
 }
 
@@ -86,23 +86,23 @@ os_close(Os *os, iptr fd)
 }
 
 static OsError
-os_rename(Os *os, Arena scratch, Str from, Str to)
+os_rename(Os *os, Str from, Str to, Arena scratch)
 {
-	(void)os; (void)scratch; (void)from; (void)to;
+	(void)os; (void)from; (void)to; (void)scratch;
 	return err_fail(S("fake: not implemented"));
 }
 
 static OsError
-os_unlink(Os *os, Arena scratch, Str path)
+os_unlink(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)scratch; (void)path;
+	(void)os; (void)path; (void)scratch;
 	return err_fail(S("fake: not implemented"));
 }
 
 static OsError
-os_mkdir(Os *os, Arena scratch, Str path)
+os_mkdir(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)scratch; (void)path;
+	(void)os; (void)path; (void)scratch;
 	return err_fail(S("fake: not implemented"));
 }
 
@@ -114,9 +114,9 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 }
 
 static OsLock
-os_lock(Os *os, Arena scratch, Str path)
+os_lock(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)scratch; (void)path;
+	(void)os; (void)path; (void)scratch;
 	return (OsLock){ .code = OS_LOCK_FAIL, .err = err_fail(S("fake: not implemented")) };
 }
 
@@ -434,7 +434,7 @@ test_segment(Arena *a)
 	meta.path_hash = str_hash(meta.path);
 
 	Arena scratch = *a;
-	OsError err = segment_write(&os, scratch, FAKE_SEG_FD, p, meta);
+	OsError err = segment_write(&os, FAKE_SEG_FD, p, meta, scratch);
 	CHECK(err_ok(err));
 	CHECK(os.seg_len > SEG_HEADER_LEN);
 

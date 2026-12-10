@@ -95,16 +95,16 @@ writes the path over live data.
 | Primitive | Contract |
 | --- | --- |
 | `os_read_file(os, a, path)` | the whole regular file into `a`; a file larger than the arena's free space is an error, never `oom()`; opening a FIFO cannot block |
-| `os_stat(os, scratch, path, flags)` | `lstat` semantics with size, `mtime_ns` and kind by default, so a symlink is `OS_OTHER`; `OS_STAT_FOLLOW` uses `stat` and reports the target |
+| `os_stat(os, path, flags, scratch)` | `lstat` semantics with size, `mtime_ns` and kind by default, so a symlink is `OS_OTHER`; `OS_STAT_FOLLOW` uses `stat` and reports the target |
 | `os_listing(os, a, path)` | one level; `"."`/`".."` skipped; names copied into `a`; filesystem order, no sorting; an error after some entries leaves the partial data arena-owned and ignored |
-| `os_create(os, scratch, path)` | `0600`, truncating, never follows a symlink |
+| `os_create(os, path, scratch)` | `0600`, truncating, never follows a symlink |
 | `os_write(os, fd, buf, len)` | all the bytes or an error; retries `EINTR` |
 | `os_close(os, fd)` | `close`, with its error reported |
-| `os_rename(os, scratch, from, to)` | replaces the target |
-| `os_unlink(os, scratch, path)` | removes one name |
-| `os_mkdir(os, scratch, path)` | one level, `0700`; an existing directory is success, anything else at the path is an error |
+| `os_rename(os, from, to, scratch)` | replaces the target |
+| `os_unlink(os, path, scratch)` | removes one name |
+| `os_mkdir(os, path, scratch)` | one level, `0700`; an existing directory is success, anything else at the path is an error |
 | `os_spawn(os, a, argv, nargs)` | `execvp`, no shell; stdout captured into `a`, stderr discarded |
-| `os_lock(os, scratch, path)` | blocking exclusive `flock` retrying interruptions, so a second updater waits in the kernel; the returned fd holds it until `os_close` |
+| `os_lock(os, path, scratch)` | blocking exclusive `flock` retrying interruptions, so a second updater waits in the kernel; the returned fd holds it until `os_close` |
 
 Directories are one primitive on purpose: `os_listing` returns `{name, kind}` and
 the **core** does the recursion, the `.c`/`.h` filter and the hidden-directory

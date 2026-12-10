@@ -138,15 +138,15 @@ _Noreturn static void oom(void);
 //     until os_close
 static OsFile    os_read_file(Os *os, Arena *a, Str path);
 static OsListing os_listing(Os *os, Arena *a, Str path);
-static OsStat    os_stat(Os *os, Arena scratch, Str path, OsStatFlags flags);
-static OsFd      os_create(Os *os, Arena scratch, Str path);
+static OsStat    os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch);
+static OsFd      os_create(Os *os, Str path, Arena scratch);
 static OsError   os_write(Os *os, iptr fd, u8 *buf, Size len);
 static OsError   os_close(Os *os, iptr fd);
-static OsError   os_rename(Os *os, Arena scratch, Str from, Str to);
-static OsError   os_unlink(Os *os, Arena scratch, Str path);
-static OsError   os_mkdir(Os *os, Arena scratch, Str path);
+static OsError   os_rename(Os *os, Str from, Str to, Arena scratch);
+static OsError   os_unlink(Os *os, Str path, Arena scratch);
+static OsError   os_mkdir(Os *os, Str path, Arena scratch);
 static OsSpawn   os_spawn(Os *os, Arena *a, Str *argv, Size nargs);
-static OsLock    os_lock(Os *os, Arena scratch, Str path);
+static OsLock    os_lock(Os *os, Str path, Arena scratch);
 
 //// Str
 

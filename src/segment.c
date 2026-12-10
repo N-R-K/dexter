@@ -191,7 +191,7 @@ enum {
 _Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 
 static OsError
-segment_write(Os *os, Arena scratch, iptr fd, Parsed parsed, SegMeta meta)
+segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 {
 	for (Size i = 1; i < parsed.nnames; ++i) {
 		ASSERT(str_cmp(parsed.names[i - 1], parsed.names[i]) < 0);
