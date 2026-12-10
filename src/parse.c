@@ -450,7 +450,7 @@ parsed_finish(ParseCtx *c)
 static Parsed
 parse_source(Os *os, Arena *a, Str rel, Str src)
 {
-	(void)os;
+	UNUSED(os);
 	Parsed none = {0};
 	// C++ is selected above but its extraction rules are not written yet;
 	// anything else is not a language we speak. Both index as empty.

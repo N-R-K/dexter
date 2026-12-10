@@ -60,7 +60,7 @@ oom(void)
 {
 	Str msg = S("dexter: out of memory\n");
 	ssize_t _ = write(2, msg.s, CAST(size_t, msg.len));
-	(void)_;
+	UNUSED(_);
 	_exit(1);
 }
 
@@ -69,7 +69,7 @@ oom(void)
 static OsFile
 os_read_file(Os *os, Arena *a, Str path)
 {
-	(void)os;
+	UNUSED(os);
 	OsFile ret = {0};
 	// the platform is the only place that builds a NUL terminated string; a
 	// by-value copy of the arena holds that scratch. `cpath` must not be used
@@ -124,7 +124,7 @@ os_read_file(Os *os, Arena *a, Str path)
 static OsStat
 os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 {
-	(void)os;
+	UNUSED(os);
 	OsStat ret = {0};
 	struct stat st;
 	char *cpath = str_to_cstr(path, &scratch);
@@ -153,7 +153,7 @@ os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 static OsListing
 os_listing(Os *os, Arena *a, Str path)
 {
-	(void)os;
+	UNUSED(os);
 	OsListing ret = {0};
 	Arena scratch = *a;
 	int fd = open(str_to_cstr(path, &scratch),
@@ -214,7 +214,7 @@ os_listing(Os *os, Arena *a, Str path)
 static OsFd
 os_create(Os *os, Str path, Arena scratch)
 {
-	(void)os;
+	UNUSED(os);
 	int fd = open(str_to_cstr(path, &scratch),
 		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd < 0) {
@@ -226,7 +226,7 @@ os_create(Os *os, Str path, Arena scratch)
 static OsError
 os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
-	(void)os;
+	UNUSED(os);
 	for (Size cur = 0; cur < len;) {
 		ssize_t w = write(CAST(int, fd), buf + cur, CAST(size_t, len - cur));
 		if (w < 0) {
@@ -246,7 +246,7 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 static OsError
 os_close(Os *os, iptr fd)
 {
-	(void)os;
+	UNUSED(os);
 	if (close(CAST(int, fd)) != 0) {
 		return err_of(errno);
 	}
@@ -256,7 +256,7 @@ os_close(Os *os, iptr fd)
 static OsError
 os_rename(Os *os, Str from, Str to, Arena scratch)
 {
-	(void)os;
+	UNUSED(os);
 	char *cfrom = str_to_cstr(from, &scratch);
 	char *cto = str_to_cstr(to, &scratch);
 	if (rename(cfrom, cto) != 0) {
@@ -268,7 +268,7 @@ os_rename(Os *os, Str from, Str to, Arena scratch)
 static OsError
 os_unlink(Os *os, Str path, Arena scratch)
 {
-	(void)os;
+	UNUSED(os);
 	if (unlink(str_to_cstr(path, &scratch)) != 0) {
 		return err_of(errno);
 	}
@@ -278,7 +278,7 @@ os_unlink(Os *os, Str path, Arena scratch)
 static OsError
 os_mkdir(Os *os, Str path, Arena scratch)
 {
-	(void)os;
+	UNUSED(os);
 	char *cpath = str_to_cstr(path, &scratch);
 	if (mkdir(cpath, 0700) != 0) {
 		if (errno != EEXIST) {
@@ -295,7 +295,7 @@ os_mkdir(Os *os, Str path, Arena scratch)
 static OsSpawn
 os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 {
-	(void)os;
+	UNUSED(os);
 	OsSpawn ret = {0};
 	bool spawned = false;
 	int fd = -1;
@@ -400,7 +400,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 	} else if (spawned) {
 		// a child that ran has to be reaped either way; closing the pipe
 		// above is what ends it
-		(void)waitpid(pid, NULL, 0);
+		UNUSED(waitpid(pid, NULL, 0));
 	}
 
 	if (err_ok(ret.err)) {
@@ -419,7 +419,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 static OsLock
 os_lock(Os *os, Str path, Arena scratch)
 {
-	(void)os;
+	UNUSED(os);
 	OsLock ret = {0};
 	int fd = open(str_to_cstr(path, &scratch), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 	if (fd < 0) {
@@ -459,7 +459,7 @@ std_fds(void)
 		if (n < 0 || n == fd) {
 			continue;
 		}
-		(void)dup2(n, fd);
+		UNUSED(dup2(n, fd));
 		close(n);
 	}
 }

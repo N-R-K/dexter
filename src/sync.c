@@ -158,7 +158,7 @@ sync_format(Os *os, Str index, Arena scratch)
 	for (Size i = 0; i < ls.len; ++i) {
 		Arena tmp = scratch;
 		Str p = path_join(&tmp, seg_dir, ls.data[i].name);
-		(void)os_unlink(os, p, tmp); // a directory in seg fails and stays
+		UNUSED(os_unlink(os, p, tmp)); // a directory in seg fails and stays
 	}
 	OsFd fd = os_create(os, fmt_path, scratch);
 	if (!err_ok(fd.err)) {
@@ -376,16 +376,16 @@ sync_store(Os *os, Str seg_path, Str rel, Str src, i64 size, i64 mtime_ns, Arena
 	OsError err = segment_write(os, fd.fd, parsed, meta, scratch);
 	OsError close_err = os_close(os, fd.fd);
 	if (!err_ok(err)) {
-		(void)os_unlink(os, tmp, scratch);
+		UNUSED(os_unlink(os, tmp, scratch));
 		return err;
 	}
 	if (!err_ok(close_err)) {
-		(void)os_unlink(os, tmp, scratch);
+		UNUSED(os_unlink(os, tmp, scratch));
 		return close_err;
 	}
 	OsError rn = os_rename(os, tmp, seg_path, scratch);
 	if (!err_ok(rn)) {
-		(void)os_unlink(os, tmp, scratch);
+		UNUSED(os_unlink(os, tmp, scratch));
 		return rn;
 	}
 	return (OsError){0};
@@ -565,12 +565,12 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 	OsError werr = out->err ? err_fail(S("cannot write the highlight file")) : (OsError){0};
 	OsError cerr = os_close(os, fd.fd);
 	if (!err_ok(werr) || !err_ok(cerr)) {
-		(void)os_unlink(os, tmp_path, pool);
+		UNUSED(os_unlink(os, tmp_path, pool));
 		return !err_ok(werr) ? werr : cerr;
 	}
 	OsError rn = os_rename(os, tmp_path, hl_path, pool);
 	if (!err_ok(rn)) {
-		(void)os_unlink(os, tmp_path, pool);
+		UNUSED(os_unlink(os, tmp_path, pool));
 		return rn;
 	}
 	return (OsError){0};
@@ -772,7 +772,7 @@ cmd_init(Os *os, AppCtx *ctx, Cli cli)
 	}
 	OsError ensure = sync_ensure(os, index, a);
 	if (!err_ok(ensure)) {
-		(void)os_close(os, lock.fd);
+		UNUSED(os_close(os, lock.fd));
 		out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
 		out_flush(err);
 		return 1;

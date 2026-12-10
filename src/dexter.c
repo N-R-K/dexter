@@ -23,6 +23,7 @@ typedef intptr_t   iptr;
 #define MAX(A, B)    ((A) > (B) ? (A) : (B))
 #define S(X)         ((Str){ (u8 *)(X), SIZEOF(X) - 1 })
 #define SC(X)        { (u8 *)(X), SIZEOF(X) - 1 }
+#define UNUSED(X)    ((void)(X))
 
 #ifdef __GNUC__
 	// compile debug builds with -fsanitize=undefined -fsanitize-trap

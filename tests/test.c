@@ -53,70 +53,70 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 static OsFile
 os_read_file(Os *os, Arena *a, Str path)
 {
-	(void)os; (void)a; (void)path;
+	UNUSED(os); UNUSED(a); UNUSED(path);
 	return (OsFile){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsListing
 os_listing(Os *os, Arena *a, Str path)
 {
-	(void)os; (void)a; (void)path;
+	UNUSED(os); UNUSED(a); UNUSED(path);
 	return (OsListing){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsStat
 os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 {
-	(void)os; (void)path; (void)flags; (void)scratch;
+	UNUSED(os); UNUSED(path); UNUSED(flags); UNUSED(scratch);
 	return (OsStat){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsFd
 os_create(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)path; (void)scratch;
+	UNUSED(os); UNUSED(path); UNUSED(scratch);
 	return (OsFd){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsError
 os_close(Os *os, iptr fd)
 {
-	(void)os; (void)fd;
+	UNUSED(os); UNUSED(fd);
 	return err_fail(S("fake: not implemented"));
 }
 
 static OsError
 os_rename(Os *os, Str from, Str to, Arena scratch)
 {
-	(void)os; (void)from; (void)to; (void)scratch;
+	UNUSED(os); UNUSED(from); UNUSED(to); UNUSED(scratch);
 	return err_fail(S("fake: not implemented"));
 }
 
 static OsError
 os_unlink(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)path; (void)scratch;
+	UNUSED(os); UNUSED(path); UNUSED(scratch);
 	return err_fail(S("fake: not implemented"));
 }
 
 static OsError
 os_mkdir(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)path; (void)scratch;
+	UNUSED(os); UNUSED(path); UNUSED(scratch);
 	return err_fail(S("fake: not implemented"));
 }
 
 static OsSpawn
 os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 {
-	(void)os; (void)a; (void)argv; (void)nargs;
+	UNUSED(os); UNUSED(a); UNUSED(argv); UNUSED(nargs);
 	return (OsSpawn){ .err = err_fail(S("fake: not implemented")) };
 }
 
 static OsLock
 os_lock(Os *os, Str path, Arena scratch)
 {
-	(void)os; (void)path; (void)scratch;
+	UNUSED(os); UNUSED(path); UNUSED(scratch);
 	return (OsLock){ .code = OS_LOCK_FAIL, .err = err_fail(S("fake: not implemented")) };
 }
 
@@ -155,7 +155,7 @@ test_str(Arena *a)
 	// copies when an allocation has moved the front past the head
 	Arena cp = *a;
 	Str head2 = str_dup(&cp, S("foo"));
-	(void)arena_array(&cp, u8, 8);
+	UNUSED(arena_array(&cp, u8, 8));
 	Str cat2 = str_cat(&cp, head2, S("baz"));
 	CHECK(cat2.s != head2.s);
 	check_str(cat2, S("foobaz"));
@@ -191,7 +191,7 @@ test_vec(Arena *a)
 	I32Vec w = {0};
 	for (Size i = 0; i < 20; ++i) {
 		*vec_push(&w, &c) = CAST(i32, i);
-		(void)arena_array(&c, u8, 1);
+		UNUSED(arena_array(&c, u8, 1));
 	}
 	CHECK(w.len == 20);
 	CHECK(w.cap > 20);
@@ -335,7 +335,7 @@ test_hash_hex(void)
 static void
 test_str_more(Arena *a)
 {
-	(void)a;
+	UNUSED(a);
 	CHECK(str_match(S("foo.c"), S(".c"), STR_TAIL));
 	CHECK(!str_match(S("foo.cc"), S(".c"), STR_TAIL));
 	CHECK(str_cmp(S("abc"), S("abd")) < 0);
@@ -434,7 +434,7 @@ test_sort(Arena *a)
 	for (Size i = 1; i < ARRLEN(r2); ++i) {
 		CHECK(rec_cmp(r2[i - 1], r2[i]) <= 0);
 	}
-	(void)a;
+	UNUSED(a);
 }
 
 static void
