@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h> // rename
@@ -26,6 +27,11 @@ extern char **environ;
 struct Os {
 	int unused;
 };
+
+typedef struct {
+	void (*fn)(Worker *);
+	Worker *ws;
+} ParallelArg;
 
 // the one place errno becomes a clause, with a code for the refusals the core
 // has to tell apart
@@ -471,6 +477,41 @@ os_symbol(Os *os, Arena *a, Str lib, Str symbol)
 	return (OsSymbol){ .sym = (iptr)sym };
 }
 
+static void *
+parallel_run(void *argp)
+{
+	ParallelArg arg = *(ParallelArg *)argp;
+	arg.fn(arg.ws);
+	return NULL;
+}
+
+static void
+os_parallel(Os *os, Worker *ws, i32 n, void (*fn)(Worker *))
+{
+	UNUSED(os);
+	ASSERT(n > 0);
+	Size nw = n;
+	for (Size i = 1; i < nw; ++i) {
+		pthread_t th;
+		// fn and ws+i ride in the thread's own scratch copy; the trampoline
+		// reads them before sync_worker reuses the space per file
+		Arena sc = ws[i].scratch;
+		ParallelArg *a = arena_item(&sc, ParallelArg);
+		*a = (ParallelArg){ .fn = fn, .ws = ws + i };
+		if (pthread_create(&th, NULL, parallel_run, a) == 0) {
+			ws[i].os_thread_handle = (iptr)th;
+		}
+	}
+	fn(ws); // a slot that could not start is skipped: the shared queue
+	// in fn still draws every file on the caller and the started workers
+	for (Size i = 1; i < nw; ++i) {
+		if (ws[i].os_thread_handle != 0) {
+			UNUSED(pthread_join((pthread_t)ws[i].os_thread_handle, NULL));
+			ws[i].os_thread_handle = 0;
+		}
+	}
+}
+
 //// startup
 
 // a caller may start us with 0..2 closed; give those numbers /dev/null, so no
@@ -512,7 +553,7 @@ int
 main(int argc, char **argv)
 {
 	std_fds();
-	Size cap = (Size)1 << 30;
+	Size cap = (Size)3 << 29; // 1.5 GiB
 	void *raw = mmap(NULL, CAST(size_t, cap), PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (raw == MAP_FAILED) {
@@ -530,6 +571,7 @@ main(int argc, char **argv)
 	ctx.cwd = get_cwd(&ctx.mem);
 	long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
 	ctx.ncpu = CAST(i32, MAX(1, MIN(ncpu, MAXOF(i32))));
+	ctx.env.DEXTER_NTHREADS = str_from_cstr(getenv("DEXTER_NTHREADS"));
 
 	int status = dexter_run(&os, &ctx);
 #if DEBUG

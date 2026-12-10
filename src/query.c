@@ -383,7 +383,7 @@ query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli)
 	}
 	// refresh is silent; diagnostics still go to the context's stderr
 	Out log = { .fd = -2 };
-	if (sync_update(os, found.root, found.index, &log, ctx->err, *a) != 0) {
+	if (sync_update(os, ctx, found.root, found.index, &log, ctx->err, *a) != 0) {
 		return ret;
 	}
 	ret.root = found.root;

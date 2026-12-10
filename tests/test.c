@@ -7,15 +7,41 @@
 // calls it.
 enum { FAKE_CAP = 1 << 13, FAKE_SEG_FD = 7 };
 
+typedef struct {
+	Str path;
+	Str text;
+	u8  kind;
+} FakeEnt;
+
 struct Os {
-	u8   capture[FAKE_CAP];
-	Size captured;
-	u8   seg[FAKE_CAP];
-	Size seg_len;
-	bool fail_write;
-	bool fail_grammar;
-	bool null_grammar;
+	u8      capture[FAKE_CAP];
+	Size    captured;
+	u8      seg[FAKE_CAP];
+	Size    seg_len;
+	bool    fail_write;
+	bool    fail_grammar;
+	bool    null_grammar;
+	FakeEnt ents[16];
+	Size    nents;
 };
+
+static FakeEnt *
+fake_find(Os *os, Str path)
+{
+	for (Size i = 0; i < os->nents; ++i) {
+		if (str_eq(os->ents[i].path, path)) {
+			return &os->ents[i];
+		}
+	}
+	return NULL;
+}
+
+static void
+fake_add(Os *os, Str path, Str text, u8 kind)
+{
+	ASSERT(os->nents < ARRLEN(os->ents));
+	os->ents[os->nents++] = (FakeEnt){ .path = path, .text = text, .kind = kind };
+}
 
 _Noreturn static void
 oom(void)
@@ -55,57 +81,87 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 static OsFile
 os_read_file(Os *os, Arena *a, Str path)
 {
-	UNUSED(os); UNUSED(a); UNUSED(path);
-	return (OsFile){ .err = err_fail(S("fake: not implemented")) };
+	FakeEnt *e = fake_find(os, path);
+	if (e == NULL) {
+		return (OsFile){ .err = { OS_ERR_MISSING, S("no such file or directory") } };
+	}
+	if (e->kind != OS_FILE) {
+		return (OsFile){ .err = err_fail(S("not a regular file")) };
+	}
+	u8 *buf = arena_array(a, u8, e->text.len);
+	for (Size i = 0; i < e->text.len; ++i) {
+		buf[i] = e->text.s[i];
+	}
+	return (OsFile){ .text = { buf, e->text.len } };
 }
 
 static OsListing
 os_listing(Os *os, Arena *a, Str path)
 {
-	UNUSED(os); UNUSED(a); UNUSED(path);
-	return (OsListing){ .err = err_fail(S("fake: not implemented")) };
+	OsListing ret = {0};
+	for (Size i = 0; i < os->nents; ++i) {
+		if (str_eq(os->ents[i].path, path)) {
+			continue;
+		}
+		if (!str_eq(path_parent(os->ents[i].path), path)) {
+			continue;
+		}
+		Str full = os->ents[i].path;
+		Size beg = full.len;
+		while (beg > 0 && full.s[beg - 1] != '/') {
+			--beg;
+		}
+		Str name = str_dup(a, (Str){ full.s + beg, full.len - beg });
+		*vec_push(&ret, a) = (OsEnt){ .name = name, .kind = os->ents[i].kind };
+	}
+	return ret;
 }
 
 static OsStat
 os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 {
-	UNUSED(os); UNUSED(path); UNUSED(flags); UNUSED(scratch);
-	return (OsStat){ .err = err_fail(S("fake: not implemented")) };
+	UNUSED(flags); UNUSED(scratch);
+	FakeEnt *e = fake_find(os, path);
+	if (e == NULL) {
+		return (OsStat){ .err = { OS_ERR_MISSING, S("no such file or directory") } };
+	}
+	return (OsStat){ .size = CAST(i64, e->text.len), .mtime_ns = 12345,
+		.kind = e->kind };
 }
 
 static OsFd
 os_create(Os *os, Str path, Arena scratch)
 {
 	UNUSED(os); UNUSED(path); UNUSED(scratch);
-	return (OsFd){ .err = err_fail(S("fake: not implemented")) };
+	return (OsFd){ .fd = FAKE_SEG_FD };
 }
 
 static OsError
 os_close(Os *os, iptr fd)
 {
 	UNUSED(os); UNUSED(fd);
-	return err_fail(S("fake: not implemented"));
+	return (OsError){0};
 }
 
 static OsError
 os_rename(Os *os, Str from, Str to, Arena scratch)
 {
 	UNUSED(os); UNUSED(from); UNUSED(to); UNUSED(scratch);
-	return err_fail(S("fake: not implemented"));
+	return (OsError){0};
 }
 
 static OsError
 os_unlink(Os *os, Str path, Arena scratch)
 {
 	UNUSED(os); UNUSED(path); UNUSED(scratch);
-	return err_fail(S("fake: not implemented"));
+	return (OsError){0};
 }
 
 static OsError
 os_mkdir(Os *os, Str path, Arena scratch)
 {
 	UNUSED(os); UNUSED(path); UNUSED(scratch);
-	return err_fail(S("fake: not implemented"));
+	return (OsError){0};
 }
 
 static OsSpawn
@@ -142,6 +198,15 @@ os_symbol(Os *os, Arena *a, Str lib, Str symbol)
 		return (OsSymbol){ .sym = (iptr)fn };
 	}
 	return (OsSymbol){ .err = err_fail(S("fake: no such symbol")) };
+}
+
+static void
+os_parallel(Os *os, Worker *ws, i32 n, void (*fn)(Worker *))
+{
+	UNUSED(os);
+	for (i32 i = 0; i < n; ++i) {
+		fn(ws + i);
+	}
 }
 
 #include "harness.c"
@@ -792,6 +857,63 @@ test_parse_c(Arena *a)
 	}
 }
 
+// a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
+// admit two workers, without paying to fill the pages
+static u8 big_mem[384 << 20];
+
+static void
+test_parallel(void)
+{
+	Os os = {0};
+	AppCtx ctx = {0};
+	ctx.ncpu = 4;
+	CHECK(sync_nthreads(&ctx) == 4);
+	ctx.env.DEXTER_NTHREADS = S("");
+	CHECK(sync_nthreads(&ctx) == 4);
+	ctx.env.DEXTER_NTHREADS = S("abc");
+	CHECK(sync_nthreads(&ctx) == 4);
+	ctx.env.DEXTER_NTHREADS = S("0");
+	CHECK(sync_nthreads(&ctx) == 4);
+	ctx.env.DEXTER_NTHREADS = S("-2");
+	CHECK(sync_nthreads(&ctx) == 4);
+	ctx.env.DEXTER_NTHREADS = S("2x");
+	CHECK(sync_nthreads(&ctx) == 4);
+	ctx.env.DEXTER_NTHREADS = S(" 2");
+	CHECK(sync_nthreads(&ctx) == 4);
+	ctx.env.DEXTER_NTHREADS = S("3");
+	CHECK(sync_nthreads(&ctx) == 3);
+	ctx.env.DEXTER_NTHREADS = S("007");
+	CHECK(sync_nthreads(&ctx) == 7);
+	ctx.env.DEXTER_NTHREADS = S("2147483648");
+	CHECK(sync_nthreads(&ctx) == MAXOF(i32));
+	ctx.env.DEXTER_NTHREADS = S("99999999999999999999999");
+	CHECK(sync_nthreads(&ctx) == MAXOF(i32));
+	ctx.ncpu = 0;
+	ctx.env.DEXTER_NTHREADS = (Str){0};
+	CHECK(sync_nthreads(&ctx) == 1);
+
+	// a refresh over the fake table with two workers: the fake runs them one
+	// after another, and replay must still print in name order
+	fake_add(&os, S("/p/a.c"), S("int a;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bb;\n"), OS_FILE);
+	fake_add(&os, S("/p/c.c"), S("int ccc;\n"), OS_FILE);
+	Arena big = arena_create(big_mem, SIZEOF(big_mem));
+	ctx.mem = big;
+	ctx.ncpu = 4;
+	ctx.env.DEXTER_NTHREADS = S("2");
+	Out *out = out_create(&ctx.mem, &os, 2, 1 << 14);
+	Out *err = out_create(&ctx.mem, &os, 2, 4096);
+	int status = sync_refresh(&os, &ctx, S("/p"), S("/p/.dexter"), out, err, ctx.mem);
+	out_flush(out);
+	out_flush(err);
+	CHECK(status == 0);
+	check_str(str_from_span(os.capture, os.capture + os.captured), S(
+		"indexed a.c\n"
+		"indexed b.c\n"
+		"indexed c.c\n"
+		"files=3 indexed=3 skipped=0 removed=0 errors=0\n"));
+}
+
 int
 main(void)
 {
@@ -817,5 +939,7 @@ main(void)
 	test_segment(&a);
 	a = fresh_arena();
 	test_parse_c(&a);
+	a = fresh_arena();
+	test_parallel();
 	return test_result("test");
 }

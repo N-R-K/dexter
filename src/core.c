@@ -36,6 +36,9 @@ enum { ARENA_ZERO = 0x1, ARENA_SOFTFAIL = 0x2 };
 // opaque: main_posix.c defines it, a test platform defines its own
 typedef struct Os Os;
 
+// complete type in sync.c, its only consumer; the seam only names it
+typedef struct Worker Worker;
+
 enum { OS_FILE = 1, OS_DIR, OS_OTHER };
 typedef enum { OS_STAT_FOLLOW = 1 << 0 } OsStatFlags;
 
@@ -88,6 +91,9 @@ typedef struct {
 	Size  nargs;
 	Str   cwd;   // absolute, borrowed
 	i32   ncpu;  // logical processors, at least 1
+	struct { // raw environment values, borrowed
+		Str DEXTER_NTHREADS; // s == NULL when unset
+	} env;
 } AppCtx;
 
 enum { OPT_ERR_UNKNOWN = 1, OPT_ERR_TOO_MANY, OPT_ERR_NOT_ENOUGH };
@@ -155,6 +161,11 @@ static OsError   os_mkdir(Os *os, Str path, Arena scratch);
 static OsSpawn   os_spawn(Os *os, Arena *a, Str *argv, Size nargs);
 static OsLock    os_lock(Os *os, Str path, Arena scratch);
 static OsSymbol  os_symbol(Os *os, Arena *a, Str lib, Str symbol);
+//   os_parallel: run fn(ws+i) for i in [0, n), ws+0 on the caller and the rest
+//     on new threads; a slot whose thread cannot start is skipped (the
+//     shared queue in fn still covers its share). Returns when all have
+//     ended; n == 1 runs fn(ws) on the caller alone
+static void      os_parallel(Os *os, Worker *ws, i32 n, void (*fn)(Worker *));
 
 //// Str
 

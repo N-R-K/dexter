@@ -180,6 +180,34 @@ run_init(Os *os, Str cwd, Str init_root)
 	return run_cmd(os, cwd, args, ARRLEN(args));
 }
 
+// a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
+// admit two workers whatever ncpu asks for
+static u8 big_mem[384 << 20];
+
+static int
+run_cmd_big(Os *os, Str cwd, Str *args, Size nargs, i32 ncpu, Str nthreads)
+{
+	Arena s = arena_create(big_mem, SIZEOF(big_mem));
+	AppCtx ctx = {0};
+	ctx.mem = s;
+	ctx.cwd = str_dup(&ctx.mem, cwd);
+	ctx.ncpu = ncpu;
+	ctx.env.DEXTER_NTHREADS = nthreads;
+	ctx.args = args;
+	ctx.nargs = nargs;
+	capture2(str_from_cstr(cap_out), str_from_cstr(cap_err));
+	int status = dexter_run(os, &ctx);
+	capture_end();
+	return status;
+}
+
+static int
+run_init_big(Os *os, Str cwd, i32 ncpu, Str nthreads)
+{
+	Str args[] = { S("init") };
+	return run_cmd_big(os, cwd, args, ARRLEN(args), ncpu, nthreads);
+}
+
 static Size
 segment_count(Os *os, Str index, Arena scratch)
 {
@@ -930,6 +958,91 @@ test_blocking_wait(Os *os)
 	CHECK(capture_empty(cap_err));
 }
 
+static void
+test_parallel(Os *os)
+{
+	Arena perm = fresh_arena();
+	Str proj = under(&perm, "parallel/proj");
+	make_dir(under(&perm, "parallel"));
+	make_dir(proj);
+	char namebuf[32];
+	char textbuf[64];
+	for (Size i = 0; i < 64; ++i) {
+		snprintf(namebuf, SIZEOF(namebuf), "f%02d.c", (int)i);
+		snprintf(textbuf, SIZEOF(textbuf),
+			"int v%d;\nint fn%d(void) { return %d; }\n",
+			(int)i, (int)i, (int)i);
+		put(path_join(&perm, proj, str_from_cstr(namebuf)),
+			str_from_cstr(textbuf));
+	}
+	Str bad = path_join(&perm, proj, S("bad.c"));
+	put(bad, S("int bad;\n"));
+	ASSERT(chmod(cstr(bad), 0) == 0); // its worker read fails: errors=1 below
+	Str index = path_join(&perm, proj, S(".dexter"));
+	Str hl = path_join(&perm, index, S("highlight.vim"));
+
+	// ncpu 8 over 384 MiB admits two workers at the slice floor; output must
+	// stay in name order whatever order the workers finish in
+	CHECK(run_init_big(os, proj, 8, (Str){0}) == 1); // bad.c errors
+	CHECK(capture_has(cap_err, S("dexter: bad.c: permission denied\n")));
+	CHECK(capture_lines(cap_out) == 65);
+	CHECK(capture_has(cap_out, S("files=65 indexed=64 skipped=0 removed=0 errors=1\n")));
+	{
+		Str cap = capture(cap_out);
+		Size first = str_index_str(cap, S("indexed f00.c\n"), 0x0);
+		Size last = str_index_str(cap, S("indexed f63.c\n"), 0x0);
+		CHECK(first >= 0 && last > first);
+	}
+	CHECK(segment_count(os, index, perm) == 64);
+
+	// a plain second init takes the already-initialized shortcut; drop the
+	// highlight file to force a refresh, which must skip everything
+	CHECK(err_ok(os_unlink(os, hl, perm)));
+	CHECK(run_init_big(os, proj, 8, S("4")) == 1);
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_has(cap_out, S("files=65 indexed=0 skipped=64 removed=0 errors=1\n")));
+
+	// one changed file: exactly that one re-indexes, in parallel
+	Str f07 = path_join(&perm, proj, S("f07.c"));
+	put(f07, S("int v7;\nint fn7(void) { return 7; }\n/* changed */\n"));
+	CHECK(err_ok(os_unlink(os, hl, perm)));
+	CHECK(run_init_big(os, proj, 8, S("4")) == 1);
+	CHECK(capture_lines(cap_out) == 2);
+	CHECK(capture_has(cap_out, S("indexed f07.c\n")));
+	CHECK(capture_has(cap_out, S("files=65 indexed=1 skipped=63 removed=0 errors=1\n")));
+	ASSERT(chmod(cstr(bad), 0600) == 0);
+
+	// the query path refreshes the same way and then answers from the index
+	Str def7[] = { S("def"), S("--path"), f07, S("fn7") };
+	CHECK(run_cmd_big(os, proj, def7, ARRLEN(def7), 8, S("4")) == 0);
+	CHECK(capture_has(cap_out, S("f07.c:2:")));
+	CHECK(capture_empty(cap_err));
+
+	// DEXTER_NTHREADS=1 and a parallel run print identical output
+	Str proj2 = under(&perm, "parallel/proj2");
+	make_dir(proj2);
+	for (Size i = 0; i < 8; ++i) {
+		snprintf(namebuf, SIZEOF(namebuf), "g%d.c", (int)i);
+		snprintf(textbuf, SIZEOF(textbuf), "int g%d;\n", (int)i);
+		put(path_join(&perm, proj2, str_from_cstr(namebuf)),
+			str_from_cstr(textbuf));
+	}
+	Str index2 = path_join(&perm, proj2, S(".dexter"));
+	CHECK(run_init_big(os, proj2, 8, S("1")) == 0);
+	CHECK(capture_lines(cap_out) == 9);
+	CHECK(capture_has(cap_out, S("files=8 indexed=8 skipped=0 removed=0 errors=0\n")));
+	{
+		Str argv[] = { S("rm"), S("-rf"), index2 };
+		Arena rm_a = perm;
+		OsSpawn sp = os_spawn(os, &rm_a, argv, ARRLEN(argv));
+		CHECK(err_ok(sp.err) && sp.status == 0);
+	}
+	CHECK(run_init_big(os, proj2, 8, S("4")) == 0);
+	CHECK(capture_lines(cap_out) == 9);
+	CHECK(capture_has(cap_out, S("files=8 indexed=8 skipped=0 removed=0 errors=0\n")));
+	CHECK(segment_count(os, index2, perm) == 8);
+}
+
 int
 main(void)
 {
@@ -1155,6 +1268,7 @@ main(void)
 	test_unreadable_source(&os);
 	test_symlink_and_git(&os);
 	test_blocking_wait(&os);
+	test_parallel(&os);
 	{
 		Arena g = fresh_arena();
 		Str global = under(&g, "global");

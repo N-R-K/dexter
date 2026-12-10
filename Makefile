@@ -6,7 +6,7 @@ DESTDIR ?=
 
 # the grammars are dlopen'd at runtime, hence -ldl
 TS_CFLAGS = $(shell pkg-config --cflags tree-sitter 2>/dev/null)
-TS_LIBS = $(shell pkg-config --libs tree-sitter 2>/dev/null) -ldl
+TS_LIBS = $(shell pkg-config --libs tree-sitter 2>/dev/null) -ldl -pthread
 
 CPPFLAGS += $(TS_CFLAGS)
 LDLIBS += $(TS_LIBS)

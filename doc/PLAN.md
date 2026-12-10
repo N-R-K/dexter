@@ -277,36 +277,63 @@ file can run Vimscript (`:sandbox source` cannot be used: Vim rejects
 - **Global name interning:** the duplicated name bytes across per-file
   segments measured only a few hundred KB — not worth a global structure.
 
-## Threading (decided, not built)
+## Threading (built)
 
 The seam, modelled on quicktags (`src/ctags.cpp`; skeeto-style itself says
 nothing about threads):
 
 ```c
-static i32  os_ncpu(Os *);   // logical processors, at least 1
 // Run fn(ws+i) for i in [0, n): ws+0 on the caller, the rest on new
-// threads, or on the caller if one cannot start. Returns when all end.
+// threads; a slot that cannot start is skipped. Returns when all end.
 static void os_parallel(Os *, Worker *ws, i32 n, void (*fn)(Worker *));
 ```
 
-`Worker` holds that thread's own scratch arena (reset per file), its counters
-and its log; `n = min(os_ncpu(os), nfiles)`, and nothing is spawned when there
-is nothing to do. The file list is complete before the first thread starts
-(one serial stat pass, sorted by size descending), so the queue is an atomic
-counter, not a structure: each worker draws the next index and exits when it
-passes the end. No worker ever waits, so no futex, mutex, condvar or backoff
-appears in the design, and size-descending order keeps one large file from
-starting last and finishing alone. (pathdup's futex hand-off was rejected for
-the same reason: our list is known up front and each file owns its output.)
+There is no `os_ncpu`: `AppCtx.ncpu` already carries `sysconf` from `main`.
+`Worker` (defined in `sync.c`, its only consumer) holds that worker's slice
+of the parent scratch arena. Only the per-file body of `sync_refresh` runs in
+parallel; discovery, the stat pass, sweep and highlight writing stay serial.
+
+The platform mapping is 1.5 GiB. At the parallel point the remaining scratch
+(`scratch.end - scratch.beg`) is carved into `n` equal slices, one per worker,
+reset per file; `n = 1` gets the whole remainder, less the ~88 B/file the
+stat/outcome arrays add over the old `keep[]` byte. `n` starts at `min(requested, queued files)` and is reduced while a
+slice would fall below 128 MiB. Requested comes from `DEXTER_NTHREADS`,
+handed raw as `ctx.env.DEXTER_NTHREADS` and parsed strictly in the core:
+unset, empty, garbage or ≤ 0 falls back to `ncpu`; a valid value is respected
+even above `ncpu` (then capped by queued count and the slice floor);
+`DEXTER_NTHREADS=1` forces the serial path.
+
+The file list is complete before the first thread starts (one serial stat
+pass over the name-sorted files, then queued indices sorted by size
+descending), so the queue is an atomic counter in the job struct, not a
+structure: each worker draws the next index with an atomic fetch-add and
+exits when it passes the end. No worker ever waits, so no futex, mutex,
+condvar or backoff appears in the design, and size-descending order keeps one
+large file from starting last and finishing alone. (pathdup's futex hand-off
+was rejected for the same reason: our list is known up front and each file
+owns its output.) The counter is a plain `Size` driven by the GNU
+`__atomic_fetch_add` builtin for now; abstracting it behind backends (GNU
+builtins vs C11 `<stdatomic.h>`) is later work.
 
 Nothing is shared but the counter: whoever draws a file writes that file's
-segment (temp + rename), and per-worker counters and logs are summed after
-the join, so output does not depend on scheduling. Each worker keeps its own
-`TSParser` and tree, and `ts_set_allocator` is never called, so tree-sitter
-stays on thread-safe libc `malloc`. Job state lives in a struct passed in (no
-statics) and failures are results rather than `exit()`, so the same code
-serves a later daemon; a parked pool would be a separate seam. Tests will run
-the workers one after another, without threads.
+segment (temp + rename) plus its outcome slot, and after the join the caller
+replays indexed/removed/error lines and counts in name order, so output is
+byte-identical to the serial loop (the only loss is live progress lines).
+Each `parse_source` call makes and frees its own `TSParser`, and
+`ts_set_allocator` is never called, so tree-sitter stays on thread-safe libc
+`malloc`. Job state lives in a struct passed in (no statics) and per-file
+failures are results in outcome slots rather than `exit()`, so the same code
+serves a later daemon; a parked pool would be a separate seam. A worker that
+cannot start is simply skipped: the shared counter means the caller and the
+started workers still draw every file. Tests run the fake `os_parallel` serially,
+exercise the real pthreads in `posix-test`, and race-check the whole suite
+under ThreadSanitizer (`posix-test-tsan`).
+
+Accepted limit: the slice floor is a floor only — a source needing more than
+128 MiB of arena (about 17 MB at the measured density of ~7.3× source size;
+sqlite3.c peaks at 71.7 MiB) will `oom()`-die under parallelism where serial
+succeeds. `DEXTER_NTHREADS=1` is the workaround; shrinking parse arena use is
+an open question below.
 
 ## Build & language loading (decided)
 
@@ -331,8 +358,8 @@ Loading goes through one generic platform primitive,
 `os_symbol(os, a, lib, symbol)`: it appends the platform extension (`.so` in
 `main_posix.c`; a macOS platform would say `.dylib` there and nowhere else),
 `dlopen`s the bare soname (`libtree-sitter-<lang>.so`, found via the normal
-search path — a literal `$LIBDIR` is never read, and dexter still reads no
-environment), `dlsym`s the symbol (`tree_sitter_<lang>`), and returns its
+search path — a literal `$LIBDIR` is never read, and dexter reads no
+environment for library paths), `dlsym`s the symbol (`tree_sitter_<lang>`), and returns its
 address as an `iptr` in an `OsSymbol`. Nothing is ever `dlclose`d: a one-shot
 process exit reclaims it. The seam knows nothing about grammars or languages
 and `struct Os` holds no cache.
@@ -344,7 +371,7 @@ extraction for that language exists — today only C) it resolves the grammar
 via `os_symbol`, ABI-validates it once with a throwaway parser, and stores
 the `GrammarFn *` in the caller's zeroed `GrammarFn *langs[LANG_COUNT]`
 table. The table is read-only after init, which is what `os_parallel`
-workers will receive. A missing or incompatible grammar is a loud fatal
+workers receive. A missing or incompatible grammar is a loud fatal
 (`dexter: cannot load grammar: …`, exit 1) from `sync_refresh` before any
 file is stored, never a silently empty index. A distro that does not package
 a grammar is answered by vendoring that grammar's `parser.c`, not by changing
@@ -356,3 +383,7 @@ code.
   does not.
 - **C++ specifics:** the extraction schema was validated on C; qualified
   names, classes and templates will test the query side.
+- **Arena usage on large files:** parse allocations peak at ~7.3× source size
+  (sqlite3.c: 71.7 MiB of worker arena for 9.8 MiB of source), which is what
+  forces the threading slice floor; shrinking this is the memory
+  optimization to investigate next.

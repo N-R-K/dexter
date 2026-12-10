@@ -8,8 +8,11 @@ DEPS = -MMD -MP
 # Tests and the debug binary always carry sanitizers and a trap on undefined
 # behavior; none of them is a benchmark, so nothing gets a release build.
 DEBUG = -O0 -g3 -DDEBUG -fsanitize=address,undefined -fsanitize-trap=undefined -fno-omit-frame-pointer
+# TSan cannot share a binary with ASan; this suite is the race check for the
+# parallel refresh (per-worker arenas, outcomes written to disjoint slots)
+TSAN = -O1 -g -DDEBUG -fsanitize=thread -fno-omit-frame-pointer
 # one target per suite, so `make -j test` runs them together
-SUITES = tests/test tests/posix-test
+SUITES = tests/test tests/posix-test tests/posix-test-tsan
 
 .PHONY: test lint dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
 
@@ -21,6 +24,9 @@ tests/test: tests/test.c tests/harness.c $(wildcard src/*.c)
 
 tests/posix-test: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/posix-test.c $(LDLIBS)
+
+tests/posix-test-tsan: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(TSAN) $(DEPS) $(LDFLAGS) -o $@ tests/posix-test.c $(LDLIBS)
 
 # the first suite runs the core over a fake platform, the second the real POSIX
 # seam against a temporary directory of its own, so -j is safe

@@ -23,6 +23,39 @@ typedef struct {
 	Size errors;
 } SyncStats;
 
+enum { OUT_PENDING = 0, OUT_INDEXED, OUT_SKIPPED, OUT_REMOVED, OUT_ERROR, OUT_SILENT };
+
+// one file's fate in a refresh: settled files are decided in the serial stat
+// pass, queued files by their worker; replayed in name order after the join
+typedef struct {
+	OsError err;
+	u8      code;
+	bool    keep;
+} FileOutcome;
+
+typedef struct {
+	Os         *os;
+	StrVec     *files;
+	SegOrder   *order;    // queued indices, size descending
+	OsStat     *stats;
+	FileOutcome *outcomes;
+	Str         root;
+	Str         seg_dir;
+	GrammarFn **langs;
+	Size        nq;       // queued (stat-ok regular) file count
+	Size        next;     // atomic counter workers draw from; plain Size
+} SyncJob;
+
+typedef struct Worker {
+	Arena   scratch; // this worker's slice of the parent arena; reset per file
+	SyncJob *job;    // shared: one job (one atomic counter) for all workers
+	iptr     os_thread_handle; // the platform's thread id, 0 until started
+} Worker;
+
+// worker slices below this lose more to oom() than parallelism buys:
+// sqlite3.c (9.8 MiB source) peaks at 71.7 MiB of worker arena
+enum { SYNC_MIN_SLICE = 128 << 20 };
+
 //// sync
 
 static bool
@@ -576,8 +609,79 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 	return (OsError){0};
 }
 
+static i32
+sync_nthreads(AppCtx *ctx)
+{
+	i32 fallback = ctx->ncpu > 0 ? ctx->ncpu : 1;
+	if (ctx->env.DEXTER_NTHREADS.s == NULL) {
+		return fallback;
+	}
+	// strict whole-string decimal; a positive overflow is a huge request the
+	// caps in sync_refresh bound anyway, never garbage
+	I64Res r = parse_i64(ctx->env.DEXTER_NTHREADS, 1, MAXOF(i32));
+	if (r.err == PARSE_OK) {
+		return CAST(i32, r.val);
+	}
+	if (r.err == PARSE_TOO_HIGH) {
+		return MAXOF(i32);
+	}
+	return fallback;
+}
+
+static void
+sync_worker(Worker *ws)
+{
+	SyncJob *job = ws->job;
+	for (;;) {
+		// GNU atomic builtin for now; abstracting it behind backends (GNU
+		// builtins vs C11 <stdatomic.h>) is later work
+		Size draw = __atomic_fetch_add(&job->next, 1, __ATOMIC_RELAXED);
+		if (draw >= job->nq) {
+			break;
+		}
+		Size i = job->order[draw].idx;
+		FileOutcome *oc = &job->outcomes[i];
+		Arena tmp = ws->scratch; // fresh front per file; ws->scratch never bumps
+		Str rel = job->files->data[i];
+		OsStat stt = job->stats[i];
+		Str seg_path = segment_path(&tmp, job->seg_dir, rel);
+		if (sync_current(job->os, seg_path, rel, stt.size, stt.mtime_ns, tmp)) {
+			oc->code = OUT_SKIPPED;
+			continue;
+		}
+		Str abs = path_join(&tmp, job->root, rel);
+		OsFile src = os_read_file(job->os, &tmp, abs);
+		if (!err_ok(src.err)) {
+			if (src.err.code == OS_ERR_MISSING) {
+				OsError rm = os_unlink(job->os, seg_path, tmp);
+				if (err_ok(rm)) {
+					oc->code = OUT_REMOVED;
+				} else if (rm.code != OS_ERR_MISSING) {
+					oc->code = OUT_ERROR;
+					oc->err = rm;
+				} else {
+					oc->code = OUT_SILENT;
+				}
+				oc->keep = false;
+				continue;
+			}
+			oc->code = OUT_ERROR;
+			oc->err = src.err;
+			continue;
+		}
+		OsError wr = sync_store(job->os, job->langs, seg_path, rel, src.text,
+			stt.size, stt.mtime_ns, tmp);
+		if (!err_ok(wr)) {
+			oc->code = OUT_ERROR;
+			oc->err = wr;
+			continue;
+		}
+		oc->code = OUT_INDEXED;
+	}
+}
+
 static int
-sync_refresh(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
+sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena scratch)
 {
 	FormatRes fmt = sync_format(os, index, scratch);
 	if (!err_ok(fmt.err)) {
@@ -600,79 +704,131 @@ sync_refresh(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
 		out_flush(err);
 		return 1;
 	}
-	u8 *keep = arena_array_zero(&scratch, u8, files.len);
-
-	SyncStats st = {0};
+	OsStat *stats = arena_array_zero(&scratch, OsStat, files.len);
+	FileOutcome *outcomes = arena_array_zero(&scratch, FileOutcome, files.len);
 	Str seg_dir = path_join(&scratch, index, S("seg"));
+
+	// serial stat pass: missing and unreadable files settle here, regular
+	// files queue for the workers (oc->code stays OUT_PENDING until then)
+	Size nq = 0;
 	for (Size i = 0; i < files.len; ++i) {
 		Arena tmp = scratch;
 		Str rel = files.data[i];
+		FileOutcome *oc = &outcomes[i];
 		Str abs = path_join(&tmp, root, rel);
 		OsStat stt = os_stat(os, abs, 0, tmp);
-		st.files++;
-		Str seg_path = segment_path(&tmp, seg_dir, rel);
+		stats[i] = stt;
 		if (!err_ok(stt.err)) {
 			if (stt.err.code == OS_ERR_MISSING) {
+				Str seg_path = segment_path(&tmp, seg_dir, rel);
 				OsError rm = os_unlink(os, seg_path, tmp);
 				if (err_ok(rm)) {
-					st.removed++;
-					out_strv(out, S("removed "), rel, S("\n"));
+					oc->code = OUT_REMOVED;
 				} else if (rm.code != OS_ERR_MISSING) {
-					st.errors++;
-					out_strv(err, S("dexter: "), rel, S(": "), rm.text, S("\n"));
+					oc->code = OUT_ERROR;
+					oc->err = rm;
+				} else {
+					oc->code = OUT_SILENT;
 				}
 				continue;
 			}
-			st.errors++;
-			out_strv(err, S("dexter: "), rel, S(": "), stt.err.text, S("\n"));
-			keep[i] = 1;
+			oc->code = OUT_ERROR;
+			oc->err = stt.err;
+			oc->keep = true;
 			continue;
 		}
 		if (stt.kind != OS_FILE) {
-			st.errors++;
-			out_strv(err, S("dexter: "), rel, S(": not a regular file\n"));
-			keep[i] = 1;
+			oc->code = OUT_ERROR;
+			oc->err = err_fail(S("not a regular file"));
+			oc->keep = true;
 			continue;
 		}
-		keep[i] = 1;
-		if (sync_current(os, seg_path, rel, stt.size, stt.mtime_ns, tmp)) {
-			st.skipped++;
-			continue;
-		}
-		OsFile src = os_read_file(os, &tmp, abs);
-		if (!err_ok(src.err)) {
-			if (src.err.code == OS_ERR_MISSING) {
-				OsError rm = os_unlink(os, seg_path, tmp);
-				if (err_ok(rm)) {
-					st.removed++;
-					out_strv(out, S("removed "), rel, S("\n"));
-				} else if (rm.code != OS_ERR_MISSING) {
-					st.errors++;
-					out_strv(err, S("dexter: "), rel, S(": "), rm.text, S("\n"));
-				}
-				keep[i] = 0;
-				continue;
+		oc->keep = true;
+		++nq;
+	}
+
+	if (nq > 0) {
+		i32 req;
+		Size n;
+		Size remaining;
+		SyncJob *job;
+		Worker *ws;
+		u8 *front;
+		Size slice;
+		SegOrder *order;
+		Size k = 0;
+		// queued indices by size descending, name order on ties
+		order = arena_array(&scratch, SegOrder, nq);
+		for (Size i = 0; i < files.len; ++i) {
+			if (outcomes[i].code == OUT_PENDING) {
+				order[k++] = (SegOrder){ .idx = i,
+					.score = CAST(Size, stats[i].size) };
 			}
-			st.errors++;
-			out_strv(err, S("dexter: "), rel, S(": "), src.err.text, S("\n"));
-			continue;
 		}
-		OsError wr = sync_store(os, langs, seg_path, rel, src.text, stt.size, stt.mtime_ns, tmp);
-		if (!err_ok(wr)) {
-			st.errors++;
-			out_strv(err, S("dexter: "), rel, S(": "), wr.text, S("\n"));
-			continue;
+		ASSERT(k == nq);
+		sort_segorder(order, nq);
+
+		// carve the arena's remainder into equal per-worker slices; reduce
+		// the count until each slice clears the floor (n == 1 keeps all of
+		// it, less the ~88 B/file the stat/outcome arrays add over keep[])
+		req = sync_nthreads(ctx);
+		n = MIN(CAST(Size, req), nq);
+		remaining = scratch.end - scratch.beg;
+		while (n > 1 && remaining / n < (Size)SYNC_MIN_SLICE) {
+			--n;
 		}
-		st.indexed++;
-		out_strv(out, S("indexed "), rel, S("\n"));
+		job = arena_item(&scratch, SyncJob);
+		ws = arena_array_zero(&scratch, Worker, n);
+		*job = (SyncJob){ .os = os, .files = &files, .order = order,
+			.stats = stats, .outcomes = outcomes, .root = root,
+			.seg_dir = seg_dir, .langs = langs, .nq = nq };
+		front = scratch.beg;
+		slice = (scratch.end - front) / n;
+		for (Size w = 0; w < n; ++w) {
+			ws[w].job = job;
+			ws[w].scratch.beg = front + w * slice;
+			ws[w].scratch.end = w + 1 == n ? scratch.end
+				: front + (w + 1) * slice;
+		}
+		os_parallel(os, ws, CAST(i32, n), sync_worker);
+	}
+
+	// replay outcomes in name order: byte-identical to the serial loop
+	SyncStats st = {0};
+	st.files = files.len;
+	for (Size i = 0; i < files.len; ++i) {
+		FileOutcome *oc = &outcomes[i];
+		Str rel = files.data[i];
+		switch (oc->code) {
+		case OUT_INDEXED:
+			st.indexed++;
+			out_strv(out, S("indexed "), rel, S("\n"));
+			break;
+		case OUT_SKIPPED:
+			st.skipped++;
+			break;
+		case OUT_REMOVED:
+			st.removed++;
+			out_strv(out, S("removed "), rel, S("\n"));
+			break;
+		case OUT_ERROR:
+			st.errors++;
+			out_strv(err, S("dexter: "), rel, S(": "), oc->err.text, S("\n"));
+			break;
+		case OUT_SILENT:
+			break;
+		default:
+			ASSERT(0); // a queued file always gets its outcome from a worker
+		}
 	}
 
 	StrVec live = {0};
 	for (Size i = 0; i < files.len; ++i) {
-		if (keep[i]) {
+		if (outcomes[i].keep) {
 			*vec_push(&live, &scratch) = files.data[i];
 		}
 	}
+
 	OsError sweep = sync_sweep(os, seg_dir, &live, &st, out, scratch);
 	if (!err_ok(sweep)) {
 		st.errors++;
@@ -720,7 +876,7 @@ sync_finish(Os *os, iptr lock_fd, int status, Out *out, Out *err)
 }
 
 static int
-sync_update(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
+sync_update(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena scratch)
 {
 	OsError ensure = sync_ensure(os, index, scratch);
 	if (!err_ok(ensure)) {
@@ -735,7 +891,7 @@ sync_update(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
 		out_flush(err);
 		return 1;
 	}
-	int status = sync_refresh(os, root, index, out, err, scratch);
+	int status = sync_refresh(os, ctx, root, index, out, err, scratch);
 	return sync_finish(os, lock.fd, status, out, err);
 }
 
@@ -785,6 +941,6 @@ cmd_init(Os *os, AppCtx *ctx, Cli cli)
 		out_flush(err);
 		return 1;
 	}
-	int status = sync_refresh(os, root.path, index, out, err, a);
+	int status = sync_refresh(os, ctx, root.path, index, out, err, a);
 	return sync_finish(os, lock.fd, status, out, err);
 }

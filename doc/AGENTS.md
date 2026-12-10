@@ -42,15 +42,18 @@ core either.
 
 | Field | Meaning |
 | --- | --- |
-| `mem` | the platform's arena over one 1 GiB anonymous mapping; copy it by value for scratch |
+| `mem` | the platform's arena over one 1.5 GiB anonymous mapping; copy it by value for scratch |
 | `out`, `err` | buffered stdout/stderr, allocated from `mem` and recreated by each `dexter_run` |
 | `args` | `argv[1..]`, borrowed from the platform |
 | `cwd` | absolute path, borrowed; `s == NULL` if `getcwd` failed |
 | `ncpu` | logical processors, at least 1 |
+| `env` | raw environment values, borrowed; `env.DEXTER_NTHREADS` has `s == NULL` when unset |
 
-No environment value is read: the CLI operands and `cwd` are all the context
-there is, and `sync.c` resolves `ROOT`, `--path` and the `.dexter` marker
-against `ctx->cwd`. The 1 GiB mapping has no `MAP_NORESERVE` (it only changes
+One environment value is read: `DEXTER_NTHREADS`, handed raw in `ctx.env`
+and parsed by `sync.c` (unset/garbage/≤ 0 means `ncpu`; see PLAN.md). The CLI
+operands and `cwd` are otherwise all the context there is, and `sync.c`
+resolves `ROOT`, `--path` and the `.dexter` marker against `ctx->cwd`. The
+1.5 GiB mapping has no `MAP_NORESERVE` (it only changes
 commit accounting); pages cost memory when touched. In `DEBUG`, `main` unmaps
 the block after `dexter_run` returns so the leak checker sees a clean process;
 otherwise there is no teardown — the OS reclaims the process. `oom()` is the
@@ -96,6 +99,7 @@ writes the path over live data.
 | `os_spawn(os, a, argv, nargs)` | `execvp`, no shell; stdout captured into `a`, stderr discarded |
 | `os_lock(os, path, scratch)` | blocking exclusive `flock` retrying interruptions, so a second updater waits in the kernel; the returned fd holds it until `os_close` |
 | `os_symbol(os, a, lib, symbol)` | appends the platform extension (`.so` on POSIX) to `lib`, loads it by bare soname and resolves `symbol`; the address returns as an `iptr` `sym`, the library is never closed, and a failure's text is copied into `a` |
+| `os_parallel(os, ws, n, fn)` | runs `fn(ws+i)` for `i` in `[0, n)`: `ws+0` on the caller, the rest on new threads (a slot that cannot start is skipped; the shared queue still covers it); returns when all end; `n == 1` runs `fn(ws)` alone |
 
 The core does the rest over `os_listing`: the recursion, the `.c`/`.h` filter
 and the hidden-directory skip. `os_spawn` serves source discovery alone — the
@@ -110,7 +114,6 @@ as its target does.
 
 | Thing | Lands in |
 | --- | --- |
-| `os_parallel`, `Worker`, `pthread` (threading) | a later stage; the decided design is in PLAN.md |
 | raw `os_open`/`os_read`/`os_pread` (partial segment reads) | later; the queries read whole segments with `os_read_file` for now |
 | `os_exit` (a fatal path that must flush first) | with that path |
 | `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see PLAN.md |
