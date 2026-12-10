@@ -122,17 +122,26 @@ export def DefCmd(name: string)
   execute 'tag ' .. fnameescape(n)
 enddef
 
-# the 'tagfunc' for Ctrl+]: null or no hit means "no definition",
-# which lets a plain 'tags' file answer instead; a `:tag /pattern` regex search
-# is ctags' job, so that falls through untouched.
+# what a miss returns: v:null lets a plain 'tags' file answer, but with no
+# tags file Vim raises E433 and then E426 -- two errors and a hit-enter
+# prompt on Ctrl+]. An empty list there is the single E426, and no echomsg
+# rides on a named miss either: over the E426 it is the second line that
+# prompts at the default 'cmdheight'
+def NoHit(): any
+  return empty(tagfiles()) ? [] : null
+enddef
+
+# the 'tagfunc' for Ctrl+]: a miss falls back to a plain 'tags' file when
+# there is one (NoHit); a `:tag /pattern` regex search is ctags' job, so
+# that falls through untouched as well.
 export def Def(pattern: string, flags: string, info: dict<any>): any
   if flags =~# 'r'
-    return null
+    return NoHit()
   endif
   var name = pattern == '' ? expand('<cword>') : pattern
   if name == ''
     echomsg 'dexter: no name under the cursor'
-    return null
+    return NoHit()
   endif
   # a tagfunc in the quickfix window has no file of its own: the entry under the
   # cursor names one
@@ -151,8 +160,7 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
       cmd: 'call cursor(' .. h.lnum .. ', ' .. h.col .. ')'})
   endfor
   if empty(items)
-    echomsg 'dexter: no definition for ' .. name
-    return null
+    return NoHit()
   endif
   return items
 enddef

@@ -34,6 +34,41 @@ try
   assert_equal(3, line('.'), 'definition line')
   assert_equal(5, col('.'), 'definition column')
 
+  # no definition and no 'tags' file: the single E426, never E433 -- with
+  # both, Ctrl+] stops for Enter twice, and an echomsg over the E426 would
+  # prompt again as the second line
+  setlocal tags=/nonexistent/dexter-smoke-tags
+  messages clear
+  cursor(10, 3)  # on `return` in beta: a word dexter never indexes
+  try
+    execute "normal \<C-]>"
+    assert_true(false, 'Ctrl+] on a missing tag raised nothing')
+  catch
+    assert_match('E426', v:exception, 'Ctrl+] on a missing tag')
+  endtry
+  assert_equal([10, 3], [line('.'), col('.')], 'missing tag did not move')
+  assert_notmatch('E433', execute('messages'), 'no E433 without a tags file')
+  assert_notmatch('dexter: no definition', execute('messages'),
+    'no second line over the E426')
+  assert_equal([], taglist('return'), 'taglist with no tags file')
+  # a 'tags' file still answers when dexter does not, and a miss in front of
+  # one is likewise the single E426
+  var tagfile = $DEXTER_PROJ .. '/ctags-fixture'
+  writefile(['!_TAG_FILE_FORMAT' .. "\t2\t/extended format/",
+    'onlyctags' .. "\t" .. $DEXTER_PROJ .. '/src/a.c' .. "\t" ..
+    '/^int alpha(int x)$/;"' .. "\t" .. 'f'], tagfile)
+  execute 'setlocal tags=' .. fnameescape(tagfile)
+  tag onlyctags
+  assert_equal(3, line('.'), 'tags-file fallback definition line')
+  assert_equal(1, len(taglist('onlyctags')), 'taglist finds the tags-file entry')
+  try
+    execute 'DexterDef return'
+    assert_true(false, 'DexterDef on a missing tag raised nothing')
+  catch
+    assert_match('E426', v:exception, 'DexterDef on a missing tag')
+  endtry
+  setlocal tags&
+
   # the cached highlight list: macros, types and enum constants. A reload is a
   # fresh syntax and BufEnter sources the list, so this checks the plugin's
   # wiring, not just the function.

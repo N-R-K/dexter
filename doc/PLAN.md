@@ -29,7 +29,11 @@ startup (lazy), small/simple Vim(9)script glue.
   shell, reports the status in `v:shell_error`, and hands back `''` rather
   than `[]` when the command prints nothing. A `tagfunc` entry's `cmd` may be
   any Ex command — `call cursor(l, c)` lands exactly on that line and column —
-  and returning `v:null` falls back to the standard `'tags'` lookup.
+  and returning `v:null` falls back to the standard `'tags'` lookup. With no
+  tags file that fallback raises E433 then E426 — two errors and a hit-enter
+  prompt — so a miss returns an empty list when `tagfiles()` is empty (the
+  single E426), and no `echomsg` rides on top of it: at the default
+  `'cmdheight'` that second line prompts again.
 
 ## Parsing boundary (decided)
 
