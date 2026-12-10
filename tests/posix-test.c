@@ -361,6 +361,97 @@ test_scope(Os *os)
 	CHECK(!capture_has(cap_out, S("b.c:")));
 }
 
+// `def` with --path under the root orders hits by the path components they
+// share with the buffer file, same tree first; the hit set is unchanged
+static void
+test_def_order(Os *os)
+{
+	Arena perm = fresh_arena();
+	Str proj = under(&perm, "deforder/proj");
+	Str a_c = under(&perm, "deforder/proj/src/a.c");
+	Str impl = under(&perm, "deforder/proj/src/impl.c");
+	Str sub_impl = under(&perm, "deforder/proj/src/sub/impl.c");
+	Str sub_use = under(&perm, "deforder/proj/src/sub/use.c");
+	Str fake = under(&perm, "deforder/proj/tests/fake.c");
+	Str fakeuse = under(&perm, "deforder/proj/tests/fakeuse.c");
+	make_dir(under(&perm, "deforder"));
+	make_dir(proj);
+	make_dir(under(&perm, "deforder/proj/src"));
+	make_dir(under(&perm, "deforder/proj/src/sub"));
+	make_dir(under(&perm, "deforder/proj/tests"));
+	put(a_c, S("int f(void);\nint use_f(void)\n{\n\treturn f();\n}\n"));
+	put(impl, S("int f(void) { return 1; }\n"));
+	put(sub_impl, S("int f(void) { return 2; }\n"));
+	put(sub_use, S("int use_f(void)\n{\n\treturn f();\n}\n"));
+	put(fake, S("int f(void) { return 0; }\n"));
+	put(fakeuse, S("int use_f(void)\n{\n\treturn f();\n}\n"));
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+
+	{
+		Str def_a[] = { S("def"), S("--path"), a_c, S("f") };
+		CHECK(run_cmd(os, proj, def_a, ARRLEN(def_a)) == 0);
+		CHECK(capture_lines(cap_out) == 3);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
+		Size p_sub = str_index_str(capture(cap_out), S("src/sub/impl.c:1:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		CHECK(p_impl >= 0 && p_fake >= 0 && p_impl < p_fake);
+		CHECK(p_sub >= 0 && p_sub < p_fake);
+	}
+	{
+		Str def_at[] = { S("def"), S("--path"), a_c, S("--at"), S("4:9"), S("f") };
+		CHECK(run_cmd(os, proj, def_at, ARRLEN(def_at)) == 0);
+		CHECK(capture_lines(cap_out) == 3);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		CHECK(p_impl >= 0 && p_fake >= 0 && p_impl < p_fake);
+	}
+	{
+		Str def_sub[] = { S("def"), S("--path"), sub_use, S("f") };
+		CHECK(run_cmd(os, proj, def_sub, ARRLEN(def_sub)) == 0);
+		CHECK(capture_lines(cap_out) == 3);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
+		Size p_sub = str_index_str(capture(cap_out), S("src/sub/impl.c:1:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		CHECK(p_sub >= 0 && p_impl >= 0 && p_sub < p_impl);
+		CHECK(p_impl < p_fake);
+	}
+	{
+		Str def_fake[] = { S("def"), S("--path"), fakeuse, S("f") };
+		CHECK(run_cmd(os, proj, def_fake, ARRLEN(def_fake)) == 0);
+		CHECK(capture_lines(cap_out) == 3);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		CHECK(p_fake >= 0 && p_impl >= 0 && p_fake < p_impl);
+	}
+	{
+		Str def_nopath[] = { S("def"), S("f") };
+		CHECK(run_cmd(os, proj, def_nopath, ARRLEN(def_nopath)) == 0);
+		CHECK(capture_lines(cap_out) == 3);
+		CHECK(capture_has(cap_out, S("src/impl.c:1:")));
+		CHECK(capture_has(cap_out, S("src/sub/impl.c:1:")));
+		CHECK(capture_has(cap_out, S("tests/fake.c:1:")));
+	}
+	{
+		Str refs_a[] = { S("refs"), S("--path"), a_c, S("f") };
+		CHECK(run_cmd(os, proj, refs_a, ARRLEN(refs_a)) == 0);
+		CHECK(capture_lines(cap_out) == 7);
+		CHECK(capture_has(cap_out, S("src/impl.c:1:")));
+		CHECK(capture_has(cap_out, S("src/sub/impl.c:1:")));
+		CHECK(capture_has(cap_out, S("tests/fake.c:1:")));
+		Str refs_copy = str_dup(&perm, capture(cap_out));
+		Str refs_plain[] = { S("refs"), S("f") };
+		CHECK(run_cmd(os, proj, refs_plain, ARRLEN(refs_plain)) == 0);
+		CHECK(capture_is(cap_out, refs_copy)); // --path never reorders refs
+	}
+	{
+		// --path at the root directory itself names no buffer file: no
+		// ordering, but the full hit set still answers
+		Str def_dir[] = { S("def"), S("--path"), proj, S("f") };
+		CHECK(run_cmd(os, proj, def_dir, ARRLEN(def_dir)) == 0);
+		CHECK(capture_lines(cap_out) == 3);
+	}
+}
+
 static void
 test_init(Os *os)
 {
@@ -1059,6 +1150,7 @@ main(void)
 
 	test_init(&os);
 	test_scope(&os);
+	test_def_order(&os);
 	test_refresh(&os);
 	test_unreadable_source(&os);
 	test_symlink_and_git(&os);

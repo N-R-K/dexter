@@ -33,6 +33,7 @@ static bool    query_seg(Os *os, Str root, Out *out, Str seg,
                          Str query, u8 attr_mask, AtRes at, Arena scratch);
 static AtRes   resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli,
                           OsListing ls, Arena *a, u8 attr_mask);
+static Size    seg_tree_score(Str src_rel, Str buf_rel);
 static QueryReady query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli);
 static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
 static int     cmd_def(Os *os, AppCtx *ctx, Cli cli);
@@ -346,6 +347,27 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, Arena *a, u8
 	return ret;
 }
 
+// defs in the same tree as the cursor file come first, so a same-named test
+// double cannot shadow the real implementation for Ctrl+]
+static Size
+seg_tree_score(Str src_rel, Str buf_rel)
+{
+	Size score = 0;
+	Str src = src_rel;
+	Str buf = buf_rel;
+	while (src.len > 0 && buf.len > 0) {
+		StrPair sp = str_chop(src, '/', 0x0);
+		StrPair bp = str_chop(buf, '/', 0x0);
+		if (!str_eq(sp.head, bp.head)) {
+			break;
+		}
+		++score;
+		src = sp.tail;
+		buf = bp.tail;
+	}
+	return score;
+}
+
 //// commands
 
 // the returned root and index stay allocated in `a` for the query that follows
@@ -389,13 +411,14 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 		out_flush(err);
 		return 1;
 	}
-	// an --at cursor resolves against the buffer file --path names, as a
-	// root-relative path: without one there is no buffer to resolve against
+	// the buffer file --path names, as a root-relative path: an --at cursor
+	// resolves against it, and `def` orders hits by closeness to it; without
+	// one there is no buffer to resolve or order against
 	AtRes at = {0};
-	if (cli.has_at && attr_mask != Q_CALL && cli.path.s != NULL) {
+	Str buf_rel = {0};
+	bool have_rel = false;
+	if (cli.path.s != NULL && (attr_mask == Q_DEF || (cli.has_at && attr_mask != Q_CALL))) {
 		Str abs = path_canon(&a, ctx->cwd, cli.path);
-		Str buf_rel = {0};
-		bool have_rel = false;
 		if (abs.s != NULL && str_match(abs, ready.root, STR_HEAD)) {
 			Str rest = str_shave(abs, ready.root.len, STR_HEAD);
 			if (rest.len > 1 && str_eq(str_grab(rest, 1, STR_HEAD), S("/"))) {
@@ -403,23 +426,70 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 				have_rel = true;
 			}
 		}
-		if (have_rel) {
+		if (cli.has_at && attr_mask != Q_CALL && have_rel && cli.path.s != NULL) {
 			at = resolve_at(os, seg_dir, buf_rel, cli, ls, &a, attr_mask);
 		}
 	}
 	bool valid = true;
-	for (Size i = 0; i < ls.len; ++i) {
-		Arena scratch = a;
-		if (!is_segment(ls.data[i])) {
-			continue;
+	if (attr_mask == Q_DEF && have_rel) {
+		Size nseg = 0;
+		for (Size i = 0; i < ls.len; ++i) {
+			if (is_segment(ls.data[i])) {
+				++nseg;
+			}
 		}
-		Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
-		OsFile seg = os_read_file(os, &scratch, seg_path);
-		if (!err_ok(seg.err)) {
-			valid = false;
-			continue;
+		if (nseg > 0) {
+			SegOrder *order = arena_array(&a, SegOrder, nseg);
+			Size n = 0;
+			for (Size i = 0; i < ls.len; ++i) {
+				Arena scratch = a;
+				if (!is_segment(ls.data[i])) {
+					continue;
+				}
+				Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
+				OsFile seg = os_read_file(os, &scratch, seg_path);
+				Size score = 0;
+				if (err_ok(seg.err)) {
+					SegHead h = segment_head(seg.text);
+					if (h.ok) {
+						score = seg_tree_score(h.path, buf_rel);
+					} else {
+						valid = false;
+					}
+				} else {
+					valid = false;
+				}
+				order[n].idx = i;
+				order[n].score = score;
+				++n;
+			}
+			sort_segorder(order, nseg);
+			for (Size k = 0; k < nseg; ++k) {
+				Size i = order[k].idx;
+				Arena scratch = a;
+				Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
+				OsFile seg = os_read_file(os, &scratch, seg_path);
+				if (!err_ok(seg.err)) {
+					valid = false;
+					continue;
+				}
+				valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, at, scratch);
+			}
 		}
-		valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, at, scratch);
+	} else {
+		for (Size i = 0; i < ls.len; ++i) {
+			Arena scratch = a;
+			if (!is_segment(ls.data[i])) {
+				continue;
+			}
+			Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
+			OsFile seg = os_read_file(os, &scratch, seg_path);
+			if (!err_ok(seg.err)) {
+				valid = false;
+				continue;
+			}
+			valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, at, scratch);
+		}
 	}
 	out_flush(out);
 	if (!valid) {

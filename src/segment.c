@@ -42,7 +42,12 @@ typedef struct {
 
 //// sort
 
-enum { SORT_STR = 1 << 0, SORT_REC = 1 << 1 };
+enum { SORT_STR = 1 << 0, SORT_REC = 1 << 1, SORT_SEGORDER = 1 << 2 };
+
+// a segment's place in a `def` walk: `idx` indexes the listing, `score`
+// counts the path components it shares with the buffer file; sorted by
+// score descending, `idx` ascending on ties, so ties keep listing order
+typedef struct { Size idx; Size score; } SegOrder;
 
 static int
 rec_cmp(Rec a, Rec b)
@@ -74,6 +79,11 @@ sort_swap(u8 *a, u8 *b, int kind)
 		*(Rec *)a = *(Rec *)b;
 		*(Rec *)b = t;
 	} break;
+	case SORT_SEGORDER: {
+		SegOrder t = *(SegOrder *)a;
+		*(SegOrder *)a = *(SegOrder *)b;
+		*(SegOrder *)b = t;
+	} break;
 	default:
 		ASSERT(0);
 	}
@@ -87,6 +97,15 @@ sort_cmp(u8 *base, Size a, Size b, int kind)
 		return str_cmp(*(Str *)(base + a), *(Str *)(base + b));
 	case SORT_REC:
 		return rec_cmp(*(Rec *)(base + a), *(Rec *)(base + b));
+	case SORT_SEGORDER: {
+		SegOrder x = *(SegOrder *)(base + a);
+		SegOrder y = *(SegOrder *)(base + b);
+		if (x.score > y.score) { return -1; }
+		if (x.score < y.score) { return 1; }
+		if (x.idx < y.idx) { return -1; }
+		if (x.idx > y.idx) { return 1; }
+		return 0;
+	}
 	default:
 		ASSERT(0);
 	}
@@ -113,6 +132,9 @@ sort(void *v, Size n, int kind)
 		break;
 	case SORT_REC:
 		item_size = SIZEOF(Rec);
+		break;
+	case SORT_SEGORDER:
+		item_size = SIZEOF(SegOrder);
 		break;
 	default:
 		ASSERT(0);
@@ -178,6 +200,12 @@ static void
 sort_rec(Rec *v, Size n)
 {
 	sort(v, n, SORT_REC);
+}
+
+static void
+sort_segorder(SegOrder *v, Size n)
+{
+	sort(v, n, SORT_SEGORDER);
 }
 
 //// segment

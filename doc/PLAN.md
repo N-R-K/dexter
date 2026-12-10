@@ -243,6 +243,14 @@ is non-empty and its definition is a local variable or parameter — a global's
 uses live in many scopes and stay listed. `callers` takes no `--at` and stays
 name-wide, with no annotation of the calling function in its output.
 
+For `def`, when `--path` names a file under the root, hits are ordered by
+their longest common directory-prefix with the buffer file (leading path
+components, a filename counting only on an identical path), stable within a
+tier, so same-tree definitions come first and a same-named test double
+stays listed only after them; the hit set is unchanged. Without `--path`
+the listing order is as today. `refs` and `callers` order is unaffected,
+and `--at` scope resolution is unchanged.
+
 ### Vim highlight (`vim-highlight`)
 
 `dexter vim-highlight [--path PATH]` takes no NAME, refreshes the index like the
