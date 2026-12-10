@@ -640,6 +640,49 @@ test_init(Os *os)
 }
 
 static void
+test_cpp(Os *os)
+{
+	Arena mem = fresh_arena();
+	Str proj = under(&mem, "cpp/proj");
+	Str index = path_join(&mem, proj, S(".dexter"));
+	make_dir(under(&mem, "cpp"));
+	make_dir(proj);
+	put(under(&mem, "cpp/proj/widget.hpp"), S(
+		"#pragma once\n"                                              // 1
+		"class Widget {\n"                                            // 2
+		"public:\n"                                                   // 3
+		"    void draw(int scale);\n"                                 // 4
+		"    bool operator==(const Widget &other) const;\n"           // 5
+		"    int count_;\n"                                           // 6
+		"};\n"                                                        // 7
+		"namespace outer { namespace inner { int free_fn(int x); } }\n"));// 8
+	put(under(&mem, "cpp/proj/widget.cpp"), S(
+		"#include \"widget.hpp\"\n"                                   // 1
+		"void Widget::draw(int scale) { }\n"                          // 2, draw at col 14
+		"bool Widget::operator==(const Widget &o) const { return true; }\n" // 3
+		"int use_it(void) { outer::inner::free_fn(1); return 0; }\n"));// 4
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+	CHECK(capture_empty(cap_err));
+	CHECK(capture_has(cap_out, S("files=2 indexed=2 skipped=0 removed=0 errors=0\n")));
+	CHECK(segment_count(os, index, mem) == 2);
+
+	Str def_draw[] = { S("def"), S("draw") };
+	CHECK(run_cmd(os, proj, def_draw, ARRLEN(def_draw)) == 0);
+	CHECK(capture_has(cap_out, S("widget.cpp:2:14:")) && capture_empty(cap_err));
+	Str def_qual[] = { S("def"), S("Widget::draw") };
+	CHECK(run_cmd(os, proj, def_qual, ARRLEN(def_qual)) == 0);
+	// the full name lands on the tail's column, exactly like the tail query
+	CHECK(capture_has(cap_out, S("widget.cpp:2:14:")) && capture_empty(cap_err));
+	CHECK(capture_lines(cap_out) == 1);
+	Str def_op[] = { S("def"), S("operator==") };
+	CHECK(run_cmd(os, proj, def_op, ARRLEN(def_op)) == 0);
+	CHECK(capture_has(cap_out, S("widget.cpp:3:")) && capture_empty(cap_err));
+	Str callers_fn[] = { S("callers"), S("free_fn") };
+	CHECK(run_cmd(os, proj, callers_fn, ARRLEN(callers_fn)) == 0);
+	CHECK(capture_has(cap_out, S("widget.cpp:4:")) && capture_empty(cap_err));
+}
+
+static void
 test_refresh(Os *os)
 {
 	Arena a = fresh_arena();
@@ -1264,6 +1307,7 @@ main(void)
 	test_init(&os);
 	test_scope(&os);
 	test_def_order(&os);
+	test_cpp(&os);
 	test_refresh(&os);
 	test_unreadable_source(&os);
 	test_symlink_and_git(&os);

@@ -59,9 +59,9 @@ enum { SYNC_MIN_SLICE = 128 << 20 };
 //// sync
 
 static bool
-is_c_source(Str name)
+is_source(Str name)
 {
-	return str_match(name, S(".c"), STR_TAIL) || str_match(name, S(".h"), STR_TAIL);
+	return lang_of(name) != LANG_NONE;
 }
 
 // a segment is a regular file named *.seg; seg is user-writable, so a directory
@@ -211,8 +211,10 @@ sync_format(Os *os, Str index, Arena scratch)
 static bool
 git_list(Os *os, Arena *a, Str root, StrVec *files)
 {
+	// the patterns must mirror EXTS in parse.c, the extension table's home
 	Str argv[] = { S("git"), S("-C"), root, S("ls-files"), S("-co"),
-	               S("--exclude-standard"), S("--"), S("*.c"), S("*.h") };
+	               S("--exclude-standard"), S("--"), S("*.c"), S("*.h"),
+	               S("*.cc"), S("*.cpp"), S("*.cxx"), S("*.hh"), S("*.hpp"), S("*.hxx") };
 	// the bump arena never reallocates, so the listing (allocated first) survives
 	// the copies of its lines that grow `a` after it
 	OsSpawn sp = os_spawn(os, a, argv, ARRLEN(argv));
@@ -223,7 +225,7 @@ git_list(Os *os, Arena *a, Str root, StrVec *files)
 	for (;;) {
 		StrPair pair = str_chop(rest, '\n', 0x0);
 		Str line = pair.head;
-		if (line.len > 0 && is_c_source(line)) {
+		if (line.len > 0 && is_source(line)) {
 			*vec_push(files, a) = str_dup(a, line);
 		}
 		if (!pair.found) {
@@ -255,7 +257,7 @@ walk_list(Os *os, Arena *a, Str root, Str rel, StrVec *files)
 			if (!err_ok(err)) {
 				return err;
 			}
-		} else if (ls.data[i].kind == OS_FILE && is_c_source(name)) {
+		} else if (ls.data[i].kind == OS_FILE && is_source(name)) {
 			*vec_push(files, a) = child_rel;
 		}
 	}
@@ -698,9 +700,36 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 	StrVec files = disc.files;
 	sort_str(files.data, files.len);
 	GrammarFn *langs[LANG_COUNT] = {0};
-	OsError init = parse_init_langs(os, &scratch, files, langs);
-	if (!err_ok(init)) {
-		out_strv(err, S("dexter: cannot load grammar: "), init.text, S("\n"));
+	InitLangsRes init = parse_init_langs(os, &scratch, files, langs);
+	u32 needed = 0;
+	for (Size i = 0; i < files.len; ++i) {
+		u8 lang = lang_of(files.data[i]);
+		if (lang != LANG_NONE) {
+			needed |= (u32)1 << lang;
+		}
+	}
+	// a missing grammar skips its language loudly: its files drop out of
+	// `live` below, so the sweep removes their segments and no stale
+	// answers survive; only a tree with no grammar at all is fatal
+	Str first_lib = {0};
+	Str first_err = {0};
+	for (u32 lang = LANG_C; lang < LANG_COUNT; ++lang) {
+		u32 bit = (u32)1 << lang;
+		if ((needed & bit) == 0 || (init.loaded & bit) != 0) {
+			continue;
+		}
+		Str what = lang == LANG_CPP ? S("C++") : S("C");
+		Str lib = LANG_LIBS[lang].lib;
+		out_strv(err, S("dexter: cannot load grammar for "), what, S(" ("), lib,
+			S("): "), init.err[lang].text, S("; skipping "), what, S(" files\n"));
+		if (first_lib.s == NULL) {
+			first_lib = lib;
+			first_err = init.err[lang].text;
+		}
+	}
+	if (needed != 0 && init.loaded == 0) {
+		out_strv(err, S("dexter: no tree-sitter grammar available; install the grammar for your language (e.g. "),
+			first_lib, S("): "), first_err, S("\n"));
 		out_flush(err);
 		return 1;
 	}
@@ -715,6 +744,11 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 		Arena tmp = scratch;
 		Str rel = files.data[i];
 		FileOutcome *oc = &outcomes[i];
+		u8 lang = lang_of(rel);
+		if (lang != LANG_NONE && langs[lang] == NULL) {
+			oc->code = OUT_SKIPPED;
+			continue;
+		}
 		Str abs = path_join(&tmp, root, rel);
 		OsStat stt = os_stat(os, abs, 0, tmp);
 		stats[i] = stt;

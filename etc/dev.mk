@@ -20,7 +20,7 @@ dexter-debug: $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
 
 tests/test: tests/test.c tests/harness.c $(wildcard src/*.c)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/test.c $(LDLIBS) -ltree-sitter-c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/test.c $(LDLIBS) -ltree-sitter-c -ltree-sitter-cpp
 
 tests/posix-test: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/posix-test.c $(LDLIBS)

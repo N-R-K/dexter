@@ -1,6 +1,6 @@
 # dexter architecture
 
-`dexter init [ROOT]` discovers the `.c`/`.h` sources under ROOT (default cwd),
+`dexter init [ROOT]` discovers the C/C++ sources under ROOT (default cwd),
 parses each with tree-sitter, and writes one index segment per file beneath
 `ROOT/.dexter`. `dexter def`, `refs` and `callers` find the nearest `.dexter`
 above `--path` (default cwd), refresh that index, and print the records whose
@@ -101,8 +101,8 @@ writes the path over live data.
 | `os_symbol(os, a, lib, symbol)` | appends the platform extension (`.so` on POSIX) to `lib`, loads it by bare soname and resolves `symbol`; the address returns as an `iptr` `sym`, the library is never closed, and a failure's text is copied into `a` |
 | `os_parallel(os, ws, n, fn)` | runs `fn(ws+i)` for `i` in `[0, n)`: `ws+0` on the caller, the rest on new threads (a slot that cannot start is skipped; the shared queue still covers it); returns when all end; `n == 1` runs `fn(ws)` alone |
 
-The core does the rest over `os_listing`: the recursion, the `.c`/`.h` filter
-and the hidden-directory skip. `os_spawn` serves source discovery alone — the
+The core does the rest over `os_listing`: the recursion, the source-extension
+filter and the hidden-directory skip. `os_spawn` serves source discovery alone — the
 optional `git ls-files -co` fast path, with the listing walk as the fallback —
 and `os_lock` the index's `lock` file, held across a whole refresh (query reads
 run after it is released, safe because segment writes are temp file + rename).

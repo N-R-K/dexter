@@ -18,7 +18,7 @@ startup (lazy), small/simple Vim(9)script glue.
   query and cursor have explicit create/delete lifetimes; a `TSNode` is a 32B
   handle valid only while its tree lives. Tree-sitter gives syntax trees but
   no symbol index or xref: index, query and storage are ours to build. C++
-  style sources parse with errors under the C grammar.
+  sources parse with their own grammar.
 - **quicktags, rejected:** emits definitions/tags only — no references, no
   callers, no xref. Forking it would solve defs/highlight, not the required
   operations.
@@ -123,7 +123,8 @@ there is none; there is no `.git`/`.hg`/`.svn` search and no fallback to the
 starting directory. `dexter init [ROOT]` names the root explicitly (default
 cwd, used literally after lexical canonicalization), creates `.dexter/seg`
 and indexes before it returns. Files indexed: `git ls-files -co
---exclude-standard -- '*.c' '*.h'`, falling back to walking `*.c`/`*.h` and
+--exclude-standard -- '*.c' '*.h' '*.cc' '*.cpp' '*.cxx' '*.hh' '*.hpp' '*.hxx'`,
+falling back to walking those extensions and
 skipping dot-prefixed names where `git` is unavailable or fails (full
 discovery on every invocation — see Init and refresh). `.dexter` is local
 data, so it wants a user/global VCS ignore rule; dexter never edits an ignore
@@ -343,11 +344,14 @@ used or needed.
 
 Detection is an extension table (`EXTS` in `src/parse.c`, the single source of
 truth `lang_of` and init both drive off): `.c`/`.h` → C (`.h` defaults to C;
-it still mostly parses), and `.cc`/`.cpp`/`.cxx`/`.hh`/`.hpp`/`.hxx` → C++ in
-the table. In practice only `.c`/`.h` ever reach the parser today: discovery
-admits just those, and `parse_source` extracts C only. Enabling C++ is
-widening discovery (filter and `git` argv), filling the `LANG_LIBS` row, and
-writing its extraction — the loader does not change.
+it still mostly parses), and `.cc`/`.cpp`/`.cxx`/`.hh`/`.hpp`/`.hxx` → C++.
+Both languages extract. A qualified C++ name (`Widget::draw`) records twice
+at its one site — the tail and the full span, the full record on the tail's
+column — so `def draw` and `def Widget::draw` both land in the same place.
+A qualified name carrying a grammar `ERROR` (the cpp grammar misparses
+out-of-line conversion operators) extracts nothing. Template parameter
+lists are not walked; an explicit class specialization takes its template's
+name. Namespaces are not indexed.
 
 `libtree-sitter` cannot discover anything — there is no find-by-name call, and
 the only runtime query is `ts_parser_set_language` rejecting a grammar whose
@@ -366,23 +370,27 @@ and `struct Os` holds no cache.
 
 `parse_init_langs` in `src/parse.c` drives the load: it scans the discovered
 files through the extension table, and for each language present with a row
-in `LANG_LIBS[lang]` (indexed by language: `{lib, symbol}`, filled only once
-extraction for that language exists — today only C) it resolves the grammar
-via `os_symbol`, ABI-validates it once with a throwaway parser, and stores
-the `GrammarFn *` in the caller's zeroed `GrammarFn *langs[LANG_COUNT]`
-table. The table is read-only after init, which is what `os_parallel`
-workers receive. A missing or incompatible grammar is a loud fatal
-(`dexter: cannot load grammar: …`, exit 1) from `sync_refresh` before any
-file is stored, never a silently empty index. A distro that does not package
-a grammar is answered by vendoring that grammar's `parser.c`, not by changing
-code.
+in `LANG_LIBS[lang]` (indexed by language: `{lib, symbol}`) it resolves the
+grammar via `os_symbol`, ABI-validates it once with a throwaway parser, and
+stores the `GrammarFn *` in the caller's zeroed `GrammarFn *langs[LANG_COUNT]`
+table, returning which languages loaded and each failure. The table is
+read-only after init, which is what `os_parallel` workers receive. A missing
+or incompatible grammar skips its language loudly — one stderr line naming
+the language and library, that language's files dropped from the index (the
+sweep removes their segments, so no stale answers) — while other languages
+proceed. Only when files were discovered and no needed language loaded is
+it fatal (exit 1, before any file is stored): a missing optional grammar,
+or one stray `.cpp`, must not kill indexing for languages that work. A
+distro that does not package a grammar is answered by vendoring that
+grammar's `parser.c`, not by changing code.
 
 ## Open questions
 
 - **`assign`:** the `PA_ASSIGN` mask bit exists; the command's output shape
   does not.
-- **C++ specifics:** the extraction schema was validated on C; qualified
-  names, classes and templates will test the query side.
+- **C++ specifics:** `--at` narrowing to a class scope for methods (method
+  bodies are scoped to the method name today) and parsing `.h` files as C++
+  when they contain C++ rather than always as C.
 - **Arena usage on large files:** parse allocations peak at ~7.3× source size
   (sqlite3.c: 71.7 MiB of worker arena for 9.8 MiB of source), which is what
   forces the threading slice floor; shrinking this is the memory

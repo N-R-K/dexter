@@ -12,7 +12,7 @@ CONTENTS						*dexter* *dexter-contents*
 ==============================================================================
 1. INTRODUCTION						*dexter-intro*
 
-dexter indexes C sources with tree-sitter and answers three questions: the
+dexter indexes C/C++ sources with tree-sitter and answers three questions: the
 definition of a name, every occurrence of a name, and the callers of a
 function. This plugin drives it from Vim:
 

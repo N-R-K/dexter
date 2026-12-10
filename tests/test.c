@@ -20,6 +20,7 @@ struct Os {
 	Size    seg_len;
 	bool    fail_write;
 	bool    fail_grammar;
+	bool    fail_cpp_grammar;
 	bool    null_grammar;
 	FakeEnt ents[16];
 	Size    nents;
@@ -178,7 +179,8 @@ os_lock(Os *os, Str path, Arena scratch)
 	return (OsLock){ .err = err_fail(S("fake: not implemented")) };
 }
 
-extern const TSLanguage *tree_sitter_c(void); // the fake suite's one linked grammar
+extern const TSLanguage *tree_sitter_c(void); // the fake suite's linked grammars
+extern const TSLanguage *tree_sitter_cpp(void);
 
 static const TSLanguage *
 null_grammar(void)
@@ -190,11 +192,18 @@ static OsSymbol
 os_symbol(Os *os, Arena *a, Str lib, Str symbol)
 {
 	UNUSED(a); UNUSED(lib);
+	if (str_eq(symbol, S("tree_sitter_cpp")) && os->fail_cpp_grammar) {
+		return (OsSymbol){ .err = err_fail(S("fake: grammar missing")) };
+	}
 	if (os->fail_grammar) {
 		return (OsSymbol){ .err = err_fail(S("fake: grammar missing")) };
 	}
 	if (str_eq(symbol, S("tree_sitter_c"))) {
 		GrammarFn *fn = os->null_grammar ? null_grammar : tree_sitter_c;
+		return (OsSymbol){ .sym = (iptr)fn };
+	}
+	if (str_eq(symbol, S("tree_sitter_cpp"))) {
+		GrammarFn *fn = os->null_grammar ? null_grammar : tree_sitter_cpp;
 		return (OsSymbol){ .sym = (iptr)fn };
 	}
 	return (OsSymbol){ .err = err_fail(S("fake: no such symbol")) };
@@ -684,6 +693,7 @@ test_parse_c(Arena *a)
 	Os os = {0};
 	GrammarFn *langs[LANG_COUNT] = {0};
 	langs[LANG_C] = tree_sitter_c;
+	langs[LANG_CPP] = tree_sitter_cpp;
 	Arena s;
 
 	// a prototype, a definition with params and a local, and a call to it
@@ -816,42 +826,186 @@ test_parse_c(Arena *a)
 		CHECK(line == 2 && col == 5);
 	}
 
-	// unknown and not-yet-extracted languages index as empty, not as a crash
+	// unknown languages index as empty, not as a crash; C++ extracts like C
 	s = *a;
 	{
 		Parsed p = parse_source(langs, &s, S("x.txt"), S("int x;\n"));
 		CHECK(p.nnames == 0 && p.nrecs == 0);
 		Parsed q = parse_source(langs, &s, S("x.cc"), S("int x;\n"));
-		CHECK(q.nnames == 0 && q.nrecs == 0);
+		CHECK(parsed_has(q, S("x"), PK_VAR, PA_DEF));
 	}
 
-	// init resolves a present language's grammar through os_symbol, loads
-	// nothing for a language with no LANG_LIBS row, and reports a failure
+	// a qualified definition records the tail and the full name at one site,
+	// both on the tail's column; a qualified call records both too
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("w.cpp"), S(
+			"class Widget { public: void draw(int s); };\n"
+			"void Widget::draw(int s) { }\n"
+			"namespace outer { namespace inner { int free_fn(int x) { return x; } } }\n"
+			"int caller(void) { outer::inner::free_fn(1); Widget w; w.draw(2); return 0; }\n"));
+		CHECK(parsed_names_ok(p));
+		u32 line = 0, line2 = 0;
+		u16 col = 0, col2 = 0;
+		CHECK(parsed_find(p, S("draw"), PK_FUNC, PA_DEF, &line, &col));
+		CHECK(parsed_find(p, S("Widget::draw"), PK_FUNC, PA_DEF, &line2, &col2));
+		CHECK(line == 2 && line2 == 2 && col == col2 && col == 14);
+		CHECK(parsed_has(p, S("draw"), PK_FUNC, PA_DECL));
+		CHECK(parsed_find(p, S("outer::inner::free_fn"), PK_FUNC, PA_CALL, &line2, &col2));
+		CHECK(line2 == 4);
+		CHECK(parsed_has(p, S("free_fn"), PK_FUNC, PA_CALL));
+		CHECK(parsed_has(p, S("free_fn"), PK_FUNC, PA_DEF));
+	}
+
+	// in-class methods (incl. pointer-returning) are declarations, fields
+	// keep the class as scope, and a C fn-pointer field stays a field
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("w.hpp"), S(
+			"class Widget { public: Widget *make(); void draw(); int count_; };\n"));
+		CHECK(parsed_has(p, S("make"), PK_FUNC, PA_DECL));
+		CHECK(!parsed_has(p, S("make"), PK_FUNC, PA_DEF));
+		CHECK(parsed_has(p, S("draw"), PK_FUNC, PA_DECL));
+		CHECK(parsed_has_scope(p, S("count_"), PK_FIELD, PA_DEF, S("Widget")));
+		Parsed q = parse_source(langs, &s, S("s.c"), S(
+			"struct S { void (*fp)(int); };\n"));
+		CHECK(parsed_has(q, S("fp"), PK_FIELD, PA_DEF));
+		CHECK(!parsed_has(q, S("fp"), PK_FUNC, PA_DECL));
+	}
+
+	// whole-name records: destructor, operator, conversion operator, alias
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("w2.cpp"), S(
+			"class Widget { public: ~Widget(); bool operator==(const Widget &o) const; operator bool() const; };\n"
+			"Widget::~Widget() { }\n"
+			"bool Widget::operator==(const Widget &o) const { return true; }\n"
+			"using NameVec = NameList;\n"));
+		CHECK(parsed_has(p, S("~Widget"), PK_FUNC, PA_DECL));
+		CHECK(parsed_has(p, S("~Widget"), PK_FUNC, PA_DEF));
+		CHECK(parsed_has(p, S("Widget::~Widget"), PK_FUNC, PA_DEF));
+		CHECK(parsed_has(p, S("operator=="), PK_FUNC, PA_DECL));
+		CHECK(parsed_has(p, S("operator=="), PK_FUNC, PA_DEF));
+		CHECK(parsed_has(p, S("Widget::operator=="), PK_FUNC, PA_DEF));
+		CHECK(parsed_has(p, S("operator bool"), PK_FUNC, PA_DECL));
+		CHECK(parsed_has(p, S("NameVec"), PK_TYPE, PA_DEF));
+	}
+
+	// a qualified name carrying a grammar ERROR (an out-of-line conversion
+	// operator) extracts nothing, least of all a bogus definition
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("bad.cpp"), S(
+			"bool Widget::operator bool() const { return true; }\n"));
+		CHECK(!parsed_has(p, S("bool"), PK_FUNC, PA_DEF));
+		CHECK(p.nrecs == 0);
+	}
+
+	// the valid out-of-line conversion spelling parses cleanly: both trimmed
+	// records, and no phantom use under the untrimmed span
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("conv.cpp"), S(
+			"Widget::operator bool() const { return true; }\n"));
+		CHECK(parsed_has(p, S("operator bool"), PK_FUNC, PA_DEF));
+		CHECK(parsed_has(p, S("Widget::operator bool"), PK_FUNC, PA_DEF));
+		CHECK(!parsed_has(p, S("operator bool() const"), PK_NAME, PA_USE));
+		CHECK(!parsed_has(p, S("operator bool"), PK_NAME, PA_USE));
+	}
+
+	// a templated qualified definition is one definition pair, not a use too;
+	// names inside template arguments of a qualified spelling are still uses
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("tf.cpp"), S(
+			"void ns::foo<int>() { }\n"
+			"int f(void) { std::vector<Widget> v; return 0; }\n"));
+		CHECK(parsed_has(p, S("foo"), PK_FUNC, PA_DEF));
+		CHECK(parsed_has(p, S("ns::foo<int>"), PK_FUNC, PA_DEF));
+		CHECK(!parsed_has(p, S("foo"), PK_FUNC, PA_USE));
+		CHECK(!parsed_has(p, S("foo"), PK_NAME, PA_USE));
+		CHECK(parsed_has(p, S("Widget"), PK_NAME, PA_USE));
+		CHECK(parsed_has(p, S("vector"), PK_NAME, PA_USE));
+	}
+
+	// a method returning a function pointer is a method, not a field
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("fp.hpp"), S(
+			"class W { public: void (*make())(int); void (*fp)(int); };\n"));
+		CHECK(parsed_has(p, S("make"), PK_FUNC, PA_DECL));
+		CHECK(parsed_has(p, S("fp"), PK_FIELD, PA_DEF));
+	}
+
+	// an explicit specialization takes its template's name; template
+	// parameters themselves are not recorded, their uses still are
+	s = *a;
+	{
+		u32 line = 0;
+		u16 col = 0;
+		Parsed p = parse_source(langs, &s, S("box.cpp"), S(
+			"template <typename T> class Box { public: T get(); T val_; };\n"));
+		CHECK(parsed_find(p, S("Box"), PK_TYPE, PA_DEF, &line, &col) && line == 1);
+		Size t_uses = 0;
+		for (Size i = 0; i < p.nrecs; ++i) {
+			if (p.recs[i].name >= 0 && CAST(Size, p.recs[i].name) < p.nnames &&
+			    str_eq(p.names[p.recs[i].name], S("T"))) {
+				t_uses++;
+				CHECK(p.recs[i].attr == PA_USE);
+			}
+		}
+		CHECK(t_uses == 2); // the two uses; the parameter itself is not walked
+		Parsed q = parse_source(langs, &s, S("boxd.cpp"), S(
+			"template<> class Box<double> { public: double v; };\n"));
+		CHECK(parsed_find(q, S("Box"), PK_TYPE, PA_DEF, &line, &col) && line == 1);
+	}
+
+	// init resolves each present language's grammar through os_symbol; a
+	// failure leaves that language unloaded and reported, never fatal
 	{
 		Arena ia = *a;
 		GrammarFn *init_langs[LANG_COUNT] = {0};
 		StrVec c_files = {0};
 		*vec_push(&c_files, &ia) = S("x.c");
-		CHECK(err_ok(parse_init_langs(&os, &ia, c_files, init_langs)));
-		CHECK(init_langs[LANG_C] != NULL);
+		InitLangsRes ires = parse_init_langs(&os, &ia, c_files, init_langs);
+		CHECK((ires.loaded & ((u32)1 << LANG_C)) != 0);
+		CHECK(init_langs[LANG_C] != NULL && init_langs[LANG_CPP] == NULL);
 
 		GrammarFn *cc_langs[LANG_COUNT] = {0};
 		StrVec cc_files = {0};
 		*vec_push(&cc_files, &ia) = S("x.cc");
-		CHECK(err_ok(parse_init_langs(&os, &ia, cc_files, cc_langs)));
-		CHECK(cc_langs[LANG_C] == NULL && cc_langs[LANG_CPP] == NULL);
+		ires = parse_init_langs(&os, &ia, cc_files, cc_langs);
+		CHECK((ires.loaded & ((u32)1 << LANG_CPP)) != 0);
+		CHECK(cc_langs[LANG_C] == NULL && cc_langs[LANG_CPP] != NULL);
+
+		// one language missing: the other still loads
+		StrVec both_files = {0};
+		*vec_push(&both_files, &ia) = S("x.c");
+		*vec_push(&both_files, &ia) = S("x.cc");
+		os.fail_cpp_grammar = true;
+		GrammarFn *mix_langs[LANG_COUNT] = {0};
+		ires = parse_init_langs(&os, &ia, both_files, mix_langs);
+		CHECK((ires.loaded & ((u32)1 << LANG_C)) != 0);
+		CHECK((ires.loaded & ((u32)1 << LANG_CPP)) == 0);
+		CHECK(mix_langs[LANG_C] != NULL && mix_langs[LANG_CPP] == NULL);
+		CHECK(!err_ok(ires.err[LANG_CPP]));
+		ires = parse_init_langs(&os, &ia, cc_files, mix_langs);
+		CHECK(ires.loaded == 0);
+		os.fail_cpp_grammar = false;
 
 		os.fail_grammar = true;
 		GrammarFn *fail_langs[LANG_COUNT] = {0};
-		CHECK(!err_ok(parse_init_langs(&os, &ia, c_files, fail_langs)));
-		CHECK(fail_langs[LANG_C] == NULL);
+		ires = parse_init_langs(&os, &ia, c_files, fail_langs);
+		CHECK(ires.loaded == 0);
+		CHECK(fail_langs[LANG_C] == NULL && !err_ok(ires.err[LANG_C]));
 		os.fail_grammar = false;
 
 		// a grammar entry point returning NULL fails the probe: set_language
 		// accepts a NULL language, so init must reject it outright
 		os.null_grammar = true;
 		GrammarFn *null_langs[LANG_COUNT] = {0};
-		CHECK(!err_ok(parse_init_langs(&os, &ia, c_files, null_langs)));
+		ires = parse_init_langs(&os, &ia, c_files, null_langs);
+		CHECK(ires.loaded == 0);
 		CHECK(null_langs[LANG_C] == NULL);
 		os.null_grammar = false;
 	}

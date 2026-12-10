@@ -1,6 +1,6 @@
 # dexter
 
-dexter is a one-shot CLI that indexes C sources with tree-sitter and answers
+dexter is a one-shot CLI that indexes C/C++ sources with tree-sitter and answers
 what Vim's C navigation needs: go to a definition, list every occurrence of a
 name, and list its callers. It replaces cscope + quickr_cscope +
 `.semHighlight.vim`.
