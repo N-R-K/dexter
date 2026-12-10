@@ -3,4 +3,5 @@
 /dexter-debug.d
 /tests/test
 /tests/posix-test
+/tests/posix-test-tsan
 /tests/*.d
