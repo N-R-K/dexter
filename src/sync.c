@@ -358,9 +358,9 @@ sync_layout_current(Os *os, Str index, Arena scratch)
 }
 
 static OsError
-sync_store(Os *os, Str seg_path, Str rel, Str src, i64 size, i64 mtime_ns, Arena scratch)
+sync_store(Os *os, GrammarFn **langs, Str seg_path, Str rel, Str src, i64 size, i64 mtime_ns, Arena scratch)
 {
-	Parsed parsed = parse_source(os, &scratch, rel, src);
+	Parsed parsed = parse_source(langs, &scratch, rel, src);
 	SegMeta meta = {0};
 	meta.path = rel;
 	meta.src_size = size;
@@ -575,6 +575,7 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 	}
 	return (OsError){0};
 }
+
 static int
 sync_refresh(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
 {
@@ -592,6 +593,13 @@ sync_refresh(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
 	}
 	StrVec files = disc.files;
 	sort_str(files.data, files.len);
+	GrammarFn *langs[LANG_COUNT] = {0};
+	OsError init = parse_init_langs(os, &scratch, files, langs);
+	if (!err_ok(init)) {
+		out_strv(err, S("dexter: cannot load grammar: "), init.text, S("\n"));
+		out_flush(err);
+		return 1;
+	}
 	u8 *keep = arena_array_zero(&scratch, u8, files.len);
 
 	SyncStats st = {0};
@@ -649,7 +657,7 @@ sync_refresh(Os *os, Str root, Str index, Out *out, Out *err, Arena scratch)
 			out_strv(err, S("dexter: "), rel, S(": "), src.err.text, S("\n"));
 			continue;
 		}
-		OsError wr = sync_store(os, seg_path, rel, src.text, stt.size, stt.mtime_ns, tmp);
+		OsError wr = sync_store(os, langs, seg_path, rel, src.text, stt.size, stt.mtime_ns, tmp);
 		if (!err_ok(wr)) {
 			st.errors++;
 			out_strv(err, S("dexter: "), rel, S(": "), wr.text, S("\n"));

@@ -13,6 +13,8 @@ struct Os {
 	u8   seg[FAKE_CAP];
 	Size seg_len;
 	bool fail_write;
+	bool fail_grammar;
+	bool null_grammar;
 };
 
 _Noreturn static void
@@ -118,6 +120,28 @@ os_lock(Os *os, Str path, Arena scratch)
 {
 	UNUSED(os); UNUSED(path); UNUSED(scratch);
 	return (OsLock){ .code = OS_LOCK_FAIL, .err = err_fail(S("fake: not implemented")) };
+}
+
+extern const TSLanguage *tree_sitter_c(void); // the fake suite's one linked grammar
+
+static const TSLanguage *
+null_grammar(void)
+{
+	return NULL;
+}
+
+static OsSymbol
+os_symbol(Os *os, Arena *a, Str lib, Str symbol)
+{
+	UNUSED(a); UNUSED(lib);
+	if (os->fail_grammar) {
+		return (OsSymbol){ .err = err_fail(S("fake: grammar missing")) };
+	}
+	if (str_eq(symbol, S("tree_sitter_c"))) {
+		GrammarFn *fn = os->null_grammar ? null_grammar : tree_sitter_c;
+		return (OsSymbol){ .sym = (iptr)fn };
+	}
+	return (OsSymbol){ .err = err_fail(S("fake: no such symbol")) };
 }
 
 #include "harness.c"
@@ -593,12 +617,14 @@ static void
 test_parse_c(Arena *a)
 {
 	Os os = {0};
+	GrammarFn *langs[LANG_COUNT] = {0};
+	langs[LANG_C] = tree_sitter_c;
 	Arena s;
 
 	// a prototype, a definition with params and a local, and a call to it
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("add.c"), S(
+		Parsed p = parse_source(langs, &s, S("add.c"), S(
 			"int add(int x, int y);\n"
 			"int add(int x, int y) { int z = x + y; return z; }\n"
 			"int main(void) { return add(1, 2); }\n"));
@@ -628,7 +654,7 @@ test_parse_c(Arena *a)
 	// the same local name in two functions and at file scope
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("v.c"), S(
+		Parsed p = parse_source(langs, &s, S("v.c"), S(
 			"int v;\n"
 			"int f(void) { int v = 1; return v; }\n"
 			"int g(void) { int v = 2; return v; }\n"));
@@ -642,7 +668,7 @@ test_parse_c(Arena *a)
 	// a typedef'd struct with a field, and an enum with two constants
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("t.h"), S(
+		Parsed p = parse_source(langs, &s, S("t.h"), S(
 			"typedef struct S { int n; } S;\n"
 			"enum E { A, B = 2 };\n"));
 		CHECK(parsed_names_ok(p));
@@ -665,7 +691,7 @@ test_parse_c(Arena *a)
 	// over it; an enum constant in a function takes the function as scope
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("t2.h"), S(
+		Parsed p = parse_source(langs, &s, S("t2.h"), S(
 			"typedef struct { int m; } T;\n"
 			"typedef struct S2 { int k; } Alias2;\n"
 			"int f(void) { enum E2 { B }; return B; }\n"));
@@ -681,7 +707,7 @@ test_parse_c(Arena *a)
 	// use in the body takes the function
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("anon.c"), S(
+		Parsed p = parse_source(langs, &s, S("anon.c"), S(
 			"int f(void) { struct { int m; } v; return v.m; }\n"
 			"enum E { A } g(void) { return A; }\n"));
 		CHECK(parsed_has_scope(p, S("m"), PK_FIELD, PA_DEF, S("f")));
@@ -691,7 +717,7 @@ test_parse_c(Arena *a)
 
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("m.c"), S(
+		Parsed p = parse_source(langs, &s, S("m.c"), S(
 			"#define MAX(a, b) ((a) > (b) ? (a) : (b))\n"));
 		CHECK(parsed_has(p, S("MAX"), PK_MACRO, PA_DEF));
 		CHECK(!parsed_has(p, S("MAX"), PK_NAME, PA_USE));
@@ -700,7 +726,7 @@ test_parse_c(Arena *a)
 	// extern is a declaration, the following definition is the symbol
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("g.c"), S("extern int gvar;\nint gvar;\n"));
+		Parsed p = parse_source(langs, &s, S("g.c"), S("extern int gvar;\nint gvar;\n"));
 		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DECL));
 		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DEF));
 	}
@@ -708,7 +734,7 @@ test_parse_c(Arena *a)
 	// a syntax error is advisory: the walk still extracts what parsed
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("bad.c"), S(
+		Parsed p = parse_source(langs, &s, S("bad.c"), S(
 			"int f(void) { return 0; }\n"
 			"int g(void) { return 1\n"));
 		CHECK(p.nrecs > 0);
@@ -718,7 +744,7 @@ test_parse_c(Arena *a)
 	// one-based line and byte column, from the identifier's start
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("pos.c"), S("int a;\nint b;\n"));
+		Parsed p = parse_source(langs, &s, S("pos.c"), S("int a;\nint b;\n"));
 		u32 line = 0;
 		u16 col = 0;
 		CHECK(parsed_find(p, S("b"), PK_VAR, PA_DEF, &line, &col));
@@ -728,10 +754,41 @@ test_parse_c(Arena *a)
 	// unknown and not-yet-extracted languages index as empty, not as a crash
 	s = *a;
 	{
-		Parsed p = parse_source(&os, &s, S("x.txt"), S("int x;\n"));
+		Parsed p = parse_source(langs, &s, S("x.txt"), S("int x;\n"));
 		CHECK(p.nnames == 0 && p.nrecs == 0);
-		Parsed q = parse_source(&os, &s, S("x.cc"), S("int x;\n"));
+		Parsed q = parse_source(langs, &s, S("x.cc"), S("int x;\n"));
 		CHECK(q.nnames == 0 && q.nrecs == 0);
+	}
+
+	// init resolves a present language's grammar through os_symbol, loads
+	// nothing for a language with no LANG_LIBS row, and reports a failure
+	{
+		Arena ia = *a;
+		GrammarFn *init_langs[LANG_COUNT] = {0};
+		StrVec c_files = {0};
+		*vec_push(&c_files, &ia) = S("x.c");
+		CHECK(err_ok(parse_init_langs(&os, &ia, c_files, init_langs)));
+		CHECK(init_langs[LANG_C] != NULL);
+
+		GrammarFn *cc_langs[LANG_COUNT] = {0};
+		StrVec cc_files = {0};
+		*vec_push(&cc_files, &ia) = S("x.cc");
+		CHECK(err_ok(parse_init_langs(&os, &ia, cc_files, cc_langs)));
+		CHECK(cc_langs[LANG_C] == NULL && cc_langs[LANG_CPP] == NULL);
+
+		os.fail_grammar = true;
+		GrammarFn *fail_langs[LANG_COUNT] = {0};
+		CHECK(!err_ok(parse_init_langs(&os, &ia, c_files, fail_langs)));
+		CHECK(fail_langs[LANG_C] == NULL);
+		os.fail_grammar = false;
+
+		// a grammar entry point returning NULL fails the probe: set_language
+		// accepts a NULL language, so init must reject it outright
+		os.null_grammar = true;
+		GrammarFn *null_langs[LANG_COUNT] = {0};
+		CHECK(!err_ok(parse_init_langs(&os, &ia, c_files, null_langs)));
+		CHECK(null_langs[LANG_C] == NULL);
+		os.null_grammar = false;
 	}
 }
 

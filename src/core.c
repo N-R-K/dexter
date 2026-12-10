@@ -55,6 +55,7 @@ typedef struct { OsEnt *data; Size len, cap; OsError err; } OsListing;
 typedef enum { OS_LOCK_OK, OS_LOCK_FAIL } OsLockCode;
 typedef struct { iptr fd; OsLockCode code; OsError err; } OsLock;
 typedef struct { Str out; i32 status; OsError err; } OsSpawn;
+typedef struct { iptr sym; OsError err; } OsSymbol;
 
 static bool
 err_ok(OsError err)
@@ -134,6 +135,10 @@ _Noreturn static void oom(void);
 //     already at the path is an error
 //   os_write: all the bytes or an error
 //   os_spawn: execvp, no shell; stdout captured into `a`, stderr discarded
+//   os_symbol: appends the platform library extension to `lib`, loads it by
+//     bare soname (the platform search path, never a path in `lib`), and
+//     resolves `symbol` in it; the address comes back in `sym` as an `iptr`,
+//     the library is never closed, and a failure's text is copied into `a`
 // every query refreshes under the exclusive lock: contenders wait and rerun
 // freshness rather than failing busy or reading before the first update finishes
 //   os_lock: blocking exclusive flock, retrying interruptions; fd holds it
@@ -149,6 +154,7 @@ static OsError   os_unlink(Os *os, Str path, Arena scratch);
 static OsError   os_mkdir(Os *os, Str path, Arena scratch);
 static OsSpawn   os_spawn(Os *os, Arena *a, Str *argv, Size nargs);
 static OsLock    os_lock(Os *os, Str path, Arena scratch);
+static OsSymbol  os_symbol(Os *os, Arena *a, Str lib, Str symbol);
 
 //// Str
 

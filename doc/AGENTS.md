@@ -41,9 +41,12 @@ syscalls.
 `<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All
 system access goes through the seam below, so a new platform is one
 `main_<platform>.c` and the core stays testable. The one exception is `parse.c`:
-it includes `<tree_sitter/api.h>` and links libtree-sitter, whose parser and tree
-sit on tree-sitter's own libc `malloc` and are freed before `parse_source`
-returns. No libc type or call leaks into the rest of the core.
+it includes `<tree_sitter/api.h>` and links only core libtree-sitter, whose
+parser and tree sit on tree-sitter's own libc `malloc` and are freed before
+`parse_source` returns. The grammars themselves are loaded at runtime through
+the seam (`os_symbol` in `main_posix.c`, driven by `parse_init_langs`), so no
+`dlfcn` enters the core either. No libc type or call leaks into the rest of
+the core.
 
 ## Startup handoff
 
@@ -83,7 +86,9 @@ sync drops the segment of a source that is gone; everything else is
 `OS_ERR_FAIL`. Success leaves the error `{0}`. The payload is not meaningful on
 failure: `os_listing` keeps the entries it had already pushed and the caller
 ignores them. A file handle is `iptr` (`intptr_t`): a descriptor on POSIX, a
-pointer-sized HANDLE on Windows, and `Out` holds the same type.
+pointer-sized HANDLE on Windows, and `Out` holds the same type. A resolved
+symbol's address (`OsSymbol.sym`) is an `iptr` too: the seam never names a
+function type, and the one cast back to a `GrammarFn *` lives in `parse.c`.
 
 A path arrives as `Arena scratch` **by value**: the platform copies it into a
 NUL-terminated string that dies with the copy, so the caller's arena is never
@@ -105,6 +110,7 @@ writes the path over live data.
 | `os_mkdir(os, path, scratch)` | one level, `0700`; an existing directory is success, anything else at the path is an error |
 | `os_spawn(os, a, argv, nargs)` | `execvp`, no shell; stdout captured into `a`, stderr discarded |
 | `os_lock(os, path, scratch)` | blocking exclusive `flock` retrying interruptions, so a second updater waits in the kernel; the returned fd holds it until `os_close` |
+| `os_symbol(os, a, lib, symbol)` | appends the platform extension (`.so` on POSIX) to `lib`, loads it by bare soname and resolves `symbol`; the address returns as an `iptr` `sym`, the library is never closed, and a failure's text is copied into `a` |
 
 Directories are one primitive on purpose: `os_listing` returns `{name, kind}` and
 the **core** does the recursion, the `.c`/`.h` filter and the hidden-directory

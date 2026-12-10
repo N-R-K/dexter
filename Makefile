@@ -4,10 +4,9 @@ WARNINGS = -std=c11 -Wall -Wextra -Wno-unused-function
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-# libtree-sitter is found by pkg-config; the grammars are plain -l for now (a
-# dlopen loader replaces this, see doc/PLAN.md)
+# the grammars are dlopen'd at runtime, hence -ldl
 TS_CFLAGS = $(shell pkg-config --cflags tree-sitter 2>/dev/null)
-TS_LIBS = $(shell pkg-config --libs tree-sitter 2>/dev/null) -ltree-sitter-c -ltree-sitter-cpp
+TS_LIBS = $(shell pkg-config --libs tree-sitter 2>/dev/null) -ldl
 
 CPPFLAGS += $(TS_CFLAGS)
 LDLIBS += $(TS_LIBS)

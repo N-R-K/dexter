@@ -32,11 +32,13 @@ bool parse_source(Os *os, Arena *a, Lang lang, Str path, Str src, ParseResult *o
 /* out = arena-owned symbol/reference records; no dangling pointers */
 ```
 
-Shipped in `src/parse.c`: `static Parsed parse_source(Os *os, Arena *a, Str rel,
-Str src)`. It picks the grammar from the path and returns the arena-owned name
-table and records directly, so there is no `Lang` argument and no out-parameter.
+Shipped in `src/parse.c`: `static Parsed parse_source(GrammarFn *langs[], Arena *a,
+Str rel, Str src)`. `parse_init_langs` (see Build & language loading) fills the
+caller-owned `langs` table once, after discovery; `parse_source` picks the slot
+for the path's language and returns the arena-owned name table and records
+directly, so there is no `Lang` argument and no out-parameter.
 
-Behavior: create parser + set language -> full parse of buffer -> walk nodes -> copy name bytes/kinds/lines into arena-owned records -> delete tree/parser -> return. Only static node-type/field strings cross the boundary. `Lang` selects grammar (`tree_sitter_c()` now; more langs = link `tree_sitter_x()` and extend `lang_impl`, same API). A per-file parser create/destroy is fine for now (one-shot full parse); reuse is an optimization, not an API concern.
+Behavior: create parser + set language -> full parse of buffer -> walk nodes -> copy name bytes/kinds/lines into arena-owned records -> delete tree/parser -> return. Only static node-type/field strings cross the boundary. `GrammarFn *` (the function type is named, the pointer is written explicitly) selects the grammar; more langs = a `LANG_LIBS[lang]` row plus extraction, same API. A per-file parser create/destroy is fine for now (one-shot full parse); reuse is an optimization, not an API concern.
 
 Demo (small C sample): `parse_error=0 syms=5 refs=3` (add/mul/main/x/y + calls add/mul/printf).
 
@@ -299,10 +301,9 @@ landed in `etc/vim/`.
   (see Segment format and Query), but the record still carries no
   tag/namespace distinction — a tag and a typedef of the same name stay merged,
   and the `kind` byte can gain values later without a layout change.
-- **Grammar loading:** the C/C++ grammars are linked today
-  (`-ltree-sitter-c -ltree-sitter-cpp`) behind the selection seam; a `dlopen()`
-  loader by language name (see Build & language loading) replaces that without
-  touching the parser.
+- **Grammar loading:** landed — grammars are `dlopen`'d at runtime through
+  the `os_symbol` seam and ABI-validated once in `parse_init_langs` (see
+  Build & language loading); only core `libtree-sitter` is linked.
 
 ## Threading (decided)
 
@@ -345,26 +346,43 @@ each file owns its own output.
 
 ## Build & language loading (decided)
 
-System libraries, nothing vendored: link `libtree-sitter` plus the grammars we
-speak, `-ltree-sitter-c -ltree-sitter-cpp`, declaring `tree_sitter_c()` and
-`tree_sitter_cpp()` ourselves — no grammar headers, and the flat system lib dir
-serves the distro layouts. Another language is another extern and another `-l`.
+System libraries, nothing vendored: link only core `libtree-sitter` (plus
+`-ldl`); the grammars are loaded at runtime, unlinked. No grammar headers are
+used or needed.
 
-Detection is an extension table: `.c`/`.h` → C, the C++ extensions → C++,
-anything else skipped. `.h` defaults to C; it still mostly parses.
+Detection is an extension table (`EXTS` in `src/parse.c`, the single source of
+truth `lang_of` and init both drive off): `.c`/`.h` → C, the C++ extensions →
+C++, anything else skipped. `.h` defaults to C; it still mostly parses.
 
 `libtree-sitter` cannot discover anything — there is no find-by-name call, and
 the only runtime query is `ts_parser_set_language` rejecting a grammar whose
 ABI is outside `[TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION,
-TREE_SITTER_LANGUAGE_VERSION]`. A rejection is a per-file result, reported, not
-a crash.
+TREE_SITTER_LANGUAGE_VERSION]`.
 
-Loading hides behind one function that returns the `const TSLanguage *` for a
-language name, so a later `dlopen` loader (`<lang>.so` or
-`libtree-sitter-<lang>.so`, symbol `tree_sitter_<lang>`, same validation)
-replaces it without touching the parser. Until then the CLI needs those grammar
-libs to run, and a distro that does not package them is answered by vendoring
-that grammar's `parser.c`, not by changing code.
+Loading goes through one generic platform primitive,
+`os_symbol(os, a, lib, symbol)`: it appends the platform extension (`.so` in
+`main_posix.c`; a macOS platform would say `.dylib` there and nowhere else),
+`dlopen`s the bare soname (`libtree-sitter-<lang>.so`, found via the normal
+search path — a literal `$LIBDIR` is never read, and dexter still reads no
+environment), `dlsym`s the symbol (`tree_sitter_<lang>`), and returns its
+address as an `iptr` in an `OsSymbol`. Nothing is ever `dlclose`d: a one-shot
+process exit reclaims it. The seam knows nothing about grammars or languages
+and `struct Os` holds no cache.
+
+`parse_init_langs` in `src/parse.c` drives the load: it scans the discovered
+files through the extension table, and for each language present with a row
+in `LANG_LIBS[lang]` (indexed by language: `{lib, symbol}`, filled only once
+extraction for that language exists — today only C) it resolves the grammar
+via `os_symbol`, ABI-validates it once with a throwaway parser, and stores
+the `GrammarFn *` in the caller's zeroed `GrammarFn *langs[LANG_COUNT]`
+table. The table is read-only after init, which is what `os_parallel`
+workers will receive. A missing or incompatible grammar is a loud fatal
+(`dexter: cannot load grammar: …`, exit 1) from `sync_refresh` before any
+file is stored, never a silently empty index. C++ stays
+selected-but-unextracted: enabling it later is writing its extraction and
+filling its `LANG_LIBS` row, nothing in the loader changes. A distro that
+does not package a grammar is answered by vendoring that grammar's
+`parser.c`, not by changing code.
 
 ## Not investigated (next decisions)
 

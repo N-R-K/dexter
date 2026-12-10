@@ -5,6 +5,7 @@
 
 #include "dexter.c"
 
+#include <dlfcn.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -442,6 +443,32 @@ os_lock(Os *os, Str path, Arena scratch)
 	ret.fd = CAST(iptr, fd);
 	ret.code = OS_LOCK_OK;
 	return ret;
+}
+
+static OsSymbol
+os_symbol(Os *os, Arena *a, Str lib, Str symbol)
+{
+	UNUSED(os);
+	Arena scratch = *a;
+	Str soname = str_cat(&scratch, lib, S(".so")); // POSIX extension; a macOS platform says .dylib here
+	char *clib = str_to_cstr(soname, &scratch);
+	char *csym = str_to_cstr(symbol, &scratch);
+	void *handle = dlopen(clib, RTLD_NOW | RTLD_LOCAL);
+	if (handle == NULL) {
+		const char *e = dlerror();
+		Str text = e != NULL ? str_from_cstr(e) : S("cannot load library");
+		// dlerror's text dies at the next dl call; the caller prints it after return
+		return (OsSymbol){ .err = { OS_ERR_FAIL, str_dup(a, text) } };
+	}
+	UNUSED(dlerror()); // clear, so a NULL result below means no such symbol
+	void *sym = dlsym(handle, csym);
+	if (sym == NULL) {
+		const char *e = dlerror();
+		Str text = e != NULL ? str_from_cstr(e) : S("no such symbol");
+		return (OsSymbol){ .err = { OS_ERR_FAIL, str_dup(a, text) } };
+	}
+	// never dlclose: a one-shot process, exit reclaims
+	return (OsSymbol){ .sym = (iptr)sym };
 }
 
 //// startup

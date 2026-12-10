@@ -2,11 +2,6 @@
 
 #include <tree_sitter/api.h>
 
-// the grammar entry points are declared here, not in a header; a dlopen loader
-// (see doc/PLAN.md) replaces the two externs later without touching the parser
-extern const TSLanguage *tree_sitter_c(void);
-extern const TSLanguage *tree_sitter_cpp(void);
-
 //// declarations
 
 // what a name is: the symbol kind for a definition/declaration, the best guess
@@ -32,7 +27,13 @@ enum {
 	PA_ASSIGN,
 };
 
-enum { LANG_NONE = 0, LANG_C, LANG_CPP };
+enum { LANG_NONE = 0, LANG_C, LANG_CPP, LANG_COUNT };
+
+typedef const TSLanguage *GrammarFn(void);
+
+static const struct { Str lib; Str symbol; } LANG_LIBS[LANG_COUNT] = {
+	[LANG_C] = { S("libtree-sitter-c"), S("tree_sitter_c") },
+};
 
 typedef struct { Rec *data; Size len, cap; } RecVec;
 
@@ -58,6 +59,7 @@ static void   handle_call(ParseCtx *c, TSNode fn, Str scope);
 static void   handle_assign(ParseCtx *c, TSNode n, Str scope);
 static bool   declaration_extern(ParseCtx *c, TSNode n);
 static Parsed parsed_finish(ParseCtx *c);
+static OsError parse_init_langs(Os *os, Arena *a, StrVec files, GrammarFn **langs);
 
 //// helpers
 
@@ -447,21 +449,58 @@ parsed_finish(ParseCtx *c)
 
 //// entry
 
-static Parsed
-parse_source(Os *os, Arena *a, Str rel, Str src)
+// resolve (os_symbol) and ABI-validate the grammars parse_source extracts,
+// among those present in `files` (via EXTS/lang_of); fills the caller's
+// zeroed `langs` table at each loaded language's enum slot. runs before any
+// parallel parse stage: the table is read-only after
+static OsError
+parse_init_langs(Os *os, Arena *a, StrVec files, GrammarFn **langs)
 {
-	UNUSED(os);
+	bool needed[LANG_COUNT] = {0};
+	for (Size i = 0; i < files.len; ++i) {
+		u8 lang = lang_of(files.data[i]);
+		if (lang < LANG_COUNT) {
+			needed[lang] = true;
+		}
+	}
+	for (Size lang = 0; lang < LANG_COUNT; ++lang) {
+		if (!needed[lang] || LANG_LIBS[lang].lib.s == NULL) {
+			continue;
+		}
+		OsSymbol s = os_symbol(os, a, LANG_LIBS[lang].lib, LANG_LIBS[lang].symbol);
+		if (!err_ok(s.err)) {
+			return s.err;
+		}
+		GrammarFn *fn = (GrammarFn *)s.sym;
+		TSParser *probe = ts_parser_new();
+		if (probe == NULL) {
+			return err_fail(S("cannot create parser"));
+		}
+		const TSLanguage *grammar = fn(); // set_language accepts a NULL language
+		if (grammar == NULL || !ts_parser_set_language(probe, grammar)) {
+			ts_parser_delete(probe);
+			return err_fail(S("incompatible grammar"));
+		}
+		ts_parser_delete(probe);
+		langs[lang] = fn;
+	}
+	return (OsError){0};
+}
+
+static Parsed
+parse_source(GrammarFn *langs[], Arena *a, Str rel, Str src)
+{
 	Parsed none = {0};
 	// C++ is selected above but its extraction rules are not written yet;
 	// anything else is not a language we speak. Both index as empty.
-	if (lang_of(rel) != LANG_C) {
+	if (lang_of(rel) != LANG_C || langs[LANG_C] == NULL) {
 		return none;
 	}
 	TSParser *parser = ts_parser_new();
 	if (parser == NULL) {
 		return none;
 	}
-	if (!ts_parser_set_language(parser, tree_sitter_c())) {
+	if (!ts_parser_set_language(parser, langs[LANG_C]())) {
 		ts_parser_delete(parser);
 		return none;
 	}
