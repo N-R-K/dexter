@@ -161,7 +161,7 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 		// hand out what is already buffered before reading more, so a
 		// drain never reads past `max` into the void: leftovers stay in
 		// pend for the next drain
-		while (st->pend_len >= 16 && ret.n < max) {
+		while (st->pend_len >= 16 && ret.len < max) {
 			struct inotify_event *e = (struct inotify_event *)st->pend;
 			u32 mask = e->mask;
 			Size name_len = CAST(Size, e->len);
@@ -175,7 +175,7 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 				node = e->wd >= 0 ? watch_find_wd(st, e->wd) : NULL;
 			}
 			if (mask & IN_Q_OVERFLOW) {
-				evs[ret.n++] = (WatchEvent){ .flags = WATCH_OVERFLOW };
+				evs[ret.len++] = (WatchEvent){ .flags = WATCH_OVERFLOW };
 			} else if (mask & IN_IGNORED) {
 				// the kernel dropped this watch itself; just forget it
 				if (node != NULL) {
@@ -197,7 +197,7 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 				} else {
 					path = str_dup(a, node->dir); // a *_SELF event names the dir itself
 				}
-				evs[ret.n++] = (WatchEvent){ .path = path, .flags = watch_flags_of(mask) };
+				evs[ret.len++] = (WatchEvent){ .path = path, .flags = watch_flags_of(mask) };
 			}
 			// an unknown wd names nothing we know: consume and move on
 			Size rest = st->pend_len - evsize;
@@ -206,7 +206,7 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 			}
 			st->pend_len = rest;
 		}
-		if (ret.n >= max) {
+		if (ret.len >= max) {
 			break;
 		}
 		ssize_t nread = read(st->fd, st->pend + st->pend_len,

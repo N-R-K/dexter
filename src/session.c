@@ -241,8 +241,8 @@ session_drain_classify(Session *s, Os *os, AppCtx *ctx, Arena *req)
 			res.overflow = true; // a drain failure is a lost-events failure: refresh whole
 			break;
 		}
-		session_classify_events(s, os, ctx, evs, ev.n, req, &res);
-		if (ev.n < 64 || !s->watching) {
+		session_classify_events(s, os, ctx, evs, ev.len, req, &res);
+		if (ev.len < 64 || !s->watching) {
 			break;
 		}
 	}

@@ -1108,7 +1108,7 @@ test_watch_os(Os *os)
 
 	WatchEvent evs[16];
 	OsWatchEvents ev = os_watch_drain(os, w.watch, evs, 16, &perm);
-	CHECK(err_ok(ev.err) && ev.n == 0);
+	CHECK(err_ok(ev.err) && ev.len == 0);
 
 	Str f = path_join(&perm, dir, S("x.c"));
 	put(f, S("int x;\n"));
@@ -1121,7 +1121,7 @@ test_watch_os(Os *os)
 	for (Size tries = 0; tries < 50 && !(saw_file && saw_dir); ++tries) {
 		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
 		CHECK(err_ok(ev.err));
-		for (Size i = 0; i < ev.n; ++i) {
+		for (Size i = 0; i < ev.len; ++i) {
 			if (str_eq(evs[i].path, f) && (evs[i].flags & WATCH_CREATED)) {
 				saw_file = true;
 			}
@@ -1144,7 +1144,7 @@ test_watch_os(Os *os)
 	for (Size tries = 0; tries < 50 && !saw_change; ++tries) {
 		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
 		CHECK(err_ok(ev.err));
-		for (Size i = 0; i < ev.n; ++i) {
+		for (Size i = 0; i < ev.len; ++i) {
 			if (str_eq(evs[i].path, f) && (evs[i].flags & WATCH_CHANGED)) {
 				saw_change = true;
 			}
@@ -1162,7 +1162,7 @@ test_watch_os(Os *os)
 	for (Size tries = 0; tries < 50 && !saw_delete; ++tries) {
 		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
 		CHECK(err_ok(ev.err));
-		for (Size i = 0; i < ev.n; ++i) {
+		for (Size i = 0; i < ev.len; ++i) {
 			if (str_eq(evs[i].path, f) && (evs[i].flags & WATCH_DELETED)) {
 				saw_delete = true;
 			}
@@ -1194,7 +1194,7 @@ test_watch_os(Os *os)
 	}
 	st2->pend_len = 16;
 	ev = os_watch_drain(os, w2.watch, evs, 16, &perm);
-	CHECK(err_ok(ev.err) && ev.n == 1 && (evs[0].flags & WATCH_OVERFLOW));
+	CHECK(err_ok(ev.err) && ev.len == 1 && (evs[0].flags & WATCH_OVERFLOW));
 	CHECK(err_ok(os_watch_close(os, w2.watch)));
 
 	// os_read over perm pipe: chunks, then perm clean EOF

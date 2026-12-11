@@ -66,7 +66,7 @@ typedef struct { Str s; OsError err; } OsRead;
 // sees a wd, an fd, a mask or a raw backend event
 typedef struct { iptr watch; OsError err; } OsWatcher;
 typedef struct { Str path; u32 flags; } WatchEvent; // path absolute, in the drain caller's arena
-typedef struct { Size n; OsError err; } OsWatchEvents; // events filled: evs[0..n)
+typedef struct { Size len; OsError err; } OsWatchEvents; // events filled: evs[0..len)
 
 enum {
 	WATCH_CHANGED    = 1 << 0,

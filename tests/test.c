@@ -434,7 +434,7 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 		os->queue[i - n] = os->queue[i];
 	}
 	os->qlen -= n;
-	ret.n = n;
+	ret.len = n;
 	return ret;
 }
 
