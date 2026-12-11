@@ -93,6 +93,54 @@ has_dot_component(Str rel)
 	}
 }
 
+// collect every ancestor dir of each file, down to `lo` inclusive: with
+// lo empty the climb runs to the root ("." normalized to the empty root
+// entry); with a subtree lo, dirs outside it push nothing. callers
+// sortuniq, so push order and multiplicity do not matter, only the set
+static void
+session_collect_dirs(StrVec *dirs, Arena *a, StrVec *files, Str lo)
+{
+	for (Size k = 0; k < files->len; ++k) {
+		Str dir = path_parent(files->data[k]);
+		for (;;) {
+			if (lo.len == 0 && str_eq(dir, S("."))) {
+				dir = (Str){0}; // root
+			}
+			if (str_eq(dir, lo)) {
+				*vec_push(dirs, a) = dir;
+				break;
+			}
+			if (lo.len == 0) {
+				*vec_push(dirs, a) = dir;
+				if (dir.len == 0 || str_eq(dir, S("/"))) {
+					break;
+				}
+			} else if (!path_is_under(dir, lo)) {
+				break; // outside the new subtree: push nothing
+			} else {
+				*vec_push(dirs, a) = dir;
+			}
+			dir = path_parent(dir);
+		}
+	}
+}
+
+// watch every collected dir (the empty entry and "." name the root
+// itself); `a` is the caller's scratch, copied fresh per iteration
+static void
+session_watch_dirs(Session *s, Os *os, AppCtx *ctx, StrVec *dirs, Arena *a)
+{
+	for (Size k = 0; k < dirs->len && s->watching; ++k) {
+		Arena tmp = *a;
+		Str abs = dirs->data[k].len == 0 || str_eq(dirs->data[k], S("."))
+			? s->root : path_join(&tmp, s->root, dirs->data[k]);
+		OsError err = os_watch_add(os, s->watch, abs, &s->perm);
+		if (!err_ok(err)) {
+			session_warn_watch(s, ctx, err);
+		}
+	}
+}
+
 // fold one batch of drained events into the dirty/delete sets. rename
 // cookies are not paired: MOVED_FROM deletes the old path, MOVED_TO adds
 // the new one, so a renamed directory rescans its subtree under its new
@@ -169,29 +217,9 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 					// parents first: the watch above covers only the new
 					// dir itself, so creates in subdirs would go unseen
 					StrVec dirs = {0};
-					for (Size k = 0; k < found.len; ++k) {
-						Str dir = path_parent(found.data[k]);
-						for (;;) {
-							if (str_eq(dir, rel)) {
-								*vec_push(&dirs, req) = dir;
-								break;
-							}
-							if (!path_is_under(dir, rel)) {
-								break; // outside the new subtree (a whole-repo git listing)
-							}
-							*vec_push(&dirs, req) = dir;
-							dir = path_parent(dir);
-						}
-					}
+					session_collect_dirs(&dirs, req, &found, rel);
 					dirs.len = strs_sortuniq(dirs.data, dirs.len, NULL);
-					for (Size k = 0; k < dirs.len && s->watching; ++k) {
-						Arena tmp = *req;
-						Str dabs = path_join(&tmp, s->root, dirs.data[k]);
-						OsError aerr = os_watch_add(os, s->watch, dabs, &s->perm);
-						if (!err_ok(aerr)) {
-							session_warn_watch(s, ctx, aerr);
-						}
-					}
+					session_watch_dirs(s, os, ctx, &dirs, req);
 				}
 			}
 			continue;
@@ -641,19 +669,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	}
 	StrVec dirs = {0};
 	*vec_push(&dirs, &work0) = (Str){0}; // the root itself
-	for (Size i = 0; i < disc.files.len; ++i) {
-		Str dir = path_parent(disc.files.data[i]);
-		for (;;) {
-			if (str_eq(dir, S("."))) {
-				dir = (Str){0}; // the root entry, already pushed above
-			}
-			*vec_push(&dirs, &work0) = dir;
-			if (dir.len == 0 || str_eq(dir, S("/"))) {
-				break;
-			}
-			dir = path_parent(dir);
-		}
-	}
+	session_collect_dirs(&dirs, &work0, &disc.files, (Str){0});
 	dirs.len = strs_sortuniq(dirs.data, dirs.len, NULL);
 	OsWatcher w = os_watch_open(os, &s->perm);
 	if (!err_ok(w.err)) {
@@ -661,17 +677,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	} else {
 		s->watch = w.watch;
 		s->watching = true;
-		for (Size i = 0; i < dirs.len && s->watching; ++i) {
-			Arena tmp = work0;
-			Str abs = s->root;
-			if (dirs.data[i].len > 0 && !str_eq(dirs.data[i], S("."))) {
-				abs = path_join(&tmp, s->root, dirs.data[i]);
-			}
-			OsError e = os_watch_add(os, s->watch, abs, &s->perm);
-			if (!err_ok(e)) {
-				session_warn_watch(s, ctx, e);
-			}
-		}
+		session_watch_dirs(s, os, ctx, &dirs, &work0);
 	}
 
 	if (session_full_refresh(s, os, ctx, work0) != 0) {
