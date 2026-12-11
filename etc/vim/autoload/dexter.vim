@@ -2,7 +2,7 @@ vim9script
 # dexter: the navigation glue. Nothing here is loaded until a command, a <Plug>
 # mapping or 'tagfunc' calls it, so Vim's startup pays nothing for it. Queries
 # go to a long-lived `dexter session` per project root (SessionQuery below);
-# only the highlight lookup stays a one-shot command.
+# only the highlight lookup and :DexterInit stay one-shot commands.
 
 def Cmd(): string
   return get(g:, 'dexter_cmd', 'dexter')
@@ -274,7 +274,7 @@ def SessionQuery(verb: string, name: string, path: string, at: string): dict<any
   endif
   var root = RootFor(path)
   if root == ''
-    echomsg 'dexter: no index above ' .. path .. ' (run dexter init)'
+    echomsg 'dexter: no index above ' .. path .. ' (run :DexterInit)'
     return miss
   endif
   var existing: dict<any> = get(sessions, root, {})
@@ -554,4 +554,34 @@ enddef
 
 export def Callers(name: string)
   Qf('callers', name)
+enddef
+
+# :DexterInit [DIR]: build the index for DIR (default Vim's cwd, like bare
+# `dexter init`) with a one-shot command, report what it said, and on
+# success warm that root's session and refresh this buffer's highlight, so
+# the next query answers warm instead of paying the spawn. The build is
+# synchronous by choice: it is an explicit command, not a query, so the
+# 256 ms budget does not apply to it
+export def Init(dir: string)
+  # a typed DIR may carry backslash escapes (completion inserts them for
+  # spaces and brackets): unescape first. fnamemodify alone then
+  # canonicalizes; expand() would glob-mangle a literal name like proj[1]
+  var root = dir == '' ? getcwd() : fnamemodify(substitute(dir, '\\\(.\)', '\1', 'g'), ':p')
+  if len(root) > 1 && root[-1] == '/'
+    root = root[: len(root) - 2]
+  endif
+  if !executable(Cmd())
+    echomsg 'dexter: not found (g:dexter_cmd)'
+    return
+  endif
+  var out = systemlist([Cmd(), 'init', root])
+  var status = v:shell_error
+  for text in out
+    echomsg strpart(text, 0, 8) == 'dexter: ' ? text : 'dexter: ' .. text
+  endfor
+  if status != 0
+    return
+  endif
+  EnsureSession(root)
+  Highlight()
 enddef

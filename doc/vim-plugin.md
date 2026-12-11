@@ -19,9 +19,18 @@ Nothing is mapped by default; `Ctrl+]` rides `'tagfunc'`. The surface, from
 `etc/vim/plugin/dexter.vim` (its source of truth until a user doc exists):
 `:DexterDef`, `:DexterRefs`, `:DexterCallers` (optional NAME, else the word
 under the cursor) and `<Plug>(dexter-def)`, `<Plug>(dexter-refs)`,
-`<Plug>(dexter-callers)` wrapping them; `g:dexter_cmd` (default `'dexter'`)
+`<Plug>(dexter-callers)` wrapping them; `:DexterInit [DIR]` (no `<Plug>`
+mapping); `g:dexter_cmd` (default `'dexter'`)
 names the binary. Several definitions: land on the first, open the quickfix
 window on all (see "Misses" below for how, and its `timer_start(0)`).
+
+`:DexterInit` builds the index synchronously through a one-shot
+`dexter init DIR`: DIR defaults to Vim's cwd, **not** the edited file's
+directory — queries resolve the root from the file, so initializing a cwd
+that is not an ancestor of the file leaves queries missing. The CLI's
+output is reported as messages; on success the root's session is warmed
+and `Highlight()` re-run for the current buffer, on failure nothing else
+happens. It is the command the no-index hint names (`(run :DexterInit)`).
 
 ## How the glue calls the CLI
 
@@ -76,8 +85,8 @@ Hit text is filled on the Vim side: a loaded buffer answers from
 `getbufline()` (the in-memory copy, unsaved edits included), any other file
 is `readfile()`d once per distinct file per query. Filling stops at the
 256 ms budget; hits past it keep empty text (their coordinates are still
-correct). `Highlight()` is the one
-remaining one-shot call (`vim-highlight` via `systemlist()`), below.
+correct). `Highlight()` and `:DexterInit` are the two
+remaining one-shot calls (`vim-highlight` and `init` via `systemlist()`).
 
 ### Misses and the `tagfunc` fallback
 
@@ -142,7 +151,7 @@ Probed once, relied on ever since. If the smoke suite contradicts one, the
 fact went stale — fix the list here in the same change (the E1299 window
 rule is stated under "Misses" above, where it bites):
 
-- `systemlist()` (the highlight one-shot only) takes no `cwd`, merges stderr
+- `systemlist()` (the `vim-highlight` and `init` one-shots) takes no `cwd`, merges stderr
   into stdout, runs a List argument as argv with no shell, reports status in
   `v:shell_error`, and returns `''` rather than `[]` when the command prints
   nothing.
@@ -174,7 +183,9 @@ glue in a headless Vim over a fixture project that ran `dexter init` once,
 pinning the behaviours above (`systemlist()` merging stderr, `tagfunc` `cmd`
 coordinates, the miss/error shape, plus the session transport: warm answers,
 an external edit, both hit-text paths, and the slow-session cancel, busy
-fail-fast and drain recovery behind a delaying shim). Without `vim` it prints one note and
+fail-fast and drain recovery behind a delaying shim, plus `:DexterInit` over
+fresh trees: the cwd default, an explicit DIR, already-initialized and the
+failure path). Without `vim` it prints one note and
 exits 0. `etc/vim.sh FILE` runs the same glue by hand on a real file with
 this checkout's own `./dexter` (building it if needed) and the old cscope
 setup's two keys.

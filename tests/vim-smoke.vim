@@ -293,8 +293,71 @@ try
   messages clear
   dexter#Refs('zeta')
   assert_true(!isdirectory(loose .. '/.dexter'), 'no index created without init')
-  assert_match('no index above .* (run dexter init)', execute('messages'),
+  assert_match('no index above .* (run :DexterInit)', execute('messages'),
     'uninitialized hint')
+
+  # :DexterInit with no argument initializes Vim's cwd and warms its
+  # session: a query right after answers from the index it just built
+  var inittree = fnamemodify($DEXTER_PROJ, ':h') .. '/inittree'
+  mkdir(inittree .. '/src', 'p')
+  writefile(['int initsym(void)', '{', "\treturn 3;", '}', '',
+    'int useinit(void)', '{', "\treturn initsym();", '}'], inittree .. '/src/i.c')
+  var savecwd = getcwd()
+  execute 'cd ' .. fnameescape(inittree)
+  execute 'edit ' .. fnameescape(inittree .. '/src/i.c')
+  messages clear
+  execute 'DexterInit'
+  assert_true(isdirectory(inittree .. '/.dexter'), 'DexterInit inits the cwd')
+  var warmjobs = len(job_info())
+  var initdeadline = reltimefloat(reltime()) + 20.0
+  while reltimefloat(reltime()) < initdeadline
+        && Coords(getqflist()) != ['i.c:1:5', 'i.c:8:9']
+    dexter#Refs('initsym')
+    sleep 100m
+  endwhile
+  assert_equal(['i.c:1:5', 'i.c:8:9'], Coords(getqflist()), 'query after DexterInit')
+  assert_equal(warmjobs, len(job_info()), 'DexterInit warmed the session the query reuses')
+  win_gotoid(srcwin)
+
+  # an explicit relative DIR initializes that tree, not the cwd; the
+  # bracketed name, typed escaped as completion inserts it, pins literal
+  # resolution (no globbing) plus unescaping, and the job count across the
+  # query after pins that the warmed session is keyed by the canonical
+  # root a query resolves to, not respawned under a second spelling
+  var parent = fnamemodify($DEXTER_PROJ, ':h')
+  mkdir(parent .. '/proj[1]/src', 'p')
+  writefile(['int other3;'], parent .. '/proj[1]/src/j.c')
+  execute 'cd ' .. fnameescape(parent)
+  execute 'DexterInit ' .. fnameescape('proj[1]')
+  assert_true(isdirectory(parent .. '/proj[1]/.dexter'), 'DexterInit with a DIR arg')
+  assert_true(!isdirectory(parent .. '/.dexter'), 'the cwd itself stays uninitialized')
+  var argjobs = len(job_info())
+  execute 'edit ' .. fnameescape(parent .. '/proj[1]/src/j.c')
+  var argdeadline = reltimefloat(reltime()) + 20.0
+  while reltimefloat(reltime()) < argdeadline && Coords(getqflist()) != ['j.c:1:5']
+    dexter#Refs('other3')
+    sleep 100m
+  endwhile
+  assert_equal(['j.c:1:5'], Coords(getqflist()), 'query after DexterInit with DIR')
+  assert_equal(argjobs, len(job_info()), 'warmed session keyed by the canonical root')
+
+  # a second run reports the index is already current and still succeeds
+  execute 'cd ' .. fnameescape(inittree)
+  messages clear
+  execute 'DexterInit'
+  assert_match('already initialized', execute('messages'), 'second DexterInit')
+
+  # a nonexistent DIR fails in-band: the CLI's error is reported and
+  # nothing is created
+  messages clear
+  execute 'DexterInit nosuchdir'
+  assert_match('cannot initialize ROOT', execute('messages'), 'DexterInit failure')
+  sleep 300m
+  assert_true(execute('messages') !~ 'cannot start session',
+    'failed DexterInit starts no session')
+  assert_true(!isdirectory(inittree .. '/nosuchdir'), 'failed DexterInit creates nothing')
+  execute 'cd ' .. fnameescape(savecwd)
+  win_gotoid(srcwin)
 
   # a session that answers slowly: the 256 ms budget cancels the first query
   # as a miss, the next fails fast busy, and once the delayed reply has
@@ -320,7 +383,7 @@ try
   # the recovery query asks a different name than the cancelled one, so a
   # stale reply left in the stream cannot pass for the fresh answer
   var tries = 0
-  while tries < 60 && len(getqflist()) != 2
+  while tries < 60 && Coords(getqflist()) != ['z.c:11:5', 'z.c:18:9']
     sleep 100m
     dexter#Refs('omega')
     tries += 1
