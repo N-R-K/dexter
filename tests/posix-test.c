@@ -29,11 +29,7 @@ static char *
 cstr(Str p)
 {
 	static char buf[ROOT_MAX + 32];
-	ASSERT(p.len < SIZEOF(buf));
-	for (Size i = 0; i < p.len; ++i) {
-		buf[i] = (char)p.s[i];
-	}
-	buf[p.len] = '\0';
+	buf_put_cstr(buf, SIZEOF(buf), p);
 	return buf;
 }
 
@@ -72,21 +68,28 @@ static char cap_out[ROOT_MAX + 32];
 static char cap_err[ROOT_MAX + 32];
 static u8 cmd_mem[TEST_ARENA_SIZE];
 
-// run a command from `cwd`, capturing both streams into the shared capture files
 static int
-run_cmd(Os *os, Str cwd, Str *args, Size nargs)
+run_cmd_mem(Os *os, Str cwd, Str *args, Size nargs, u8 *mem, Size memlen, i32 ncpu, Str nthreads)
 {
-	Arena s = arena_create(cmd_mem, SIZEOF(cmd_mem));
+	Arena s = arena_create(mem, memlen);
 	AppCtx ctx = {0};
 	ctx.mem = s;
 	ctx.cwd = str_dup(&ctx.mem, cwd);
-	ctx.ncpu = 1;
+	ctx.ncpu = ncpu;
+	ctx.env.DEXTER_NTHREADS = nthreads; // (Str){0} reads as unset (sync.c checks .s)
 	ctx.args = args;
 	ctx.nargs = nargs;
 	capture2(str_from_cstr(cap_out), str_from_cstr(cap_err));
 	int status = dexter_run(os, &ctx);
 	capture_end();
 	return status;
+}
+
+// run a command from `cwd`, capturing both streams into the shared capture files
+static int
+run_cmd(Os *os, Str cwd, Str *args, Size nargs)
+{
+	return run_cmd_mem(os, cwd, args, nargs, cmd_mem, SIZEOF(cmd_mem), 1, (Str){0});
 }
 
 // how many lines a captured answer has
@@ -163,11 +166,7 @@ static void
 make_symlink(Str target, Str path)
 {
 	char target_buf[ROOT_MAX + 32];
-	ASSERT(target.len < SIZEOF(target_buf));
-	for (Size i = 0; i < target.len; ++i) {
-		target_buf[i] = (char)target.s[i];
-	}
-	target_buf[target.len] = '\0';
+	buf_put_cstr(target_buf, SIZEOF(target_buf), target); // distinct from cstr's buffer
 	ASSERT(symlink(target_buf, cstr(path)) == 0);
 }
 
@@ -189,18 +188,7 @@ static u8 big_mem[384 << 20];
 static int
 run_cmd_big(Os *os, Str cwd, Str *args, Size nargs, i32 ncpu, Str nthreads)
 {
-	Arena s = arena_create(big_mem, SIZEOF(big_mem));
-	AppCtx ctx = {0};
-	ctx.mem = s;
-	ctx.cwd = str_dup(&ctx.mem, cwd);
-	ctx.ncpu = ncpu;
-	ctx.env.DEXTER_NTHREADS = nthreads;
-	ctx.args = args;
-	ctx.nargs = nargs;
-	capture2(str_from_cstr(cap_out), str_from_cstr(cap_err));
-	int status = dexter_run(os, &ctx);
-	capture_end();
-	return status;
+	return run_cmd_mem(os, cwd, args, nargs, big_mem, SIZEOF(big_mem), ncpu, nthreads);
 }
 
 static int

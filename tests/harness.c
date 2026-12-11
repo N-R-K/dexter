@@ -30,6 +30,26 @@ check_str(Str got, Str want)
 	}
 }
 
+// byte copy with no terminator; the caller owns bounds and offsets
+static void
+buf_put(void *dst, const void *src, Size n)
+{
+	u8 *d = dst;
+	const u8 *s = src;
+	for (Size i = 0; i < n; ++i) {
+		d[i] = s[i];
+	}
+}
+
+// ASSERTs len < cap, copies, NUL-terminates
+static void
+buf_put_cstr(char *dst, Size cap, Str s)
+{
+	ASSERT(s.len < cap);
+	buf_put(dst, s.s, s.len);
+	dst[s.len] = '\0';
+}
+
 // a check inside a case table's loop: its own condition is not a literal, so
 // the failure names the table and the row the condition came from
 static void

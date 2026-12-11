@@ -7,6 +7,10 @@
 // calls it.
 enum { FAKE_CAP = 1 << 13, FAKE_SEG_FD = 7 };
 
+// declared here, defined in harness.c (included below the fake platform)
+static void buf_put(void *dst, const void *src, Size n);
+static void buf_put_cstr(char *dst, Size cap, Str s);
+
 typedef struct {
 	Str  path;
 	Str  text;
@@ -68,9 +72,7 @@ static void
 fake_feed(Os *os, Str s)
 {
 	ASSERT(os->in_len + s.len <= SIZEOF(os->inbuf));
-	for (Size i = 0; i < s.len; ++i) {
-		os->inbuf[os->in_len + i] = s.s[i];
-	}
+	buf_put(os->inbuf + os->in_len, s.s, s.len);
 	os->in_len += s.len;
 }
 
@@ -97,9 +99,7 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 		if (len > FAKE_CAP - os->captured1) {
 			return err_fail(S("fake: capture full"));
 		}
-		for (Size i = 0; i < len; ++i) {
-			os->capture1[os->captured1 + i] = buf[i];
-		}
+		buf_put(os->capture1 + os->captured1, buf, len);
 		os->captured1 += len;
 		return (OsError){0};
 	}
@@ -107,9 +107,7 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 		if (len > FAKE_CAP - os->captured) {
 			return err_fail(S("fake: capture full"));
 		}
-		for (Size i = 0; i < len; ++i) {
-			os->capture[os->captured + i] = buf[i];
-		}
+		buf_put(os->capture + os->captured, buf, len);
 		os->captured += len;
 		return (OsError){0};
 	}
@@ -117,9 +115,7 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 		if (len > FAKE_CAP - os->seg_len) {
 			return err_fail(S("fake: segment full"));
 		}
-		for (Size i = 0; i < len; ++i) {
-			os->seg[os->seg_len + i] = buf[i];
-		}
+		buf_put(os->seg + os->seg_len, buf, len);
 		os->seg_len += len;
 		return (OsError){0};
 	}
@@ -139,11 +135,7 @@ os_read_file(Os *os, Arena *a, Str path)
 	if (e->fail_read) {
 		return (OsFile){ .err = err_fail(S("fake: read failed")) };
 	}
-	u8 *buf = arena_array(a, u8, e->text.len);
-	for (Size i = 0; i < e->text.len; ++i) {
-		buf[i] = e->text.s[i];
-	}
-	return (OsFile){ .text = { buf, e->text.len } };
+	return (OsFile){ .text = str_dup(a, e->text) };
 }
 
 static OsListing
@@ -158,11 +150,7 @@ os_listing(Os *os, Arena *a, Str path)
 			continue;
 		}
 		Str full = os->ents[i].path;
-		Size beg = full.len;
-		while (beg > 0 && full.s[beg - 1] != '/') {
-			--beg;
-		}
-		Str name = str_dup(a, (Str){ full.s + beg, full.len - beg });
+		Str name = str_dup(a, str_chop(full, '/', STR_REVERSE).tail);
 		*vec_push(&ret, a) = (OsEnt){ .name = name, .kind = os->ents[i].kind };
 	}
 	return ret;
@@ -192,19 +180,13 @@ fake_materialize(Os *os, Str path, Str bytes)
 		ASSERT(os->nents < ARRLEN(os->ents));
 		e = &os->ents[os->nents++];
 		*e = (FakeEnt){0};
-		ASSERT(path.len < SIZEOF(e->pathbuf));
-		for (Size i = 0; i < path.len; ++i) {
-			e->pathbuf[i] = (char)path.s[i];
-		}
-		e->pathbuf[path.len] = '\0';
+		buf_put_cstr(e->pathbuf, SIZEOF(e->pathbuf), path);
 		e->path = (Str){ (u8 *)e->pathbuf, path.len };
 		e->kind = OS_FILE;
 	}
 	ASSERT(os->pool_len + bytes.len <= SIZEOF(os->pool));
 	e->text = (Str){ os->pool + os->pool_len, bytes.len };
-	for (Size i = 0; i < bytes.len; ++i) {
-		os->pool[os->pool_len + i] = bytes.s[i];
-	}
+	buf_put(os->pool + os->pool_len, bytes.s, bytes.len);
 	os->pool_len += bytes.len;
 }
 
@@ -212,11 +194,7 @@ static OsFd
 os_create(Os *os, Str path, Arena scratch)
 {
 	UNUSED(scratch);
-	ASSERT(path.len < SIZEOF(os->create_path));
-	for (Size i = 0; i < path.len; ++i) {
-		os->create_path[i] = (char)path.s[i];
-	}
-	os->create_path[path.len] = '\0';
+	buf_put_cstr(os->create_path, SIZEOF(os->create_path), path);
 	os->create_active = true;
 	os->seg_len = 0; // a fresh file replaces the staged bytes
 	return (OsFd){ .fd = FAKE_SEG_FD };
@@ -284,11 +262,7 @@ os_mkdir(Os *os, Str path, Arena scratch)
 	ASSERT(os->nents < ARRLEN(os->ents));
 	e = &os->ents[os->nents++];
 	*e = (FakeEnt){0};
-	ASSERT(path.len < SIZEOF(e->pathbuf));
-	for (Size i = 0; i < path.len; ++i) {
-		e->pathbuf[i] = (char)path.s[i];
-	}
-	e->pathbuf[path.len] = '\0';
+	buf_put_cstr(e->pathbuf, SIZEOF(e->pathbuf), path);
 	e->path = (Str){ (u8 *)e->pathbuf, path.len };
 	e->text = (Str){0};
 	e->kind = OS_DIR;
@@ -407,11 +381,7 @@ os_watch_remove(Os *os, iptr watch, Str dir, Arena scratch)
 	}
 	if (os->nwatch_removed < ARRLEN(os->watch_removed)) {
 		Size slot = os->nwatch_removed++;
-		ASSERT(dir.len < SIZEOF(os->removed_buf[slot]));
-		for (Size i = 0; i < dir.len; ++i) {
-			os->removed_buf[slot][i] = (char)dir.s[i];
-		}
-		os->removed_buf[slot][dir.len] = '\0';
+		buf_put_cstr(os->removed_buf[slot], SIZEOF(os->removed_buf[slot]), dir);
 		os->watch_removed[slot] = (Str){ (u8 *)os->removed_buf[slot], dir.len };
 	}
 	return (OsError){0};
