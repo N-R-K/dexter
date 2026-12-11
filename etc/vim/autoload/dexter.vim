@@ -131,9 +131,11 @@ def NoHit(): any
   return empty(tagfiles()) ? [] : null
 enddef
 
-# the 'tagfunc' for Ctrl+]: a miss falls back to a plain 'tags' file when
-# there is one (NoHit); a `:tag /pattern` regex search is ctags' job, so
-# that falls through untouched as well.
+
+# the 'tagfunc' for Ctrl+]: a miss falls back to `[` Ctrl-I below -- a
+# library prototype sits in a header the index never saw -- and then to a
+# plain 'tags' file when there is one (NoHit); a `:tag /pattern` regex
+# search is ctags' job, so that falls through untouched as well.
 export def Def(pattern: string, flags: string, info: dict<any>): any
   if flags =~# 'r'
     return NoHit()
@@ -160,6 +162,40 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
       cmd: 'call cursor(' .. h.lnum .. ', ' .. h.col .. ')'})
   endfor
   if empty(items)
+    # the fallback is `[` Ctrl-I itself, run as :ijump so the name is the
+    # one asked for rather than the word under the cursor: save the buffer
+    # and view, run it, and return where it lands -- unless that is this
+    # file, where a match is a use, not a definition, and stays a miss.
+    # The search throws on a miss and on opening a file from an uneditable
+    # buffer (E37 with 'nohidden'); either way the miss stands, never an
+    # error out of the tagfunc. The quickfix window has no source buffer
+    # to search from, so it keeps the plain miss.
+    if name =~# '^\k\+$' && path != '' && &buftype !=# 'quickfix'
+      var savebuf = bufnr('%')
+      var saveview = winsaveview()
+      try
+        execute 'ijump /\C\<' .. escape(name, '/\') .. '\>/'
+      catch
+        try
+          execute 'buffer ' .. savebuf
+          call winrestview(saveview)
+        catch
+        endtry
+        return NoHit()
+      endtry
+      var landed = expand('%:p')
+      var at = [line('.'), col('.')]
+      try
+        execute 'buffer ' .. savebuf
+        call winrestview(saveview)
+      catch
+      endtry
+      if landed !=# '' && landed !=# path
+        items->add({name: name, filename: landed, kind: 'd',
+          cmd: 'call cursor(' .. at[0] .. ', ' .. at[1] .. ')'})
+        return items
+      endif
+    endif
     return NoHit()
   endif
   return items

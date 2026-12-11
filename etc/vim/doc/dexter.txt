@@ -24,6 +24,15 @@ The index is built once by `dexter init` in the project, and every query
 refreshes it before it answers, so an edited, added or deleted source needs no
 sync from Vim.
 
+A definition in the index is a definition, not a declaration, so a name whose
+prototype lives in a header dexter did not index -- a library function, say --
+is a miss there. `Ctrl+]` then falls back to that same search Vim offers as
+`[` Ctrl-I, run as |:ijump| with the name asked for: it follows the current
+file's #include chain through 'path' to the first matching line -- the
+declaration, documentation comment above it and all. A match in the current
+file itself is a use, not a definition, and stays a miss, as does a miss
+there in front of a plain 'tags' file.
+
 Macro names, type names and enum constants are highlighted from a cached keyword
 list that dexter refreshes with the index; the plugin sources it when a C/C++
 buffer is entered and the cached file changed.

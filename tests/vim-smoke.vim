@@ -186,6 +186,54 @@ try
   assert_equal(['b.c:5:9', 'b.c:6:12'], Coords(getqflist()), 'DexterRefs on a local use')
   win_gotoid(srcwin)
 
+  # a name with no definition in the index -- a library prototype in a header
+  # outside the project -- falls back to the [<C-i>] include search: the
+  # first line naming it in the files c.c includes, found through 'path',
+  # documentation comment above the prototype it lands on
+  var sysinc = fnamemodify($DEXTER_PROJ, ':h') .. '/sysinc'
+  mkdir(sysinc)
+  writefile(['/* fakefn does things. */', 'int fakefn(int x);'], sysinc .. '/fake.h')
+  writefile(['#include <fake.h>', 'int use_it(void)', '{', "\treturn fakefn(1);", '}'],
+    $DEXTER_PROJ .. '/src/c.c')
+  execute 'set path+=' .. fnameescape(sysinc)
+  execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/c.c')
+  cursor(4, 9)  # on `fakefn`
+  execute "normal \<C-]>"
+  assert_equal('fake.h', fnamemodify(expand('%'), ':t'), 'include fallback file')
+  assert_equal(2, line('.'), 'include fallback prototype line')
+  assert_equal(5, col('.'), 'include fallback column')
+  set path&
+  win_gotoid(srcwin)
+
+  # with a beside copy present it wins, as it does for [<C-i>] through the
+  # '.' in 'path': the jump lands in src/fake.h, not the 'path' copy
+  writefile(['/* beside copy */', 'int fakefn(int x);'], $DEXTER_PROJ .. '/src/fake.h')
+  execute 'set path+=' .. fnameescape(sysinc)
+  execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/c.c')
+  cursor(4, 9)  # on `fakefn`
+  execute "normal \<C-]>"
+  assert_equal($DEXTER_PROJ .. '/src/fake.h', expand('%:p'), 'beside copy wins')
+  assert_equal(2, line('.'), 'beside prototype line')
+  win_gotoid(srcwin)
+  set path&
+
+  # nested includes are followed, and a mention inside a /* */ block is not
+  # the hit: the jump lands on the prototype below the comment
+  writefile(['#include <nested.h>'], sysinc .. '/outer.h')
+  writefile(['/*', ' * deepword does things', ' */', 'int deepword(void);'],
+    sysinc .. '/nested.h')
+  writefile(['#include <outer.h>', 'int use_deep(void)', '{', "\treturn deepword();", '}'],
+    $DEXTER_PROJ .. '/src/d.c')
+  execute 'set path+=' .. fnameescape(sysinc)
+  execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/d.c')
+  cursor(4, 9)  # on `deepword`
+  execute "normal \<C-]>"
+  assert_equal(sysinc .. '/nested.h', expand('%:p'), 'nested include file')
+  assert_equal(4, line('.'), 'prototype, not its comment')
+  assert_equal(5, col('.'), 'nested prototype column')
+  set path&
+  win_gotoid(srcwin)
+
   # without a marker the query fails and creates nothing: there is no
   # first-query lazy initialization to fall back on any more
   var loose = fnamemodify($DEXTER_PROJ, ':h') .. '/loose'
