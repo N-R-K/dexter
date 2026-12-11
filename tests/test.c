@@ -830,13 +830,12 @@ test_segment(Arena *a)
 		{ 0, -1, 10, 1, 1, 0 }, // bar, no scope
 		{ 1, 1,  5,  3, 2, 0 }, // foo, scoped to foo
 	};
-	p.names = names;
-	p.nnames = 2;
-	p.recs = arena_array(a, Rec, 3);
+	p.names = (StrVec){ names, 2, 2 };
+	Rec *rdata = arena_array(a, Rec, 3);
 	for (Size i = 0; i < 3; ++i) {
-		p.recs[i] = recs[i];
+		rdata[i] = recs[i];
 	}
-	p.nrecs = 3;
+	p.recs = (RecVec){ rdata, 3, 3 };
 
 	SegMeta meta = {0};
 	meta.path = S("src/main.c");
@@ -915,12 +914,12 @@ test_segment(Arena *a)
 static bool
 parsed_find(Parsed p, Str name, u8 kind, u8 attr, u32 *line, u16 *col)
 {
-	for (Size i = 0; i < p.nrecs; ++i) {
-		Rec r = p.recs[i];
+	for (Size i = 0; i < p.recs.len; ++i) {
+		Rec r = p.recs.data[i];
 		if (r.kind != kind || r.attr != attr || r.name < 0) {
 			continue;
 		}
-		if (CAST(Size, r.name) < p.nnames && str_eq(p.names[r.name], name)) {
+		if (CAST(Size, r.name) < p.names.len && str_eq(p.names.data[r.name], name)) {
 			if (line != NULL) { *line = r.line; }
 			if (col != NULL) { *col = r.col; }
 			return true;
@@ -939,18 +938,18 @@ parsed_has(Parsed p, Str name, u8 kind, u8 attr)
 static bool
 parsed_has_scope(Parsed p, Str name, u8 kind, u8 attr, Str scope)
 {
-	for (Size i = 0; i < p.nrecs; ++i) {
-		Rec r = p.recs[i];
+	for (Size i = 0; i < p.recs.len; ++i) {
+		Rec r = p.recs.data[i];
 		if (r.kind != kind || r.attr != attr || r.name < 0 ||
-		    CAST(Size, r.name) >= p.nnames || !str_eq(p.names[r.name], name)) {
+		    CAST(Size, r.name) >= p.names.len || !str_eq(p.names.data[r.name], name)) {
 			continue;
 		}
 		Str got = (Str){0};
 		if (r.scope >= 0) {
-			if (CAST(Size, r.scope) >= p.nnames) {
+			if (CAST(Size, r.scope) >= p.names.len) {
 				continue;
 			}
-			got = p.names[r.scope];
+			got = p.names.data[r.scope];
 		}
 		if (str_eq(got, scope)) {
 			return true;
@@ -963,8 +962,8 @@ parsed_has_scope(Parsed p, Str name, u8 kind, u8 attr, Str scope)
 static bool
 parsed_names_ok(Parsed p)
 {
-	for (Size i = 1; i < p.nnames; ++i) {
-		if (str_cmp(p.names[i - 1], p.names[i]) >= 0) {
+	for (Size i = 1; i < p.names.len; ++i) {
+		if (str_cmp(p.names.data[i - 1], p.names.data[i]) >= 0) {
 			return false;
 		}
 	}
@@ -987,7 +986,7 @@ test_parse_c(Arena *a)
 			"int add(int x, int y);\n"
 			"int add(int x, int y) { int z = x + y; return z; }\n"
 			"int main(void) { return add(1, 2); }\n"));
-		CHECK(p.nnames > 0 && p.nrecs > 0);
+		CHECK(p.names.len > 0 && p.recs.len > 0);
 		CHECK(parsed_names_ok(p));
 		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DECL));
 		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DEF));
@@ -1096,7 +1095,7 @@ test_parse_c(Arena *a)
 		Parsed p = parse_source(langs, &s, S("bad.c"), S(
 			"int f(void) { return 0; }\n"
 			"int g(void) { return 1\n"));
-		CHECK(p.nrecs > 0);
+		CHECK(p.recs.len > 0);
 		CHECK(parsed_has(p, S("f"), PK_FUNC, PA_DEF));
 	}
 
@@ -1114,7 +1113,7 @@ test_parse_c(Arena *a)
 	s = *a;
 	{
 		Parsed p = parse_source(langs, &s, S("x.txt"), S("int x;\n"));
-		CHECK(p.nnames == 0 && p.nrecs == 0);
+		CHECK(p.names.len == 0 && p.recs.len == 0);
 		Parsed q = parse_source(langs, &s, S("x.cc"), S("int x;\n"));
 		CHECK(parsed_has(q, S("x"), PK_VAR, PA_DEF));
 	}
@@ -1182,7 +1181,7 @@ test_parse_c(Arena *a)
 		Parsed p = parse_source(langs, &s, S("bad.cpp"), S(
 			"bool Widget::operator bool() const { return true; }\n"));
 		CHECK(!parsed_has(p, S("bool"), PK_FUNC, PA_DEF));
-		CHECK(p.nrecs == 0);
+		CHECK(p.recs.len == 0);
 	}
 
 	// the valid out-of-line conversion spelling parses cleanly: both trimmed
@@ -1231,11 +1230,11 @@ test_parse_c(Arena *a)
 			"template <typename T> class Box { public: T get(); T val_; };\n"));
 		CHECK(parsed_find(p, S("Box"), PK_TYPE, PA_DEF, &line, &col) && line == 1);
 		Size t_uses = 0;
-		for (Size i = 0; i < p.nrecs; ++i) {
-			if (p.recs[i].name >= 0 && CAST(Size, p.recs[i].name) < p.nnames &&
-			    str_eq(p.names[p.recs[i].name], S("T"))) {
+		for (Size i = 0; i < p.recs.len; ++i) {
+			if (p.recs.data[i].name >= 0 && CAST(Size, p.recs.data[i].name) < p.names.len &&
+			    str_eq(p.names.data[p.recs.data[i].name], S("T"))) {
 				t_uses++;
-				CHECK(p.recs[i].attr == PA_USE);
+				CHECK(p.recs.data[i].attr == PA_USE);
 			}
 		}
 		CHECK(t_uses == 2); // the two uses; the parameter itself is not walked

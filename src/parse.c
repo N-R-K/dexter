@@ -36,8 +36,6 @@ static const struct { Str lib; Str symbol; } LANG_LIBS[LANG_COUNT] = {
 	[LANG_CPP] = { S("libtree-sitter-cpp"), S("tree_sitter_cpp") },
 };
 
-typedef struct { Rec *data; Size len, cap; } RecVec;
-
 typedef struct {
 	Arena  *a;
 	Str     src;
@@ -666,10 +664,8 @@ parsed_finish(ParseCtx *c)
 			ASSERT(r->scope >= 0);
 		}
 	}
-	ret.names = uniq;
-	ret.nnames = nu;
-	ret.recs = c->recs.data;
-	ret.nrecs = c->recs.len;
+	ret.names = (StrVec){ uniq, nu, n }; // len = unique count, cap = allocation size
+	ret.recs = c->recs;
 	return ret;
 }
 
