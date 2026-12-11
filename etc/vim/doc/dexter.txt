@@ -16,7 +16,8 @@ dexter indexes C/C++ sources with tree-sitter and answers three questions: the
 definition of a name, every occurrence of a name, and the callers of a
 function. This plugin drives it from Vim:
 
-- `Ctrl+]` goes to a definition, through 'tagfunc'.
+- `Ctrl+]` goes to a definition, through 'tagfunc'; with several
+  definitions it lands on the first and opens the quickfix window on all.
 - `:DexterRefs` fills the quickfix list with every occurrence.
 - `:DexterCallers` fills it with the call sites.
 
@@ -79,7 +80,9 @@ The dexter program to run. Default: `'dexter'`.
 
 						*:DexterDef*
 :DexterDef NAME		Jump to the definition of NAME. Without NAME the word
-			under the cursor is used. See |g:dexter_cmd|.
+			under the cursor is used. See |g:dexter_cmd|. When
+			NAME has several definitions, the jump lands on the
+			first and the quickfix window opens on all of them.
 
 						*:DexterRefs*
 :DexterRefs [NAME]	Every occurrence of NAME (or of the word under the

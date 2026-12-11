@@ -186,6 +186,20 @@ try
   assert_equal(['b.c:5:9', 'b.c:6:12'], Coords(getqflist()), 'DexterRefs on a local use')
   win_gotoid(srcwin)
 
+  # a name with several definitions, asked name-wide: the jump lands on
+  # the first, and the quickfix window opens on all of them too. The open
+  # is deferred past the tagfunc, so give timers a moment to fire it
+  execute 'DexterDef shared'
+  assert_equal(1, line('.'), 'multi-def jump lands on the first')
+  assert_equal(5, col('.'), 'multi-def first column')
+  sleep 10m
+  assert_true(len(filter(getwininfo(), (_, w) => w.quickfix)) > 0, 'multi-def quickfix open')
+  assert_equal(['b.c:1:5', 'b.c:5:9', 'b.c:11:9'], Coords(getqflist()), 'multi-def coords')
+  assert_equal('', &buftype, 'multi-def cursor back in the source window')
+  assert_equal(1, line('.'), 'multi-def cursor back on the first def')
+  assert_equal(5, col('.'), 'multi-def cursor back on the first column')
+  win_gotoid(srcwin)
+
   # a name with no definition in the index -- a library prototype in a header
   # outside the project -- falls back to the [<C-i>] include search: the
   # first line naming it in the files c.c includes, found through 'path',

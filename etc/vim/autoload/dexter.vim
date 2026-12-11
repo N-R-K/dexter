@@ -132,6 +132,14 @@ def NoHit(): any
 enddef
 
 
+# open the quickfix window, then hand the focus back to the window the
+# jump landed in: 'copen' leaves the cursor in the quickfix window, and
+# the definition just jumped to is where the cursor belongs
+def OpenQf(win: number)
+  copen
+  call win_gotoid(win)
+enddef
+
 # the 'tagfunc' for Ctrl+]: a miss falls back to `[` Ctrl-I below -- a
 # library prototype sits in a header the index never saw -- and then to a
 # plain 'tags' file when there is one (NoHit); a `:tag /pattern` regex
@@ -156,11 +164,23 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
   if (pattern == '' || flags =~# 'c') && &buftype !=# 'quickfix'
     args = ['def', '--at', At(), name]
   endif
+  var hits = Hits(Run(args, path).out)
   var items: list<dict<any>> = []
-  for h in Hits(Run(args, path).out)
+  for h in hits
     items->add({name: name, filename: h.filename, kind: 'd',
       cmd: 'call cursor(' .. h.lnum .. ', ' .. h.col .. ')'})
   endfor
+  if len(items) > 1
+    # several definitions: Vim lands on the first as usual, and the rest
+    # open in the quickfix list too. The list is filled here, but opening
+    # its window changes window, which 'tagfunc' forbids (E1299 once it
+    # returns), so the open waits for a 0ms timer and runs after the jump
+    # has landed. taglist() and completion never reach here: their 'r'
+    # flag returned NoHit above.
+    setqflist([], 'r', {items: hits, title: 'dexter def ' .. name})
+    var win = win_getid()
+    timer_start(0, (_) => OpenQf(win))
+  endif
   if empty(items)
     # the fallback is `[` Ctrl-I itself, run as :ijump so the name is the
     # one asked for rather than the word under the cursor: save the buffer
