@@ -153,26 +153,26 @@ seg_scope_str(Str seg, SegHead h, i32 off)
 	return ret;
 }
 
-// true when the segment could not be used: stale format or damage that leaves
-// the answer incomplete
+// true when the segment could be used and the answer is complete; false on
+// stale format or damage that leaves the answer incomplete
 static bool
 query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at, int mode, Arena scratch)
 {
 	SegHead h = segment_head(seg);
 	if (!h.ok) {
-		return true;
+		return false;
 	}
 	if (at.only_buf && !str_eq(h.path, at.buf_rel)) {
-		return false; // a resolved local lives in the cursor's own segment
+		return true; // a resolved local lives in the cursor's own segment
 	}
 	Size nrecs = CAST(Size, h.rec_count);
 	OffHit hit = seg_name_off(seg, h, query);
 	if (!hit.ok) {
-		return true;
+		return false;
 	}
 	i32 want = hit.off;
 	if (want < 0) {
-		return false;
+		return true;
 	}
 	const u8 *table = seg.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
 	const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
@@ -194,7 +194,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 		}
 		u8 attr = rec[15];
 		if (attr >= 8) {
-			return true; // an attr outside the attribute set is damage, not a miss
+			return false; // an attr outside the attribute set is damage, not a miss
 		}
 		if (!(attr_mask & (1u << attr))) {
 			continue;
@@ -202,7 +202,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 		if (at.use) {
 			ScopeHit sh = seg_scope_str(seg, h, load_i32le(rec + 4));
 			if (!sh.ok) {
-				return true;
+				return false;
 			}
 			if (!str_eq(sh.text, at.scope)) {
 				continue;
@@ -227,7 +227,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 			out_str(out, S("\n"));
 		}
 	}
-	return false;
+	return true;
 }
 
 // resolve an --at cursor to the scope its definitions are restricted to: the
@@ -485,7 +485,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 					valid = false;
 					continue;
 				}
-				valid &= !query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
+				valid &= query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
 			}
 		}
 	} else {
@@ -500,7 +500,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				valid = false;
 				continue;
 			}
-			valid &= !query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
+			valid &= query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
 		}
 	}
 	out_flush(out);
