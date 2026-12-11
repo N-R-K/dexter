@@ -11,6 +11,8 @@ typedef struct {
 	Str  path;
 	Str  text;
 	u8   kind;
+	bool fail_read; // os_read_file fails for this entry: worker-error injection
+	i64  mtime_ns;  // 0 reads as the fake's default stat time (12345)
 	char pathbuf[256]; // stable storage for materialized paths
 } FakeEnt;
 
@@ -27,17 +29,20 @@ struct Os {
 	Size       pool_len;
 	char       create_path[256];
 	bool       create_active;
-	WatchEvent queue[32];
+	WatchEvent queue[256]; // room for multi-batch drain scripts (the batch is 64)
 	Size       qlen;
 	Str        watch_dirs[32];
 	Size       nwatch_dirs;
+	char       removed_buf[16][256]; // stable storage for removed watch paths
+	Str        watch_removed[16];
+	Size       nwatch_removed;
 	Size       stat_calls;
 	bool       fail_write;
 	bool       fail_grammar;
 	bool       fail_cpp_grammar;
 	bool       null_grammar;
 	bool       watch_fail;
-	FakeEnt    ents[16];
+	FakeEnt    ents[64];
 	Size       nents;
 };
 
@@ -131,6 +136,9 @@ os_read_file(Os *os, Arena *a, Str path)
 	if (e->kind != OS_FILE) {
 		return (OsFile){ .err = err_fail(S("not a regular file")) };
 	}
+	if (e->fail_read) {
+		return (OsFile){ .err = err_fail(S("fake: read failed")) };
+	}
 	u8 *buf = arena_array(a, u8, e->text.len);
 	for (Size i = 0; i < e->text.len; ++i) {
 		buf[i] = e->text.s[i];
@@ -169,7 +177,8 @@ os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 	if (e == NULL) {
 		return (OsStat){ .err = { OS_ERR_MISSING, S("no such file or directory") } };
 	}
-	return (OsStat){ .size = CAST(i64, e->text.len), .mtime_ns = 12345,
+	i64 mtime_ns = e->mtime_ns != 0 ? e->mtime_ns : 12345;
+	return (OsStat){ .size = CAST(i64, e->text.len), .mtime_ns = mtime_ns,
 		.kind = e->kind };
 }
 
@@ -182,6 +191,7 @@ fake_materialize(Os *os, Str path, Str bytes)
 	if (e == NULL) {
 		ASSERT(os->nents < ARRLEN(os->ents));
 		e = &os->ents[os->nents++];
+		*e = (FakeEnt){0};
 		ASSERT(path.len < SIZEOF(e->pathbuf));
 		for (Size i = 0; i < path.len; ++i) {
 			e->pathbuf[i] = (char)path.s[i];
@@ -248,6 +258,11 @@ os_unlink(Os *os, Str path, Arena scratch)
 		}
 		for (Size k = i + 1; k < os->nents; ++k) {
 			os->ents[k - 1] = os->ents[k];
+			// a materialized path points into its own pathbuf; the shift
+			// moved the bytes, so the slice must move with them
+			if (os->ents[k - 1].path.s == (u8 *)os->ents[k].pathbuf) {
+				os->ents[k - 1].path.s = (u8 *)os->ents[k - 1].pathbuf;
+			}
 		}
 		os->nents--;
 		if (os->create_active && str_eq(path, str_from_cstr(os->create_path))) {
@@ -268,6 +283,7 @@ os_mkdir(Os *os, Str path, Arena scratch)
 	}
 	ASSERT(os->nents < ARRLEN(os->ents));
 	e = &os->ents[os->nents++];
+	*e = (FakeEnt){0};
 	ASSERT(path.len < SIZEOF(e->pathbuf));
 	for (Size i = 0; i < path.len; ++i) {
 		e->pathbuf[i] = (char)path.s[i];
@@ -385,7 +401,19 @@ os_watch_add(Os *os, iptr watch, Str dir, Arena *a)
 static OsError
 os_watch_remove(Os *os, iptr watch, Str dir, Arena scratch)
 {
-	UNUSED(os); UNUSED(watch); UNUSED(dir); UNUSED(scratch);
+	UNUSED(scratch);
+	if (watch != FAKE_WATCH) {
+		return err_fail(S("fake: watcher is closed"));
+	}
+	if (os->nwatch_removed < ARRLEN(os->watch_removed)) {
+		Size slot = os->nwatch_removed++;
+		ASSERT(dir.len < SIZEOF(os->removed_buf[slot]));
+		for (Size i = 0; i < dir.len; ++i) {
+			os->removed_buf[slot][i] = (char)dir.s[i];
+		}
+		os->removed_buf[slot][dir.len] = '\0';
+		os->watch_removed[slot] = (Str){ (u8 *)os->removed_buf[slot], dir.len };
+	}
 	return (OsError){0};
 }
 
@@ -1276,6 +1304,21 @@ captured1(Os *os)
 }
 
 static void
+session_fixture_init(Os *os, Arena base, Str want)
+{
+	Arena ia = base;
+	AppCtx ictx = {0};
+	ictx.mem = ia;
+	ictx.cwd = S("/p");
+	ictx.ncpu = 1;
+	Str iargs[] = { S("init"), S("/p") };
+	ictx.args = iargs;
+	ictx.nargs = 2;
+	CHECK(dexter_run(os, &ictx) == 0);
+	CHECK(str_index_str(captured1(os), want, 0x0) >= 0);
+}
+
+static void
 test_session(Arena *a)
 {
 	Os os = {0};
@@ -1287,16 +1330,7 @@ test_session(Arena *a)
 	fake_add(&os, S("/p/sub/deep/c.c"), S("int csym;\n"), OS_FILE);
 	fake_add(&os, S("/p/sp ace.c"), S("int gamma;\n"), OS_FILE);
 
-	Arena ia = *a;
-	AppCtx ictx = {0};
-	ictx.mem = ia;
-	ictx.cwd = S("/p");
-	ictx.ncpu = 1;
-	Str iargs[] = { S("init"), S("/p") };
-	ictx.args = iargs;
-	ictx.nargs = 2;
-	CHECK(dexter_run(&os, &ictx) == 0);
-	CHECK(str_index_str(captured1(&os), S("files=4 indexed=4"), 0x0) >= 0);
+	session_fixture_init(&os, *a, S("files=4 indexed=4"));
 
 	// protocol basics over one scripted stdin: hits are TSV with no text
 	// field, framing ends each reply, a bad request errors and the loop
@@ -1380,6 +1414,251 @@ test_session(Arena *a)
 	CHECK(str_index_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"), 0x0) >= 0);
 }
 
+static Size
+fake_count(Str *arr, Size n, Str path)
+{
+	Size c = 0;
+	for (Size i = 0; i < n; ++i) {
+		if (str_eq(arr[i], path)) {
+			++c;
+		}
+	}
+	return c;
+}
+
+// directory events through classify: created, root loss, rename, delete
+static void
+test_session_dirs(Arena scratch)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	fake_add(&os, S("/p/sub"), S(""), OS_DIR);
+	fake_add(&os, S("/p/sub/deep"), S(""), OS_DIR);
+	fake_add(&os, S("/p/sub/deep/c.c"), S("int csym;\n"), OS_FILE);
+	fake_add(&os, S("/p/sp ace.c"), S("int gamma;\n"), OS_FILE);
+	session_fixture_init(&os, scratch, S("files=4 indexed=4"));
+
+	// a created directory: the /p/newdir entry is deliberately absent, so
+	// this run's startup discovery cannot see the subtree (a real create
+	// lands mid-session, after discovery) and only classify's scan of the
+	// CREATED event can find inner/x.c or watch inner/
+	fake_add(&os, S("/p/newdir/inner"), S(""), OS_DIR);
+	fake_add(&os, S("/p/newdir/inner/x.c"), S("int xsym;\n"), OS_FILE);
+	Size watches_mark = os.nwatch_dirs;
+	fake_watch_push(&os, S("/p/newdir"), WATCH_CREATED | WATCH_ISDIR);
+	fake_feed(&os, S("def\txsym\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fnewdir%2Finner%2Fx.c\t1\t5\n.\tok\n"));
+	CHECK(fake_count(os.watch_dirs + watches_mark,
+		os.nwatch_dirs - watches_mark, S("/p/newdir/inner")) >= 1);
+	CHECK(fake_count(os.watch_dirs + watches_mark,
+		os.nwatch_dirs - watches_mark, S("/p/newdir")) >= 1);
+
+	// losing the root itself is an overflow: the warning is specific to
+	// the root branch, and the query must answer from the full refresh
+	// (bravo), never from the stale segment (bsym). DELETE_SELF on a
+	// directory watch reaches classify as DELETED|ISDIR (watch_flags_of)
+	// the overflow flag itself, called directly: over the loop the
+	// startup full refresh (which runs before the startup drain)
+	// masks it, since it indexes bravo anyway
+	{
+		Arena ea = scratch;
+		Out *err = out_create(&ea, &os, 2, 4096);
+		Session s = {0};
+		s.perm = ea; // allocate only through the copy that lives in the struct
+		s.root = S("/p");
+		s.watch = FAKE_WATCH;
+		s.watching = true;
+		AppCtx ctx = {0};
+		ctx.err = err;
+		WatchEvent ev = { .path = S("/p"), .flags = WATCH_DELETED | WATCH_ISDIR };
+		ClassRes res = {0};
+		Arena req = ea;
+		session_classify_events(&s, &os, &ctx, &ev, 1, &req, &res);
+		CHECK(res.overflow);
+		CHECK(!s.watching);
+	}
+
+	FakeEnt *b_ent = fake_find(&os, S("/p/b.c"));
+	CHECK(b_ent != NULL);
+	b_ent->text = S("int bravo;\n");
+	Size captured_mark = os.captured;
+	Size removed_mark = os.nwatch_removed;
+	fake_watch_push(&os, S("/p"), WATCH_DELETED | WATCH_ISDIR);
+	fake_feed(&os, S("def\tbravo\t\t\ndef\tbsym\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fb.c\t1\t5\n.\tok\n.\tok\n"));
+	Str warn = { os.capture + captured_mark, os.captured - captured_mark };
+	CHECK(str_index_str(warn, S("root directory removed"), 0x0) >= 0);
+	CHECK(fake_count(os.watch_removed + removed_mark,
+		os.nwatch_removed - removed_mark, S("/p")) >= 1);
+
+	// a renamed directory: /p/sub2 has no entry of its own, so startup
+	// discovery misses the moved subtree and only the MOVED_TO scan can
+	// index csym at its new path (and watch sub2/deep); MOVED_FROM drops
+	// the old watch, and the single reply must name the new path only
+	UNUSED(os_unlink(&os, S("/p/sub"), scratch));
+	FakeEnt *deep = fake_find(&os, S("/p/sub/deep"));
+	FakeEnt *c_ent = fake_find(&os, S("/p/sub/deep/c.c"));
+	CHECK(deep != NULL && c_ent != NULL);
+	deep->path = S("/p/sub2/deep");
+	c_ent->path = S("/p/sub2/deep/c.c");
+	Size adds_mark = os.nwatch_dirs;
+	removed_mark = os.nwatch_removed;
+	fake_watch_push(&os, S("/p/sub"), WATCH_MOVED_FROM | WATCH_ISDIR);
+	fake_watch_push(&os, S("/p/sub2"), WATCH_MOVED_TO | WATCH_ISDIR);
+	fake_feed(&os, S("def\tcsym\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fsub2%2Fdeep%2Fc.c\t1\t5\n.\tok\n"));
+	CHECK(fake_count(os.watch_dirs + adds_mark,
+		os.nwatch_dirs - adds_mark, S("/p/sub2/deep")) >= 1);
+	CHECK(fake_count(os.watch_removed + removed_mark,
+		os.nwatch_removed - removed_mark, S("/p/sub")) >= 1);
+
+	// deleting the moved directory: restoring its entry lets startup
+	// discovery see csym again, so only classify's DELETED handling (the
+	// queued deletions under the prefix) can stop it answering, and its
+	// watch must be dropped
+	fake_add(&os, S("/p/sub2"), S(""), OS_DIR);
+	removed_mark = os.nwatch_removed;
+	fake_watch_push(&os, S("/p/sub2/deep"), WATCH_DELETED | WATCH_ISDIR);
+	fake_feed(&os, S("def\tcsym\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S(".\tok\n"));
+	CHECK(fake_count(os.watch_removed + removed_mark,
+		os.nwatch_removed - removed_mark, S("/p/sub2/deep")) >= 1);
+}
+
+// drain beyond one batch: leftover events are consumed by the loop within
+// the same apply, not left for a later request
+static void
+test_session_drain(Arena scratch)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	session_fixture_init(&os, scratch, S("files=2 indexed=2"));
+
+	// the same-size edit is invisible to the startup stat refresh, so
+	// only draining past the first 64-event batch can surface beta: 160
+	// fillers put a.c's event in the third batch, past what one batch
+	// per apply (startup, then per request) would consume
+	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
+	CHECK(a_ent != NULL);
+	a_ent->text = S("int beta; \n");
+	for (Size i = 0; i < 160; ++i) {
+		fake_watch_push(&os, S("/p/b.c"), WATCH_CHANGED);
+	}
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	CHECK(os.qlen == 0);
+
+	// a dirty refresh re-indexes only its dirty files: another same-size
+	// a.c edit under a b.c-only event must stay invisible (the unqueued
+	// outcomes are zero-filled, and OUT_PENDING is 0, so leaving them
+	// pending would re-index a.c here and surface deli)
+	a_ent->text = S("int deli; \n");
+	fake_watch_push(&os, S("/p/b.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\tdeli\t\t\ndef\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S(".\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+}
+
+// a worker error must not commit the fresh stat: the file keeps its old
+// stat (and its old segment) so a later refresh retries it
+static void
+test_session_stat_restore(Arena scratch)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	session_fixture_init(&os, scratch, S("files=2 indexed=2"));
+
+	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
+	CHECK(a_ent != NULL);
+
+	// the retained table, called directly: a full refresh cannot observe
+	// a wrongly committed stat (it zeroes the slots before its stat pass
+	// and gates on the segment header), so the table itself is asserted
+	Arena ea = scratch;
+	Out *err = out_create(&ea, &os, 2, 4096);
+	Session s = {0};
+	s.perm = ea; // allocate only through the copy that lives in the struct
+	s.root = S("/p");
+	s.index = S("/p/.dexter");
+	s.seg_dir = S("/p/.dexter/seg");
+	s.tab.files.data = arena_array(&s.perm, Str, 1);
+	s.tab.files.data[0] = S("a.c");
+	s.tab.files.len = 1;
+	s.tab.files.cap = 1;
+	s.tab.stats = arena_array_zero(&s.perm, OsStat, 1);
+	s.tab.stats[0] = (OsStat){ .size = 11, .mtime_ns = 12345, .kind = OS_FILE };
+	s.tab.langs = arena_array_zero(&s.perm, GrammarFn *, LANG_COUNT);
+	s.tab.langs[LANG_C] = tree_sitter_c;
+	AppCtx ctx = {0};
+	ctx.err = err;
+	ctx.ncpu = 1;
+	StrVec dirty = {0};
+	dirty.data = arena_array(&s.perm, Str, 1);
+	dirty.data[0] = S("a.c");
+	dirty.len = 1;
+	StrVec del = {0};
+
+	// a same-size edit (the fake mtime moves, as a real write's does)
+	// whose read fails: nothing is indexed, so the retained stat must
+	// stay at the indexed state and the segment must keep alpha
+	a_ent->text = S("int beta; \n");
+	a_ent->mtime_ns = 77777;
+	a_ent->fail_read = true;
+	Arena req = s.perm;
+	CHECK(!session_refresh_dirty(&s, &os, &ctx, &dirty, &del, &req));
+	CHECK(s.tab.stats[0].mtime_ns == 12345 && s.tab.stats[0].size == 11);
+	Arena tmp = s.perm;
+	Str seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
+	OsFile seg = os_read_file(&os, &tmp, seg_path);
+	CHECK(err_ok(seg.err));
+	CHECK(str_index_str(seg.text, S("alpha"), 0x0) >= 0);
+	CHECK(str_index_str(seg.text, S("beta"), 0x0) < 0);
+
+	// clearing the failure retries at the next dirty refresh: the fresh
+	// stat commits only now, and the segment holds beta
+	a_ent->fail_read = false;
+	req = s.perm;
+	CHECK(session_refresh_dirty(&s, &os, &ctx, &dirty, &del, &req));
+	CHECK(s.tab.stats[0].mtime_ns == 77777 && s.tab.stats[0].size == 11);
+	tmp = s.perm;
+	seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
+	seg = os_read_file(&os, &tmp, seg_path);
+	CHECK(err_ok(seg.err));
+	CHECK(str_index_str(seg.text, S("beta"), 0x0) >= 0);
+
+	// end to end over the session loop: another same-size edit (delta),
+	// its stat matched to the segment header so startup skips it, read
+	// failing under a CHANGED event: delta is absent and beta still
+	// answers from the intact segment
+	a_ent->text = S("int delta;\n");
+	a_ent->fail_read = true;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\tdelta\t\t\ndef\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S(".\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+
+	// clearing the failure and sending refresh retries the file: the
+	// stat has moved (a real write advances mtime), so the full refresh
+	// re-indexes it and delta answers
+	a_ent->fail_read = false;
+	a_ent->mtime_ns = 99999;
+	fake_feed(&os, S("refresh\ndef\tdelta\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S(".\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+}
+
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
 // admit two workers, without paying to fill the pages
 static u8 big_mem[384 << 20];
@@ -1450,6 +1729,12 @@ main(void)
 	test_pct(&a);
 	a = fresh_arena();
 	test_session(&a);
+	a = fresh_arena();
+	test_session_dirs(a);
+	a = fresh_arena();
+	test_session_drain(a);
+	a = fresh_arena();
+	test_session_stat_restore(a);
 	a = fresh_arena();
 	test_usage(&a);
 	a = fresh_arena();

@@ -1448,6 +1448,12 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 		queue[nq++] = idx;
 	}
 	FileOutcome *outcomes = arena_array_zero(req, FileOutcome, s->tab.files.len);
+	// OUT_PENDING is 0, so the zeroed array already reads as queued: only
+	// the dirty files below may pend, or every dirty refresh re-indexes
+	// the whole table (force=true skips the sync_current gate)
+	for (Size i = 0; i < s->tab.files.len; ++i) {
+		outcomes[i].code = OUT_SILENT;
+	}
 	for (Size q = 0; q < nq; ++q) {
 		outcomes[queue[q]].code = OUT_PENDING;
 		outcomes[queue[q]].keep = true;

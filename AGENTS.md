@@ -80,6 +80,8 @@ prevented. Doc-specific repeats go to [doc/AGENTS.md](doc/AGENTS.md).
 - An `Arena` copied by value is a snapshot, not a stream: once a copy
   lives in a struct, allocate only through that copy, never through the
   original local (two fronts, one range, silent overwrite).
+- `OUT_PENDING` is 0: a zero-filled `FileOutcome` array reads as fully
+  queued, so mark unqueued outcomes non-pending before queueing workers.
 
 ## Keeping the docs true
 
