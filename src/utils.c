@@ -6,6 +6,13 @@ path_abs(Str p)
 	return str_match(p, S("/"), STR_HEAD);
 }
 
+// s is strictly under pre: prefix match ending at a '/' boundary
+static bool
+path_is_under(Str s, Str pre)
+{
+	return str_match(s, pre, STR_HEAD) && s.len > pre.len && s.s[pre.len] == '/';
+}
+
 static Str
 path_join(Arena *a, Str dir, Str name)
 {

@@ -147,9 +147,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 					// every retained file under the dead prefix is a deletion
 					for (Size k = 0; k < s->tab.files.len; ++k) {
 						Str f = s->tab.files.data[k];
-						if (str_eq(f, rel)
-							|| (str_match(f, rel, STR_HEAD) && f.len > rel.len
-								&& f.s[rel.len] == '/')) {
+						if (str_eq(f, rel) || path_is_under(f, rel)) {
 							*vec_push(&res->del, req) = f;
 						}
 					}
@@ -195,8 +193,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 								*vec_push(&dirs, req) = dir;
 								break;
 							}
-							if (!(str_match(dir, rel, STR_HEAD) && dir.len > rel.len
-								&& dir.s[rel.len] == '/')) {
+							if (!path_is_under(dir, rel)) {
 								break; // outside the new subtree (a whole-repo git listing)
 							}
 							*vec_push(&dirs, req) = dir;
