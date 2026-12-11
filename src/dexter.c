@@ -45,6 +45,7 @@ typedef intptr_t   iptr;
 #include "parse.c"
 #include "sync.c"
 #include "query.c"
+#include "session.c"
 
 //// entry
 

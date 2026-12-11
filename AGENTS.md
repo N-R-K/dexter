@@ -33,9 +33,9 @@ compiled alone. Start from the task, not the file name:
 | Index record, segment format, record sort | `src/segment.c` (`Rec`, `SEG_FORMAT`) |
 | Extraction, tree-sitter boundary, grammar/language loading | `src/parse.c` (`parse_source`, `parse_init_langs`, `EXTS`/`lang_of`) |
 | Discovery, `init`, refresh-before-query, locking, threads, highlight cache | `src/sync.c` (`sync_refresh`) |
-| Session loop, watch drain, dirty refresh, protocol framing | `src/sync.c` (`cmd_session`) |
+| Session loop, watch drain, dirty refresh, protocol framing | `src/session.c` (`cmd_session`) |
 | `def` / `refs` / `callers` answers, `--at` resolution, hit ordering | `src/query.c` |
-| POSIX syscalls (`os_read`, inotify watches), `main`, the startup 1.5 GiB arena, `oom` | `src/main_posix.c` — the only platform file |
+| POSIX syscalls (`os_read`, inotify watches), `main`, the startup 1.5 GiB arena, `oom` | `src/main_posix.c` (includes `src/watcher_inotify.c`) — the only platform files |
 | Unit tests over a fake platform | `tests/test.c` + `tests/harness.c` |
 | Real POSIX seam and end-to-end CLI behaviour | `tests/posix-test.c` |
 | Vim commands, mappings, highlight sourcing | `etc/vim/` — read [doc/vim-plugin.md](doc/vim-plugin.md) first |
@@ -82,6 +82,8 @@ prevented. Doc-specific repeats go to [doc/AGENTS.md](doc/AGENTS.md).
   original local (two fronts, one range, silent overwrite).
 - `OUT_PENDING` is 0: a zero-filled `FileOutcome` array reads as fully
   queued, so mark unqueued outcomes non-pending before queueing workers.
+- CAST only where width narrows or sign actually changes; an identity cast after
+  a range check (e.g. `ssize_t` to `Size`) is noise.
 
 ## Keeping the docs true
 

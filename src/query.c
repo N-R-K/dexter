@@ -216,16 +216,16 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 			out_str(out, S("\t"));
 			out_i64(out, load_u16le(rec + 12));
 			out_str(out, S("\n"));
-			continue;
+		} else {
+			out_str(out, abs);
+			out_str(out, S(":"));
+			out_i64(out, line);
+			out_str(out, S(":"));
+			out_i64(out, load_u16le(rec + 12));
+			out_str(out, S(": "));
+			out_str(out, src_line(src.text, lines, line));
+			out_str(out, S("\n"));
 		}
-		out_str(out, abs);
-		out_str(out, S(":"));
-		out_i64(out, line);
-		out_str(out, S(":"));
-		out_i64(out, load_u16le(rec + 12));
-		out_str(out, S(": "));
-		out_str(out, src_line(src.text, lines, line));
-		out_str(out, S("\n"));
 	}
 	return false;
 }

@@ -537,6 +537,12 @@ out_str(Out *out, Str s)
 }
 
 static void
+out_byte(Out *out, u8 ch)
+{
+	out_str(out, (Str){ &ch, 1 });
+}
+
+static void
 out_strv_(Out *out, Str *sv, Size n)
 {
 	for (Size i = 0; i < n; ++i) {
@@ -581,10 +587,10 @@ out_str_pct(Out *out, Str s)
 	for (Size i = 0; i < s.len && !out->err; ++i) {
 		u8 ch = s.s[i];
 		if (pct_plain(ch)) {
-			out_str(out, (Str){ s.s + i, 1 });
+			out_byte(out, ch);
 		} else {
 			u8 buf[3] = { '%', hex[ch >> 4], hex[ch & 0xf] };
-			out_str(out, (Str){ buf, 3 });
+			out_str(out, (Str){ buf, ARRLEN(buf) });
 		}
 	}
 }
@@ -614,22 +620,23 @@ str_pct_decode(Arena *a, Str s)
 	ASSERT_VALID_STR(s);
 	u8 *buf = arena_array(a, u8, s.len);
 	Size n = 0;
-	for (Size i = 0; i < s.len; ++i) {
-		u8 ch = s.s[i];
+	for (Size cur = 0; cur < s.len;) {
+		u8 ch = s.s[cur];
 		if (ch != '%') {
 			buf[n++] = ch;
+			++cur;
 			continue;
 		}
-		if (s.len - i < 3) {
+		if (s.len - cur < 3) {
 			return (PctRes){ { buf, n }, false };
 		}
-		int hi = pct_hexval(s.s[i + 1]);
-		int lo = pct_hexval(s.s[i + 2]);
+		int hi = pct_hexval(s.s[cur + 1]);
+		int lo = pct_hexval(s.s[cur + 2]);
 		if (hi < 0 || lo < 0) {
 			return (PctRes){ { buf, n }, false };
 		}
 		buf[n++] = (u8)(hi * 16 + lo);
-		i += 2;
+		cur += 3;
 	}
 	return (PctRes){ { buf, n }, true };
 }
