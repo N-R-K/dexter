@@ -44,21 +44,6 @@ session_warn_watch(Session *s, AppCtx *ctx, OsError e)
 	out_flush(ctx->err);
 }
 
-static void
-table_grow(Session *s)
-{
-	Size ncap = s->tab.files.cap != 0 ? s->tab.files.cap * 2 : 16;
-	Str *ndata = arena_array(&s->perm, Str, ncap);
-	OsStat *nstats = arena_array(&s->perm, OsStat, ncap);
-	for (Size i = 0; i < s->tab.files.len; ++i) {
-		ndata[i] = s->tab.files.data[i];
-		nstats[i] = s->tab.stats[i];
-	}
-	s->tab.files.data = ndata;
-	s->tab.files.cap = ncap;
-	s->tab.stats = nstats;
-}
-
 static Size
 table_find(Session *s, Str rel)
 {
@@ -69,9 +54,7 @@ table_find(Session *s, Str rel)
 static void
 table_insert(Session *s, Str rel)
 {
-	if (s->tab.files.len == s->tab.files.cap) {
-		table_grow(s);
-	}
+	filetab_grow(&s->tab, &s->perm, s->tab.files.len + 1);
 	Size pos = strs_lower_bound(s->tab.files.data, s->tab.files.len, rel);
 	for (Size i = s->tab.files.len; i > pos; --i) {
 		s->tab.files.data[i] = s->tab.files.data[i - 1];

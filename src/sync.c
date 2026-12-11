@@ -730,6 +730,28 @@ sync_run_queue(Os *os, AppCtx *ctx, SyncJob *job, Arena scratch, bool force_seri
 	os_parallel(os, ws, CAST(i32, n), sync_worker);
 }
 
+// grow the paired files/stats arrays to hold at least `need` entries
+static void
+filetab_grow(FileTable *tab, Arena *a, Size need)
+{
+	if (tab->files.cap >= need) {
+		return;
+	}
+	Size ncap = tab->files.cap != 0 ? tab->files.cap : 16;
+	while (ncap < need) {
+		ncap *= 2;
+	}
+	Str *ndata = arena_array(a, Str, ncap);
+	OsStat *nstats = arena_array(a, OsStat, ncap); // tail never read before write
+	for (Size i = 0; i < tab->files.len; ++i) {
+		ndata[i] = tab->files.data[i];
+		nstats[i] = tab->stats[i];
+	}
+	tab->files.data = ndata;
+	tab->files.cap = ncap;
+	tab->stats = nstats;
+}
+
 static int
 sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, Arena scratch)
 {
@@ -762,26 +784,10 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 		// the merge keeps the path copies and stats slots of surviving
 		// files, duping only inserts into keep — a refresh therefore
 		// leaks nothing per call beyond amortized array growth
-		Str *data = tab->files.data;
+		Str *data;
 		Size nold = tab->files.len;
-		if (tab->files.cap < disc.files.len) {
-			Size ncap = tab->files.cap != 0 ? tab->files.cap : 16;
-			while (ncap < disc.files.len) {
-				ncap *= 2;
-			}
-			Str *ndata = arena_array(keep, Str, ncap);
-			for (Size i = 0; i < nold; ++i) {
-				ndata[i] = data[i];
-			}
-			OsStat *nstats = arena_array(keep, OsStat, ncap); // tail never read before write
-			for (Size i = 0; i < nold; ++i) {
-				nstats[i] = tab->stats[i];
-			}
-			data = ndata;
-			tab->files.data = ndata;
-			tab->files.cap = ncap;
-			tab->stats = nstats;
-		}
+		filetab_grow(tab, keep, disc.files.len);
+		data = tab->files.data;
 		if (tab->stats == NULL) {
 			tab->stats = arena_array_zero(keep, OsStat, tab->files.cap);
 		}
@@ -798,6 +804,9 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 			}
 		}
 		tab->files.len = w;
+		for (Size k = 0; k < tab->files.len; ++k) {
+			tab->stats[k] = (OsStat){0}; // the stat pass refills the slots it settles
+		}
 		tab->git = disc.git;
 		if (tab->langs == NULL) {
 			tab->langs = arena_array_zero(keep, GrammarFn *, LANG_COUNT);
@@ -848,10 +857,6 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 	}
 	if (tab == NULL) {
 		stats = arena_array_zero(&scratch, OsStat, files.len);
-	} else {
-		for (Size i = 0; i < files.len; ++i) {
-			stats[i] = (OsStat){0}; // the stat pass refills the slots it settles
-		}
 	}
 	FileOutcome *outcomes = arena_array_zero(&scratch, FileOutcome, files.len);
 	Str seg_dir = path_join(&scratch, index, S("seg"));
