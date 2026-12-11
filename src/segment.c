@@ -349,10 +349,15 @@ segment_head(Str bytes)
 }
 
 static Str
-segment_path(Arena *a, Str seg_dir, Str rel)
+segment_name(Arena *a, Str rel)
 {
 	u8 hex[16];
-	Str name = hex_u64(hex, str_hash(rel));
-	Str base = path_join(a, seg_dir, name);
-	return str_cat(a, base, S(".seg"));
+	return str_cat(a, hex_u64(hex, str_hash(rel)), S(".seg"));
+}
+
+static Str
+segment_path(Arena *a, Str seg_dir, Str rel)
+{
+	Str name = segment_name(a, rel);
+	return path_join(a, seg_dir, name);
 }

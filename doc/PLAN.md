@@ -178,9 +178,12 @@ is free, runs its own freshness pass before answering: there is no busy exit
 and no stale answer. A valid current-format index makes `init` report
 `already initialized` without a source refresh; anything incomplete or
 damaged is repaired by that same update, since the index is disposable cache
-data. There is no global manifest — file→segment is `hash64(path)` and
-orphans are found by `readdir`, so there is nothing to keep consistent and
-nothing to merge. A full rebuild is `rm -rf` of `ROOT/.dexter`.
+data. There is no global manifest — file→segment is `hash64(path)` — and the
+sweep finds orphans by comparing the `seg/` `readdir` listing against the
+expected segment filenames (`hash64(relpath).seg`) computed from the live
+file list, without reading any segment, so there is nothing to keep
+consistent and nothing to merge. A full rebuild is `rm -rf` of
+`ROOT/.dexter`.
 
 Routine refreshes are silent: only `init` reports what it indexed. A failed
 update exits nonzero before any answer is printed.

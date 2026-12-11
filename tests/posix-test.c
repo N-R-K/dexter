@@ -822,6 +822,12 @@ test_refresh(Os *os)
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(os_stat(os, tmp, 0, a).err.code == OS_ERR_MISSING);
 
+	// a regular non-segment file in seg is not the sweep's to remove
+	Str keep = path_join(&a, seg_dir, S("keepme.txt"));
+	put(keep, S("mine"));
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(os_stat(os, keep, 0, a).kind == OS_FILE);
+
 	// a stale directory in seg is skipped: unlink on it fails, so reading it as a
 	// cache entry or removing it would brick every later refresh
 	Str stale_seg = path_join(&a, seg_dir, S("x.seg"));

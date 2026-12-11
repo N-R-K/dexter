@@ -429,6 +429,14 @@ sync_store(Os *os, GrammarFn **langs, Str seg_path, Str rel, Str src, i64 size, 
 static OsError
 sync_sweep(Os *os, Str seg_dir, StrVec *files, SyncStats *st, Out *log, Arena scratch)
 {
+	// segment filenames are a pure function of the relpath, so the expected
+	// set needs no segment reads; the sweep is a filename set-difference
+	StrVec expected = {0};
+	for (Size i = 0; i < files->len; ++i) {
+		Str name = segment_name(&scratch, files->data[i]);
+		*vec_push(&expected, &scratch) = name;
+	}
+	sort_str(expected.data, expected.len);
 	OsListing ls = os_listing(os, &scratch, seg_dir);
 	if (!err_ok(ls.err)) {
 		return ls.err;
@@ -452,34 +460,15 @@ sync_sweep(Os *os, Str seg_dir, StrVec *files, SyncStats *st, Out *log, Arena sc
 		if (!is_segment(ls.data[i])) {
 			continue;
 		}
-		OsFile seg = os_read_file(os, &tmp, full);
-		bool remove = false;
-		Str rpath = {0};
-		if (!err_ok(seg.err)) {
-			remove = true;
-		} else {
-			SegHead h = segment_head(seg.text);
-			if (!h.ok || h.format != SEG_FORMAT || !segment_data_ok(seg.text, h)) {
-				remove = true;
-			} else if (strs_bsearch(files->data, files->len, h.path) < 0) {
-				remove = true;
-				rpath = h.path;
-			}
+		if (strs_bsearch(expected.data, expected.len, name) >= 0) {
+			continue;
 		}
-		if (remove) {
-			OsError err = os_unlink(os, full, tmp);
-			if (!err_ok(err)) {
-				return err;
-			}
-			st->removed++;
-			out_strv(log, S("removed "));
-			if (rpath.s != NULL) {
-				out_str(log, rpath);
-			} else {
-				out_str(log, name);
-			}
-			out_str(log, S("\n"));
+		OsError err = os_unlink(os, full, tmp);
+		if (!err_ok(err)) {
+			return err;
 		}
+		st->removed++;
+		out_strv(log, S("removed "), name, S("\n"));
 	}
 	return (OsError){0};
 }
