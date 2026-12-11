@@ -773,7 +773,7 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 			for (Size i = 0; i < nold; ++i) {
 				ndata[i] = data[i];
 			}
-			OsStat *nstats = arena_array_zero(keep, OsStat, ncap);
+			OsStat *nstats = arena_array(keep, OsStat, ncap); // tail never read before write
 			for (Size i = 0; i < nold; ++i) {
 				nstats[i] = tab->stats[i];
 			}
