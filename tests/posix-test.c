@@ -5,6 +5,7 @@
 #undef main
 
 #include "harness.c"
+#include <sched.h>
 #include <time.h>
 
 enum { ROOT_MAX = 256 };
@@ -1092,6 +1093,118 @@ test_parallel(Os *os)
 	CHECK(segment_count(os, index2, perm) == 8);
 }
 
+static void
+test_watch_os(Os *os)
+{
+	Arena perm = fresh_arena();
+	Str dir = under(&perm, "watchdir");
+	make_dir(dir);
+	OsWatcher w = os_watch_open(os, &perm);
+	CHECK(err_ok(w.err));
+	CHECK(w.watch != 0);
+	CHECK(err_ok(os_watch_add(os, w.watch, dir, &perm)));
+	CHECK(err_ok(os_watch_add(os, w.watch, dir, &perm))); // idempotent
+
+	WatchEvent evs[16];
+	OsWatchEvents ev = os_watch_drain(os, w.watch, evs, 16, &perm);
+	CHECK(err_ok(ev.err) && ev.n == 0);
+
+	Str f = path_join(&perm, dir, S("x.c"));
+	put(f, S("int x;\n"));
+	Str sub = path_join(&perm, dir, S("sub"));
+	make_dir(sub);
+
+	// events are queued by the syscalls above; the bounded retry only
+	// covers perm kernel that hands them out on perm later schedule
+	bool saw_file = false, saw_dir = false;
+	for (Size tries = 0; tries < 50 && !(saw_file && saw_dir); ++tries) {
+		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
+		CHECK(err_ok(ev.err));
+		for (Size i = 0; i < ev.n; ++i) {
+			if (str_eq(evs[i].path, f) && (evs[i].flags & WATCH_CREATED)) {
+				saw_file = true;
+			}
+			if (str_eq(evs[i].path, sub) && (evs[i].flags & WATCH_CREATED)
+				&& (evs[i].flags & WATCH_ISDIR)) {
+				saw_dir = true;
+			}
+		}
+		if (!(saw_file && saw_dir)) {
+			int _ = sched_yield();
+			UNUSED(_);
+		}
+	}
+	CHECK(saw_file);
+	CHECK(saw_dir);
+
+	// perm rewrite reports CHANGED at the file's path
+	put(f, S("int yy;\n"));
+	bool saw_change = false;
+	for (Size tries = 0; tries < 50 && !saw_change; ++tries) {
+		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
+		CHECK(err_ok(ev.err));
+		for (Size i = 0; i < ev.n; ++i) {
+			if (str_eq(evs[i].path, f) && (evs[i].flags & WATCH_CHANGED)) {
+				saw_change = true;
+			}
+		}
+		if (!saw_change) {
+			int _ = sched_yield();
+			UNUSED(_);
+		}
+	}
+	CHECK(saw_change);
+
+	// perm deletion reports DELETED, and removing the watch still works
+	CHECK(err_ok(os_unlink(os, f, perm)));
+	bool saw_delete = false;
+	for (Size tries = 0; tries < 50 && !saw_delete; ++tries) {
+		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
+		CHECK(err_ok(ev.err));
+		for (Size i = 0; i < ev.n; ++i) {
+			if (str_eq(evs[i].path, f) && (evs[i].flags & WATCH_DELETED)) {
+				saw_delete = true;
+			}
+		}
+		if (!saw_delete) {
+			int _ = sched_yield();
+			UNUSED(_);
+		}
+	}
+	CHECK(saw_delete);
+	CHECK(err_ok(os_watch_remove(os, w.watch, dir, perm)));
+	CHECK(err_ok(os_watch_close(os, w.watch)));
+
+	// os_read over perm pipe: chunks, then perm clean EOF
+	int pfd[2];
+	CHECK(pipe(pfd) == 0);
+	ASSERT(write(pfd[1], "abc\ndef\n", 8) == 8);
+	close(pfd[1]);
+	u8 buf[4];
+	OsRead r = os_read(os, pfd[0], buf, 4);
+	CHECK(err_ok(r.err));
+	check_str(r.s, S("abc\n"));
+	r = os_read(os, pfd[0], buf, 4);
+	CHECK(err_ok(r.err));
+	check_str(r.s, S("def\n"));
+	r = os_read(os, pfd[0], buf, 4);
+	CHECK(err_ok(r.err));
+	CHECK(r.s.len == 0);
+	close(pfd[0]);
+
+	// an empty nonblocking pipe reports WOULDBLOCK, never perm false EOF
+	CHECK(pipe(pfd) == 0);
+	int fl = fcntl(pfd[0], F_GETFL);
+	CHECK(fl >= 0 && fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK) >= 0);
+	r = os_read(os, pfd[0], buf, 4);
+	CHECK(!err_ok(r.err) && r.err.code == OS_ERR_WOULDBLOCK);
+	close(pfd[0]);
+	close(pfd[1]);
+
+	ASSERT(rmdir(cstr(sub)) == 0);
+	ASSERT(rmdir(cstr(dir)) == 0);
+}
+
 int
 main(void)
 {
@@ -1319,6 +1432,7 @@ main(void)
 	test_symlink_and_git(&os);
 	test_blocking_wait(&os);
 	test_parallel(&os);
+	test_watch_os(&os);
 	{
 		Arena g = fresh_arena();
 		Str global = under(&g, "global");

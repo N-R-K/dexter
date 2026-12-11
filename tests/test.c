@@ -14,16 +14,26 @@ typedef struct {
 } FakeEnt;
 
 struct Os {
-	u8      capture[FAKE_CAP];
-	Size    captured;
-	u8      seg[FAKE_CAP];
-	Size    seg_len;
-	bool    fail_write;
-	bool    fail_grammar;
-	bool    fail_cpp_grammar;
-	bool    null_grammar;
-	FakeEnt ents[16];
-	Size    nents;
+	u8         capture[FAKE_CAP];
+	Size       captured;
+	u8         capture1[FAKE_CAP];
+	Size       captured1;
+	u8         seg[FAKE_CAP];
+	Size       seg_len;
+	u8         inbuf[FAKE_CAP];
+	Size       in_len, in_pos;
+	WatchEvent queue[32];
+	Size       qlen;
+	Str        watch_dirs[32];
+	Size       nwatch_dirs;
+	Size       stat_calls;
+	bool       fail_write;
+	bool       fail_grammar;
+	bool       fail_cpp_grammar;
+	bool       null_grammar;
+	bool       watch_fail;
+	FakeEnt    ents[16];
+	Size       nents;
 };
 
 static FakeEnt *
@@ -44,6 +54,23 @@ fake_add(Os *os, Str path, Str text, u8 kind)
 	os->ents[os->nents++] = (FakeEnt){ .path = path, .text = text, .kind = kind };
 }
 
+static void
+fake_feed(Os *os, Str s)
+{
+	ASSERT(os->in_len + s.len <= FAKE_CAP);
+	for (Size i = 0; i < s.len; ++i) {
+		os->inbuf[os->in_len + i] = s.s[i];
+	}
+	os->in_len += s.len;
+}
+
+static void
+fake_watch_push(Os *os, Str path, u32 flags)
+{
+	ASSERT(os->qlen < ARRLEN(os->queue));
+	os->queue[os->qlen++] = (WatchEvent){ .path = path, .flags = flags };
+}
+
 _Noreturn static void
 oom(void)
 {
@@ -55,6 +82,16 @@ os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
 	if (os->fail_write) {
 		return err_fail(S("fake: write failed"));
+	}
+	if (fd == 1) {
+		if (len > FAKE_CAP - os->captured1) {
+			return err_fail(S("fake: capture full"));
+		}
+		for (Size i = 0; i < len; ++i) {
+			os->capture1[os->captured1 + i] = buf[i];
+		}
+		os->captured1 += len;
+		return (OsError){0};
 	}
 	if (fd == 2) {
 		if (len > FAKE_CAP - os->captured) {
@@ -122,6 +159,7 @@ static OsStat
 os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 {
 	UNUSED(flags); UNUSED(scratch);
+	os->stat_calls++;
 	FakeEnt *e = fake_find(os, path);
 	if (e == NULL) {
 		return (OsStat){ .err = { OS_ERR_MISSING, S("no such file or directory") } };
@@ -216,6 +254,83 @@ os_parallel(Os *os, Worker *ws, i32 n, void (*fn)(Worker *))
 	for (i32 i = 0; i < n; ++i) {
 		fn(ws + i);
 	}
+}
+
+enum { FAKE_WATCH = 1 };
+
+static OsRead
+os_read(Os *os, iptr fd, u8 *buf, Size len)
+{
+	UNUSED(fd);
+	OsRead ret = {0};
+	Size avail = os->in_len - os->in_pos;
+	Size n = avail < len ? avail : len;
+	for (Size i = 0; i < n; ++i) {
+		buf[i] = os->inbuf[os->in_pos + i];
+	}
+	os->in_pos += n;
+	ret.s = (Str){ buf, n }; // n == 0 at the end is EOF
+	return ret;
+}
+
+static OsWatcher
+os_watch_open(Os *os, Arena *a)
+{
+	UNUSED(a);
+	OsWatcher ret = {0};
+	if (os->watch_fail) {
+		ret.err = err_fail(S("fake: watch unavailable"));
+		return ret;
+	}
+	ret.watch = FAKE_WATCH;
+	return ret;
+}
+
+static OsError
+os_watch_close(Os *os, iptr watch)
+{
+	UNUSED(os); UNUSED(watch);
+	return (OsError){0};
+}
+
+static OsError
+os_watch_add(Os *os, iptr watch, Str dir, Arena *a)
+{
+	if (watch != FAKE_WATCH) {
+		return err_fail(S("fake: watcher is closed"));
+	}
+	if (os->nwatch_dirs < ARRLEN(os->watch_dirs)) {
+		os->watch_dirs[os->nwatch_dirs++] = str_dup(a, dir);
+	}
+	return (OsError){0};
+}
+
+static OsError
+os_watch_remove(Os *os, iptr watch, Str dir, Arena scratch)
+{
+	UNUSED(os); UNUSED(watch); UNUSED(dir); UNUSED(scratch);
+	return (OsError){0};
+}
+
+static OsWatchEvents
+os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
+{
+	OsWatchEvents ret = {0};
+	if (watch != FAKE_WATCH) {
+		ret.err = err_fail(S("fake: watcher is closed"));
+		return ret;
+	}
+	Size n = os->qlen < max ? os->qlen : max;
+	for (Size i = 0; i < n; ++i) {
+		evs[i].path = str_dup(a, os->queue[i].path);
+		evs[i].flags = os->queue[i].flags;
+	}
+	for (Size i = n; i < os->qlen; ++i) {
+		os->queue[i - n] = os->queue[i];
+	}
+	os->qlen -= n;
+	ret.n = n;
+	return ret;
 }
 
 #include "harness.c"
@@ -351,6 +466,50 @@ test_out(Arena *a)
 		out_flush(co);
 		Str got = str_from_span(cap_os.capture, cap_os.capture + cap_os.captured);
 		CHECK_ROW("out_i64", i, str_eq(got, CASES[i].want));
+	}
+}
+
+static void
+test_pct(Arena *a)
+{
+	// encoding: unreserved bytes pass through, the rest is %HH uppercase
+	Os os = {0};
+	Arena s1 = *a;
+	Out *o = out_create(&s1, &os, 2, 64);
+	out_str_pct(o, S("abc-_.~09AZaz"));
+	out_flush(o);
+	check_str(str_from_span(os.capture, os.capture + os.captured), S("abc-_.~09AZaz"));
+
+	Os os2 = {0};
+	Arena s2 = *a;
+	Out *o2 = out_create(&s2, &os2, 2, 64);
+	out_str_pct(o2, S("/a b\tc%d\ne"));
+	out_flush(o2);
+	check_str(str_from_span(os2.capture, os2.capture + os2.captured), S("%2Fa%20b%09c%25d%0Ae"));
+
+	// decoding inverts it, lowercase hex included; '+' is a literal
+	Arena d = *a;
+	PctRes r = str_pct_decode(&d, S("%2f%2F%41a+b"));
+	CHECK(r.ok);
+	check_str(r.text, S("//Aa+b"));
+
+	// a round trip over bytes that need encoding, utf-8 included
+	Os os3 = {0};
+	Arena s3 = *a;
+	Out *o3 = out_create(&s3, &os3, 2, 128);
+	out_str_pct(o3, S("/a b\tc%d\ne\xc3\xa9~"));
+	out_flush(o3);
+	Arena rd = *a;
+	PctRes back = str_pct_decode(&rd, str_from_span(os3.capture, os3.capture + os3.captured));
+	CHECK(back.ok);
+	check_str(back.text, S("/a b\tc%d\ne\xc3\xa9~"));
+
+	// a `%` not followed by two hex digits fails
+	static const Str BAD[] = { SC("%"), SC("%1"), SC("%zz"), SC("%1z"), SC("a%") };
+	for (Size i = 0; i < ARRLEN(BAD); ++i) {
+		Arena bd = *a;
+		PctRes br = str_pct_decode(&bd, BAD[i]);
+		CHECK_ROW("pct-bad", i, !br.ok);
 	}
 }
 
@@ -1077,6 +1236,8 @@ main(void)
 	test_vec(&a);
 	a = fresh_arena();
 	test_out(&a);
+	a = fresh_arena();
+	test_pct(&a);
 	a = fresh_arena();
 	test_usage(&a);
 	a = fresh_arena();

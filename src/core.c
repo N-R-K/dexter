@@ -46,7 +46,7 @@ typedef enum { OS_STAT_FOLLOW = 1 << 0 } OsStatFlags;
 // otherwise `text` holds a static, lower case clause and `code` the refusal the
 // core may act on. the payload is not meaningful on failure (os_listing keeps
 // the entries it had already pushed: ignore them). no errno escapes.
-enum { OS_ERR_NONE = 0, OS_ERR_FAIL, OS_ERR_MISSING };
+enum { OS_ERR_NONE = 0, OS_ERR_FAIL, OS_ERR_MISSING, OS_ERR_WOULDBLOCK };
 
 typedef struct { u8 code; Str text; } OsError;
 typedef struct { iptr fd; OsError err; } OsFd;
@@ -58,6 +58,25 @@ typedef struct { OsEnt *data; Size len, cap; OsError err; } OsListing;
 typedef struct { iptr fd; OsError err; } OsLock;
 typedef struct { Str out; i32 status; OsError err; } OsSpawn;
 typedef struct { iptr sym; OsError err; } OsSymbol;
+
+// `s` slices the caller's buffer; a zero length with no error is EOF
+typedef struct { Str s; OsError err; } OsRead;
+
+// an opaque backend handle for a set of directory watches; the core never
+// sees a wd, an fd, a mask or a raw backend event
+typedef struct { iptr watch; OsError err; } OsWatcher;
+typedef struct { Str path; u32 flags; } WatchEvent; // path absolute, in the drain caller's arena
+typedef struct { Size n; OsError err; } OsWatchEvents; // events filled: evs[0..n)
+
+enum {
+	WATCH_CHANGED    = 1 << 0,
+	WATCH_CREATED    = 1 << 1,
+	WATCH_DELETED    = 1 << 2,
+	WATCH_MOVED_FROM = 1 << 3,
+	WATCH_MOVED_TO   = 1 << 4,
+	WATCH_ISDIR      = 1 << 5,
+	WATCH_OVERFLOW   = 1 << 6, // path empty: events were lost, do a full refresh
+};
 
 static bool
 err_ok(OsError err)
@@ -165,6 +184,26 @@ static OsSymbol  os_symbol(Os *os, Arena *a, Str lib, Str symbol);
 //     shared queue in fn still covers its share). Returns when all have
 //     ended; n == 1 runs fn(ws) on the caller alone
 static void      os_parallel(Os *os, Worker *ws, i32 n, void (*fn)(Worker *));
+//   os_read: up to `len` bytes from `fd` into `buf`, allocating nothing;
+//     interruptions retry inside, a nonblocking fd with nothing ready
+//     reports OS_ERR_WOULDBLOCK
+static OsRead    os_read(Os *os, iptr fd, u8 *buf, Size len);
+//   watches report changes to entries directly inside a watched directory
+//     (non-recursive). `os_watch_add` is idempotent, and re-adding a renamed
+//     directory updates its registry path. `os_watch_open` and
+//     `os_watch_add` allocate the backend's retained state in `a`, so it
+//     must outlive the watcher; `os_watch_drain` allocates the event paths
+//     in its `a`, so they are consumed before the caller rewinds it.
+//     `os_watch_remove` retains nothing and takes scratch by value, like
+//     `os_stat`. `os_watch_drain` is nonblocking, returns at most `max`
+//     events, and nothing pending is lost silently: excess stays pending
+//     for the next drain, and a kernel overflow surfaces as one
+//     WATCH_OVERFLOW event
+static OsWatcher    os_watch_open(Os *os, Arena *a);
+static OsError      os_watch_close(Os *os, iptr watch);
+static OsError      os_watch_add(Os *os, iptr watch, Str dir, Arena *a);
+static OsError      os_watch_remove(Os *os, iptr watch, Str dir, Arena scratch);
+static OsWatchEvents os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a);
 
 //// Str
 
@@ -519,6 +558,78 @@ out_i64(Out *out, i64 n)
 		*--p = '-';
 	}
 	out_str(out, str_from_span(p, end));
+}
+
+// percent codec: unreserved bytes pass through, every other byte is %HH
+// with uppercase hex. this is the session protocol's string encoding; the
+// set matches the URI encoding the Vim client uses, so tabs, newlines and
+// `%` itself can never break a line's framing
+static bool
+pct_plain(u8 ch)
+{
+	return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z')
+		|| (ch >= 'a' && ch <= 'z') || ch == '-' || ch == '_' || ch == '.' || ch == '~';
+}
+
+static void
+out_str_pct(Out *out, Str s)
+{
+	ASSERT_VALID_STR(s);
+	static const u8 hex[] = "0123456789ABCDEF";
+	for (Size i = 0; i < s.len && !out->err; ++i) {
+		u8 ch = s.s[i];
+		if (pct_plain(ch)) {
+			out_str(out, (Str){ s.s + i, 1 });
+		} else {
+			u8 buf[3] = { '%', hex[ch >> 4], hex[ch & 0xf] };
+			out_str(out, (Str){ buf, 3 });
+		}
+	}
+}
+
+typedef struct { Str text; bool ok; } PctRes;
+
+static int
+pct_hexval(u8 ch)
+{
+	if (ch >= '0' && ch <= '9') {
+		return ch - '0';
+	}
+	if (ch >= 'A' && ch <= 'F') {
+		return ch - 'A' + 10;
+	}
+	if (ch >= 'a' && ch <= 'f') {
+		return ch - 'a' + 10;
+	}
+	return -1;
+}
+
+// a `%` not followed by two hex digits is `ok == false`; `text` then holds
+// the decoded prefix, which the caller must not use
+static PctRes
+str_pct_decode(Arena *a, Str s)
+{
+	ASSERT_VALID_STR(s);
+	u8 *buf = arena_array(a, u8, s.len);
+	Size n = 0;
+	for (Size i = 0; i < s.len; ++i) {
+		u8 ch = s.s[i];
+		if (ch != '%') {
+			buf[n++] = ch;
+			continue;
+		}
+		if (s.len - i < 3) {
+			return (PctRes){ { buf, n }, false };
+		}
+		int hi = pct_hexval(s.s[i + 1]);
+		int lo = pct_hexval(s.s[i + 2]);
+		if (hi < 0 || lo < 0) {
+			return (PctRes){ { buf, n }, false };
+		}
+		buf[n++] = (u8)(hi * 16 + lo);
+		i += 2;
+	}
+	return (PctRes){ { buf, n }, true };
 }
 
 //// temporary dynamic arrays
