@@ -32,10 +32,27 @@ so loading it costs nothing; every function lives in
 on `BufEnter` (`BufReadPost` forgets `b:dexter_hl_mtime` so a reload
 re-sources them).
 
-Every query is an argv **List** (no shell) with the buffer's file as `--path`,
-so dexter walks up from that file to `.dexter` whatever Vim's cwd is.
-`def`/`refs` from the cursor also pass `--at LINE:COL` in byte coordinates;
-a name typed by hand, a quickfix-window query and `callers` stay name-wide.
+Every query goes to a long-lived `dexter session ROOT` process over a raw
+channel, one per project root, spawned lazily on that root's first query and
+respawned when dead (`VimLeavePre` tells them all to quit). The root is the
+nearest ancestor of the buffer's file holding a `.dexter` directory — the
+glue's mirror of dexter's own `--path` walk-up, whatever Vim's cwd is — and
+it is fixed at spawn. No ancestor means no spawn: an echomsg points at
+`dexter init` and the query misses. The session refreshes before it answers
+(watch events drained, else a stat walk), so a source edit needs no save
+hook here.
+
+The wire is one line each way (`src/session.c` is the server): the request
+is `verb TAB pct(name) [TAB pct(path) [TAB LINE:COL]]`, fields
+percent-encoded with the same unreserved set as Vim's `uri_encode()`,
+positional so an `--at` with no path rides an empty field; `def`/`refs` from
+the cursor pass the byte `LINE:COL`, a name typed by hand, a quickfix-window
+query and `callers` stay name-wide. The reply carries no source text: hit
+lines of `pct(abs-path) TAB line TAB col` then a `.` terminator (`ok` or
+`error`); a whole-error reply is one `!` diagnostic line plus the error
+terminator, and a damaged scan ends in a bare error terminator after partial
+hits, which the glue discards. Diagnostics echomsg as they arrive, and the
+session's own stderr does too.
 
 In the quickfix window there is no buffer file and the cursor rests on the
 entry's file name. The commands (`:DexterDef`/`Refs`/`Callers` with no NAME)
@@ -44,12 +61,23 @@ can be browsed and its entries' callers asked for. `Ctrl+]` there is the
 exception: `'tagfunc'` calls `dexter#Def` with Vim's pattern (or `<cword>`),
 never the entry's text — only the path comes from the entry.
 
-Output is a hit per line, `<abs path>:<line>:<col>: <text>` (1-based). The
-glue parses hits by hand into quickfix entries rather than with `'efm'`,
-because `systemlist()` merges the child's stderr into stdout: a line that is
-not a hit is a dexter diagnostic, shown with `echomsg`, never a list entry.
-A `refs`/`callers` query with no hits keeps the previous quickfix list and
-says so, so a mistyped name does not lose the last list.
+A query may block the editor for at most 256 ms. On expiry it cancels as a
+miss — an echomsg, never a silent retry as a one-shot — and the session
+switches to draining: the stale reply is discarded as it arrives until its
+terminator reframes the stream, queries in the meantime fail fast as busy,
+and 60 s without the terminator (or a dead job) kills the session for the
+next query to respawn. Error replies and dead jobs miss the same way, so the
+`'tagfunc'` fallback and the keep-the-old-list behaviour below are untouched;
+a `refs`/`callers` miss keeps the previous list and says so, so a mistyped
+name does not lose the last one. A clean miss (`ok`, no hits) says nothing of
+its own (see "Misses").
+
+Hit text is filled on the Vim side: a loaded buffer answers from
+`getbufline()` (the in-memory copy, unsaved edits included), any other file
+is `readfile()`d once per distinct file per query. Filling stops at the
+256 ms budget; hits past it keep empty text (their coordinates are still
+correct). `Highlight()` is the one
+remaining one-shot call (`vim-highlight` via `systemlist()`), below.
 
 ### Misses and the `tagfunc` fallback
 
@@ -61,13 +89,15 @@ library prototype in a header dexter never indexed. The fallback's gates: a
 plain-keyword name (`^\k\+$`), a path, and a source buffer — never the
 quickfix window, which has no source buffer to search from; a regex
 `:tag /pat/` returns the plain miss before any of it. A match in the current
-file is a use, not a definition, and stays a miss.
+file is a use, not a definition, and stays a miss. Session failures
+(timeout, busy, dead job, error reply) echomsg and return the same miss, so
+every gate here applies to them unchanged.
 
 Failing that, the miss returns no hit so a plain `'tags'` file can answer —
 except when `tagfiles()` is empty, where Vim's fallback raises E433 then
 E426 (two errors and a hit-enter prompt). There the miss returns an empty
 list (the single E426), and `Def` adds no `echomsg` of its own on a named
-miss — dexter diagnostics still show via the hit parser — because at the
+miss — session diagnostics still show as they arrive — because at the
 default `'cmdheight'` a second line prompts again.
 
 Opening the quickfix window from inside `'tagfunc'` is forbidden (E1299 once
@@ -80,7 +110,8 @@ the jump lands, handing focus back to the window the jump landed in.
 `dexter vim-highlight [--path PATH]` takes no NAME: it refreshes the index
 like every query (the refresh in `src/sync.c` is the only writer) and prints
 the absolute path of `ROOT/.dexter/highlight.vim`. An absent marker or a
-failed refresh exits 1 before the path is printed. The file is rewritten
+failed refresh exits 1 before the path is printed. The glue fetches it with
+that one-shot command, not over the session. The file is rewritten
 atomically (temp + rename) only when a segment was indexed or removed, the
 format was reset, or it is missing; an unchanged refresh leaves its mtime
 alone so Vim sees no change. Another project's query never touches it, and
@@ -111,9 +142,20 @@ Probed once, relied on ever since. If the smoke suite contradicts one, the
 fact went stale — fix the list here in the same change (the E1299 window
 rule is stated under "Misses" above, where it bites):
 
-- `systemlist()` takes no `cwd`, merges stderr into stdout, runs a List
-  argument as argv with no shell, reports status in `v:shell_error`, and
-  returns `''` rather than `[]` when the command prints nothing.
+- `systemlist()` (the highlight one-shot only) takes no `cwd`, merges stderr
+  into stdout, runs a List argument as argv with no shell, reports status in
+  `v:shell_error`, and returns `''` rather than `[]` when the command prints
+  nothing.
+- Channel output that arrives outside a blocking `ch_readraw()` is delivered
+  to `out_cb` only; a later `ch_readraw()` — timeout 0 included — does not
+  retrieve it, and `ch_readraw()` on a closed channel blocks past its
+  timeout. Hence `out_cb` appends to the session buffer and queries read in
+  short slices, with `job_status()` checked before every read. Timers and
+  callbacks fire while Vim waits, `:sleep` included.
+- A per-list `'quickfixtextfunc'` exists, but the snippet form
+  `setqflist(items, 'r', {'quickfixtextfunc': ...})` errors E475 on Vim 9.2
+  and rendering happens at draw time, unobservable headless; hit text is
+  filled by hand instead (see "How the glue calls the CLI").
 - A `'tagfunc'` entry's `cmd` may be any Ex command; returning `v:null`
   falls back to the standard `'tags'` lookup.
 
@@ -130,7 +172,9 @@ terminals differ in which they send for Ctrl-\.
 `tests/vim-smoke.sh` (the phony `vim-test`, part of `make test`) runs the
 glue in a headless Vim over a fixture project that ran `dexter init` once,
 pinning the behaviours above (`systemlist()` merging stderr, `tagfunc` `cmd`
-coordinates, the miss/error shape). Without `vim` it prints one note and
+coordinates, the miss/error shape, plus the session transport: warm answers,
+an external edit, both hit-text paths, and the slow-session cancel, busy
+fail-fast and drain recovery behind a delaying shim). Without `vim` it prints one note and
 exits 0. `etc/vim.sh FILE` runs the same glue by hand on a real file with
 this checkout's own `./dexter` (building it if needed) and the old cscope
 setup's two keys.

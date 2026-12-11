@@ -28,6 +28,20 @@ try
   var srcwin = win_getid()  # the quickfix window steals the cursor
   assert_equal('dexter#Def', &l:tagfunc, 'tagfunc')
 
+  # warm the session before pinning on it: the first query in a fresh session
+  # pays the spawn plus the initial refresh and normally blows the 256 ms
+  # read budget, cancelling into the drain; poll until one answers warm
+  var warmdeadline = reltimefloat(reltime()) + 20.0
+  while reltimefloat(reltime()) < warmdeadline && len(getqflist()) != 4
+    dexter#Refs('alpha')
+    if len(getqflist()) == 4
+      break
+    endif
+    sleep 100m
+  endwhile
+  assert_equal(4, len(getqflist()), 'session warm')
+  win_gotoid(srcwin)
+
   # a query refreshes the index before it answers: the tag lands on the
   # definition, from the index init built
   tag alpha
@@ -97,9 +111,18 @@ try
   assert_equal(4, len(qf), 'ref hits')
   assert_equal(['a.c:1:5', 'a.c:3:5', 'a.c:10:9', 'a.c:15:9'], Coords(qf), 'ref coords')
   assert_equal([1, 1, 1, 1], mapnew(qf, (_, e) => e.valid), 'valid entries')
+  assert_equal('int alpha(int x);', qf[0].text, 'hit text from the loaded buffer')
   assert_equal($DEXTER_PROJ .. '/src/a.c', bufname(qf[0].bufnr), 'absolute filename')
   assert_equal('quickfix', &buftype, 'quickfix window open')
   win_gotoid(srcwin)
+
+  # an unsaved edit shows in the text: the loaded-buffer path, not the disk
+  setline(1, 'int alpha(int x); /* unsaved */')
+  dexter#Refs('alpha')
+  assert_equal('int alpha(int x); /* unsaved */', getqflist()[0].text,
+    'hit text shows unsaved edits')
+  win_gotoid(srcwin)
+  setline(1, 'int alpha(int x);')
 
   # the commands, and the word under the cursor as the name
   cursor(18, 12)  # on `lonely`, which occurs once
@@ -173,6 +196,19 @@ try
   write
   edit!
   assert_equal('dexterDefine', synIDattr(synID(33, 17, 1), 'name'), 'highlight refreshed')
+
+  # an edit made outside Vim is picked up by the next query too: the session
+  # refreshes before it answers, with no save hook involved. It lands after
+  # the last write to this buffer, because Vim marks a buffer whose file
+  # changed on disk readonly
+  var ext = readfile($DEXTER_PROJ .. '/src/a.c')
+  writefile(ext + ['', 'int deltaext(void)', '{', "\treturn alpha(9);", '}'],
+    $DEXTER_PROJ .. '/src/a.c')
+  dexter#Refs('alpha')
+  assert_equal(6, len(getqflist()), 'ref hits after an external edit')
+  assert_equal('a.c:' .. (len(ext) + 4) .. ':9', Coords(getqflist())[5],
+    'external edit coord')
+  win_gotoid(srcwin)
 
   # a local resolved from the cursor: Ctrl+] on the use in sf lands on sf's
   # definition, not the global's or sg's, and refs lists only sf's hits
@@ -254,8 +290,50 @@ try
   mkdir(loose)
   writefile(['int zeta(void)', '{', '	return 0;', '}'], loose .. '/z.c')
   execute 'edit ' .. fnameescape(loose .. '/z.c')
+  messages clear
   dexter#Refs('zeta')
   assert_true(!isdirectory(loose .. '/.dexter'), 'no index created without init')
+  assert_match('no index above .* (run dexter init)', execute('messages'),
+    'uninitialized hint')
+
+  # a session that answers slowly: the 256 ms budget cancels the first query
+  # as a miss, the next fails fast busy, and once the delayed reply has
+  # drained a fresh query over the same session answers. The shim (see
+  # vim-smoke.sh) sleeps 1 s before starting a session; headless timers do
+  # fire during :sleep, so the drain is observable here
+  var proj2 = fnamemodify($DEXTER_PROJ, ':h') .. '/proj2'
+  mkdir(proj2 .. '/src', 'p')
+  writefile(['int zeta2(void)', '{', "\treturn 2;", '}', '',
+    'int use2(void)', '{', "\treturn zeta2();", '}', '',
+    'int omega(void)', '{', "\treturn 2;", '}', '',
+    'int use3(void)', '{', "\treturn omega();", '}'], proj2 .. '/src/z.c')
+  writefile(['int other2;'], proj2 .. '/src/other.c')
+  systemlist([$DEXTER_BIN, 'init', proj2])
+  assert_equal(0, v:shell_error, 'proj2 init')
+  g:dexter_cmd = $DEXTER_SHIM
+  execute 'edit ' .. fnameescape(proj2 .. '/src/z.c')
+  messages clear
+  dexter#Refs('zeta2')
+  assert_match('query cancelled', execute('messages'), 'slow session cancels at the budget')
+  dexter#Refs('zeta2')
+  assert_match('session busy', execute('messages'), 'draining session fails fast')
+  # the recovery query asks a different name than the cancelled one, so a
+  # stale reply left in the stream cannot pass for the fresh answer
+  var tries = 0
+  while tries < 60 && len(getqflist()) != 2
+    sleep 100m
+    dexter#Refs('omega')
+    tries += 1
+  endwhile
+  assert_equal(['z.c:11:5', 'z.c:18:9'], Coords(getqflist()), 'query after the drain')
+  assert_equal('int omega(void)', getqflist()[0].text, 'hit text from the loaded buffer')
+  execute 'edit ' .. fnameescape(proj2 .. '/src/other.c')
+  execute 'bunload ' .. bufnr(proj2 .. '/src/z.c')
+  dexter#Refs('zeta2')
+  assert_equal(['z.c:1:5', 'z.c:8:9'], Coords(getqflist()), 'coords with the hit file unloaded')
+  assert_equal('int zeta2(void)', getqflist()[0].text, 'hit text from disk')
+  g:dexter_cmd = $DEXTER_BIN
+  win_gotoid(srcwin)
 catch
   v:errors->add('exception: ' .. v:exception .. ' @ ' .. v:throwpoint)
 endtry

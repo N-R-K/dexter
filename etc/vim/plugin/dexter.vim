@@ -32,4 +32,7 @@ augroup dexter
   # the quickfix window has no file of its own: its entries name theirs, so a
   # definition can be asked for from the list as well as from a source buffer
   autocmd FileType qf setlocal tagfunc=dexter#Def
+  # tell every live session to quit on exit; StopAll also kills as the
+  # no-wait fallback, since Vim is leaving regardless
+  autocmd VimLeavePre * dexter#StopAll()
 augroup END

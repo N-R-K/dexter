@@ -77,8 +77,19 @@ EOF
 # global cache, and nothing left for a query to index lazily
 "$bin" init "$proj" >/dev/null
 
+# a shim that delays only the session subcommand, so the smoke can pin the
+# 256 ms cancel, the busy fail-fast and the drain recovery headlessly
+cat >"$tmp/dexter-shim" <<'EOF'
+#!/bin/sh
+if [ "$1" = session ]; then
+	sleep 1
+fi
+exec "$DEXTER_BIN" "$@"
+EOF
+chmod +x "$tmp/dexter-shim"
+
 # -u NONE leaves 'loadplugins' off, so ask for the plugin on the runtimepath;
 # the test then talks to the plugin as any other user's Vim would
-DEXTER_BIN=$bin DEXTER_PROJ=$proj \
+DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_PROJ=$proj \
 	vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/etc/vim" --cmd 'set loadplugins' \
 		-S "$here/vim-smoke.vim"

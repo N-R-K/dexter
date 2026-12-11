@@ -1,11 +1,17 @@
 vim9script
 # dexter: the navigation glue. Nothing here is loaded until a command, a <Plug>
-# mapping or 'tagfunc' calls it, so Vim's startup pays nothing for it. A query
-# passes the buffer's file as --path so dexter can walk up from it to `.dexter`.
+# mapping or 'tagfunc' calls it, so Vim's startup pays nothing for it. Queries
+# go to a long-lived `dexter session` per project root (SessionQuery below);
+# only the highlight lookup stays a one-shot command.
 
 def Cmd(): string
   return get(g:, 'dexter_cmd', 'dexter')
 enddef
+
+# one live session per project root, keyed by root: job, channel, the raw
+# stdout carryover (buf) and stderr carryover (errbuf), and the drain state
+# of a cancelled query (draining, its 60 s deadline, its timer)
+var sessions: dict<dict<any>> = {}
 
 # the file a query belongs to: the current buffer, or the quickfix entry under
 # the cursor when the query is typed in the quickfix window, which has no file
@@ -26,7 +32,8 @@ def At(): string
 enddef
 
 # build a command. The buffer's file rides along as --path, so dexter finds the
-# nearest `.dexter` above it whatever Vim's cwd is.
+# nearest `.dexter` above it whatever Vim's cwd is. Only Highlight still runs
+# a one-shot command, so only it uses this.
 def Argv(args: list<string>, path: string): list<string>
   var cmd = [Cmd(), args[0]]
   if path != ''
@@ -48,8 +55,8 @@ def Word(): string
   return expand('<cword>')
 enddef
 
-# run dexter; return stdout and the exit status. Every query refreshes the index
-# itself before it answers, so a source edit needs no save hook here.
+# run dexter one-shot; return stdout and the exit status. Highlight only: it
+# refreshes the index itself before answering, so no save hook is needed here.
 def Run(args: list<string>, path: string): dict<any>
   if !executable(Cmd())
     echomsg 'dexter: not found (g:dexter_cmd)'
@@ -66,21 +73,316 @@ def Run(args: list<string>, path: string): dict<any>
   return {out: out, status: v:shell_error}
 enddef
 
-# a hit is `<abs path>:<line>:<col>: <text>`, 1-based. Anything else is a dexter
-# diagnostic, since systemlist() hands us stderr merged into stdout: keeping
-# them out of the quickfix list is why entries are built by hand, not with 'efm'.
-def Hits(lines: list<string>): list<dict<any>>
-  var items: list<dict<any>> = []
-  for line in lines
-    var m = matchlist(line, '^\(.\{-}\):\(\d\+\):\(\d\+\): \(.*\)$')
-    if empty(m)
-      echomsg line
-    else
-      items->add({filename: m[1], lnum: str2nr(m[2]), col: str2nr(m[3]),
-        text: m[4], valid: 1})
+# the project root a file belongs to: nearest ancestor of the file's directory
+# holding a `.dexter` entry, '' when none does. Dexter's own --path walk-up,
+# mirrored so the session spawns at the root it will serve: like the C side
+# it stops at any entry and lets the server reject a bad layout, rather than
+# walking past a corrupt marker into an outer project
+def RootFor(path: string): string
+  if path == ''
+    return ''
+  endif
+  var dir = fnamemodify(path, ':h')
+  while true
+    var marker = dir .. '/.dexter'
+    if isdirectory(marker) || filereadable(marker) || getftype(marker) != ''
+      return dir
     endif
+    var parent = fnamemodify(dir, ':h')
+    if parent == dir
+      return ''
+    endif
+    dir = parent
+  endwhile
+  return ''
+enddef
+
+# session stderr, line buffered like stdout: startup failures and watch
+# degradation warnings are visible as they arrive, not at the next query
+def SessionErr(sess: dict<any>, msg: string)
+  sess.errbuf ..= msg
+  while stridx(sess.errbuf, "\n") >= 0
+    var nl = stridx(sess.errbuf, "\n")
+    if nl > 0
+      var text = strpart(sess.errbuf, 0, nl)
+      echomsg strpart(text, 0, 8) == 'dexter: ' ? text : 'dexter: ' .. text
+    endif
+    sess.errbuf = strpart(sess.errbuf, nl + 1)
+  endwhile
+enddef
+
+# channel output arrives here whenever Vim pumps the channel - during the
+# short read slices of a query and while idle alike. While a session drains
+# the reply is consumed and discarded line by line, so the stream is framed
+# again before it serves; the drain timer only watches the deadline
+def DrainConsume(sess: dict<any>)
+  while stridx(sess.buf, "\n") >= 0
+    var nl = stridx(sess.buf, "\n")
+    var line = strpart(sess.buf, 0, nl)
+    sess.buf = strpart(sess.buf, nl + 1)
+    if line == ".\tok" || line == ".\terror"
+      sess.draining = false
+      sess.drain_deadline = 0.0
+      if sess.drain_timer != 0
+        try
+          timer_stop(sess.drain_timer)
+        catch
+        endtry
+        sess.drain_timer = 0
+      endif
+      return
+    endif
+  endwhile
+enddef
+
+def SessionOut(sess: dict<any>, msg: string)
+  sess.buf ..= msg
+  if sess.draining
+    DrainConsume(sess)
+  endif
+enddef
+
+def DropSession(root: string)
+  var sess: dict<any> = get(sessions, root, {})
+  if empty(sess)
+    return
+  endif
+  if sess.drain_timer != 0
+    try
+      timer_stop(sess.drain_timer)
+    catch
+    endtry
+    sess.drain_timer = 0
+  endif
+  remove(sessions, root)
+enddef
+
+# the live session for root, spawned lazily on its first query: the root is
+# fixed for the process's life (`dexter session ROOT`). A dead job is dropped
+# and respawned once here; a spawn failure echomsg's and returns an empty
+# dict, which the caller reads as a miss
+def EnsureSession(root: string): dict<any>
+  var sess: dict<any> = get(sessions, root, {})
+  if !empty(sess) && job_status(sess.job) == 'run'
+    return sess
+  endif
+  if !empty(sess)
+    DropSession(root)
+  endif
+  if !executable(Cmd())
+    echomsg 'dexter: not found (g:dexter_cmd)'
+    return {}
+  endif
+  var newsess: dict<any> = {job: null, ch: null, buf: '', errbuf: '',
+    draining: false, drain_deadline: 0.0, drain_timer: 0}
+  var job: any = null
+  try
+    job = job_start([Cmd(), 'session', root], {in_mode: 'raw', out_mode: 'raw',
+      err_mode: 'raw', err_cb: (ch, msg) => SessionErr(newsess, msg),
+      out_cb: (ch, msg) => SessionOut(newsess, msg)})
+  catch
+    echomsg 'dexter: cannot start session: ' .. v:exception
+    return {}
+  endtry
+  newsess.job = job
+  newsess.ch = job_getchannel(job)
+  sessions[root] = newsess
+  return newsess
+enddef
+
+# hit text, which the session reply does not carry: a loaded buffer answers
+# from Vim's in-memory copy (un saved edits included, no disk read), any other
+# file is read once per query. A vanished file reads as ''.
+def FillText(hits: list<dict<any>>, started: list<number>)
+  var cache: dict<any> = {}
+  for h in hits
+    # the 256 ms budget covers text fill too: past it the remaining hits
+    # keep '' (their coordinates are still correct)
+    if reltimefloat(reltime(started)) > 0.256
+      return
+    endif
+    var path = h.filename
+    var text = ''
+    var b = bufnr(path)
+    if b > 0 && bufloaded(b)
+      var blines = getbufline(b, h.lnum)
+      text = empty(blines) ? '' : blines[0]
+    else
+      if !has_key(cache, path)
+        try
+          # one huge readfile would block past the budget on its own
+          cache[path] = getfsize(path) > (32 << 20) ? [] : readfile(path)
+        catch
+          cache[path] = []
+        endtry
+      endif
+      var lines = cache[path]
+      text = h.lnum > 0 && h.lnum <= len(lines) ? lines[h.lnum - 1] : ''
+    endif
+    h.text = text
   endfor
-  return items
+enddef
+
+# the drain timer: the reply itself is consumed by SessionOut as it arrives;
+# this only enforces the bound - past the 60 s deadline, or on a dead job,
+# the session is killed and dropped, and the next query respawns it
+def DrainTick(root: string)
+  var sess: dict<any> = get(sessions, root, {})
+  if empty(sess)
+    return
+  endif
+  if !sess.draining
+    if sess.drain_timer != 0
+      try
+        timer_stop(sess.drain_timer)
+      catch
+      endtry
+      sess.drain_timer = 0
+    endif
+    return
+  endif
+  if job_status(sess.job) != 'run'
+    DropSession(root)
+    return
+  endif
+  if reltimefloat(reltime()) > sess.drain_deadline
+    try
+      job_stop(sess.job, 'kill')
+    catch
+    endtry
+    DropSession(root)
+  endif
+enddef
+
+# one query over the session serving path's project. The request is one line:
+# verb TAB pct(name) TAB pct(path) [TAB LINE:COL] -- the path always rides
+# along (the root was found from it); the reply is hits, diagnostics, then
+# a `.` terminator.
+#
+# The read budget is 256 ms, uniform across verbs: the editor never blocks
+# longer. On expiry the query cancels as a miss and the session drains in
+# the background (DrainTick); queries for a draining root fail fast. Every
+# failure - no root, error terminator, dead job, timeout - echomsg's and
+# misses, so 'tagfunc' fallback and the keep-the-old-list behaviour of
+# refs/callers downstream are untouched. A clean miss (ok, no hits) says
+# nothing of its own: over Def's E426 a second line would prompt again.
+def SessionQuery(verb: string, name: string, path: string, at: string): dict<any>
+  var miss: dict<any> = {hits: [], ok: false}
+  if path == ''
+    echomsg 'dexter: no file to find the index from'
+    return miss
+  endif
+  var root = RootFor(path)
+  if root == ''
+    echomsg 'dexter: no index above ' .. path .. ' (run dexter init)'
+    return miss
+  endif
+  var existing: dict<any> = get(sessions, root, {})
+  if !empty(existing) && existing.draining
+    echomsg 'dexter: session busy'
+    return miss
+  endif
+  var sess = EnsureSession(root)
+  if empty(sess)
+    return miss
+  endif
+  var req = verb .. "\t" .. uri_encode(name) .. "\t" .. uri_encode(path)
+  if at != ''
+    req ..= "\t" .. at
+  endif
+  req ..= "\n"
+  try
+    ch_sendraw(sess.ch, req)
+  catch
+    echomsg 'dexter: session died'
+    DropSession(root)
+    return miss
+  endtry
+  var hits: list<dict<any>> = []
+  var diag = false
+  var started = reltime()
+  while true
+    while stridx(sess.buf, "\n") >= 0
+      var nl = stridx(sess.buf, "\n")
+      var line = strpart(sess.buf, 0, nl)
+      sess.buf = strpart(sess.buf, nl + 1)
+      if line == ".\tok"
+        FillText(hits, started)
+        return {hits: hits, ok: true}
+      elseif line == ".\terror"
+        if !diag
+          echomsg 'dexter: session error'
+        endif
+        return miss
+      elseif strpart(line, 0, 2) == "!\t"
+        diag = true
+        echomsg 'dexter: ' .. strpart(line, 2)
+      else
+        var parts = split(line, "\t", 1)
+        if len(parts) != 3
+          echomsg 'dexter: bad session reply: ' .. line
+          diag = true
+        else
+          hits->add({filename: uri_decode(parts[0]), lnum: str2nr(parts[1]),
+            col: str2nr(parts[2]), text: '', valid: 1})
+        endif
+      endif
+    endwhile
+    var elapsed = reltimefloat(reltime(started)) * 1000.0
+    if elapsed >= 256.0
+      echomsg 'dexter: session slow, query cancelled'
+      sess.draining = true
+      sess.drain_deadline = reltimefloat(reltime()) + 60.0
+      if sess.drain_timer == 0
+        sess.drain_timer = timer_start(50, (_) => DrainTick(root), {repeat: -1})
+      endif
+      return miss
+    endif
+    # never read a closed channel: ch_readraw on one blocks past its timeout
+    if job_status(sess.job) != 'run'
+      echomsg 'dexter: session died'
+      DropSession(root)
+      return miss
+    endif
+    # short slices: arriving chunks land in buf through the channel callback
+    # while Vim pumps it during the wait, so a budget-long read would only
+    # wait out its timeout after the reply already arrived
+    var tmo = float2nr(ceil(256.0 - elapsed))
+    if tmo > 16
+      tmo = 16
+    endif
+    var chunk = ch_readraw(sess.ch, {timeout: tmo})
+    if chunk != ''
+      sess.buf ..= chunk
+    endif
+  endwhile
+  return miss
+enddef
+
+# Vim is leaving: stop the drain timers, tell every session to quit, and kill
+# as the no-wait fallback - the process is going away regardless
+export def StopAll()
+  for root in keys(sessions)
+    var sess = sessions[root]
+    if sess.drain_timer != 0
+      try
+        timer_stop(sess.drain_timer)
+      catch
+      endtry
+      sess.drain_timer = 0
+    endif
+    try
+      if sess.ch != null
+        ch_sendraw(sess.ch, "quit\n")
+      endif
+    catch
+    endtry
+    try
+      job_stop(sess.job, 'kill')
+    catch
+    endtry
+    remove(sessions, root)
+  endfor
 enddef
 
 # macros, types and enum constants, from the file the query refreshes; source
@@ -160,11 +462,11 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
   # only a name taken from the cursor in a source buffer carries its location:
   # Ctrl+] passes the word as the pattern with a 'c' flag, a `:tag NAME`
   # pattern and the quickfix window have none to give
-  var args = ['def', name]
+  var at = ''
   if (pattern == '' || flags =~# 'c') && &buftype !=# 'quickfix'
-    args = ['def', '--at', At(), name]
+    at = At()
   endif
-  var hits = Hits(Run(args, path).out)
+  var hits = SessionQuery('def', name, path, at).hits
   var items: list<dict<any>> = []
   for h in hits
     items->add({name: name, filename: h.filename, kind: 'd',
@@ -204,7 +506,7 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
         return NoHit()
       endtry
       var landed = expand('%:p')
-      var at = [line('.'), col('.')]
+      var atpos = [line('.'), col('.')]
       try
         execute 'buffer ' .. savebuf
         call winrestview(saveview)
@@ -212,7 +514,7 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
       endtry
       if landed !=# '' && landed !=# path
         items->add({name: name, filename: landed, kind: 'd',
-          cmd: 'call cursor(' .. at[0] .. ', ' .. at[1] .. ')'})
+          cmd: 'call cursor(' .. atpos[0] .. ', ' .. atpos[1] .. ')'})
         return items
       endif
     endif
@@ -232,11 +534,11 @@ def Qf(cmd: string, name: string)
   endif
   # refs from the word under the cursor resolve by location; callers and a
   # name typed in the quickfix window stay name-wide
-  var args = [cmd, n]
+  var at = ''
   if from_word && cmd == 'refs' && &buftype !=# 'quickfix'
-    args = [cmd, '--at', At(), n]
+    at = At()
   endif
-  var hits = Hits(Run(args, File()).out)
+  var hits = SessionQuery(cmd, n, File(), at).hits
   if empty(hits)
     echomsg 'dexter: no hits for ' .. n
     return
