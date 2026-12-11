@@ -42,6 +42,7 @@ typedef intptr_t   iptr;
 #include "core.c"
 #include "utils.c"
 #include "segment.c"
+#include "sort.c"
 #include "parse.c"
 #include "sync.c"
 #include "query.c"

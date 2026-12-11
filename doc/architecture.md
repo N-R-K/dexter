@@ -24,9 +24,10 @@ includes it and `watcher_inotify.c` (the inotify backend); `tests/test.c`
 includes it plus its own fake `os_*` and
 `tests/harness.c`; `tests/posix-test.c` includes `main_posix.c` under
 `#define main dexter_main`, plus the harness. The parts, by ownership:
-`core.c` (strings, arena, `Out`, vec, options, byte codecs, `strs_bsearch`),
-`utils.c` (`path_*`), `segment.c` (the `Rec` record, its comparator and sort,
-the on-disk format), `parse.c` (the tree-sitter boundary), `sync.c` (`init`,
+`core.c` (strings, arena, `Out`, vec, options, byte codecs),
+`utils.c` (`path_*`), `segment.c` (the `Rec` record, the on-disk format),
+`sort.c` (the heap sort and sorted-`StrVec` searches), `parse.c` (the
+tree-sitter boundary), `sync.c` (`init`,
 the refresh-before-query update, which also writes the highlight cache),
 `query.c` (the read path: `def`, `refs`, `callers`, `vim-highlight`, and the
 session's TSV answers — one-shot and session share `lookup_prepared`) and

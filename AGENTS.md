@@ -30,7 +30,8 @@ compiled alone. Start from the task, not the file name:
 | Command, flag, usage text, dispatch | `src/dexter.c` (`dexter_run`), then `src/query.c` or `src/sync.c` |
 | `Str`, `Arena`, `Out`, vec, options, byte codecs | `src/core.c` |
 | Path joins, parents, `..` resolution | `src/utils.c` (`path_*`) |
-| Index record, segment format, record sort | `src/segment.c` (`Rec`, `SEG_FORMAT`) |
+| Index record, segment format | `src/segment.c` (`Rec`, `SEG_FORMAT`) |
+| Heap sort, sorted-`StrVec` search (`strs_lower_bound`, `strs_bsearch`, `strs_sortuniq`) | `src/sort.c` (`sort`, `sort_str`) |
 | Extraction, tree-sitter boundary, grammar/language loading | `src/parse.c` (`parse_source`, `parse_init_langs`, `EXTS`/`lang_of`) |
 | Discovery, `init`, refresh-before-query, locking, threads, highlight cache | `src/sync.c` (`sync_refresh`) |
 | Session loop, watch drain, dirty refresh, protocol framing | `src/session.c` (`cmd_session`) |
