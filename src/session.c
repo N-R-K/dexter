@@ -585,6 +585,15 @@ session_reply_error(Out *out, Str msg)
 	out_strv(out, S("!\t"), msg, S("\n.\terror\n"));
 }
 
+// true when the flush failed (out->err): the caller returns 1
+static bool
+session_reply_flush(Out *out, Str msg)
+{
+	session_reply_error(out, msg);
+	out_flush(out);
+	return out->err;
+}
+
 static int
 cmd_session(Os *os, AppCtx *ctx, Cli cli)
 {
@@ -698,9 +707,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 			break;
 		}
 		if (lr.overlong) {
-			session_reply_error(out, S("request line too long"));
-			out_flush(out);
-			if (out->err) {
+			if (session_reply_flush(out, S("request line too long"))) {
 				return 1;
 			}
 			continue;
@@ -710,9 +717,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		Str verb = fields[0];
 		if (str_eq(verb, S("quit"))) {
 			if (nf != 1) {
-				session_reply_error(out, S("bad request"));
-				out_flush(out);
-				if (out->err) {
+				if (session_reply_flush(out, S("bad request"))) {
 					return 1;
 				}
 				continue;
@@ -732,17 +737,13 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 			is_query = false;
 		}
 		if (!is_refresh && !is_query) {
-			session_reply_error(out, S("unknown request"));
-			out_flush(out);
-			if (out->err) {
+			if (session_reply_flush(out, S("unknown request"))) {
 				return 1;
 			}
 			continue;
 		}
 		if (is_refresh && nf != 1) {
-			session_reply_error(out, S("bad request"));
-			out_flush(out);
-			if (out->err) {
+			if (session_reply_flush(out, S("bad request"))) {
 				return 1;
 			}
 			continue;
@@ -769,9 +770,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 				qcli.has_at = true;
 			}
 			if (bad) {
-				session_reply_error(out, S("bad request"));
-				out_flush(out);
-				if (out->err) {
+				if (session_reply_flush(out, S("bad request"))) {
 					return 1;
 				}
 				continue;
