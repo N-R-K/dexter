@@ -1488,6 +1488,7 @@ session_full_refresh(Session *s, Os *os, AppCtx *ctx, Arena scratch)
 static int
 session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 {
+	int rc = 0;
 	if (force_full || !s->watching) {
 		if (s->watching) {
 			// classification still matters: it registers watches for new
@@ -1495,16 +1496,17 @@ session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 			ClassRes cr = session_drain_classify(s, os, ctx, req);
 			UNUSED(cr);
 		}
-		return session_full_refresh(s, os, ctx, *req);
+		rc = session_full_refresh(s, os, ctx, *req);
+	} else {
+		ClassRes cr = session_drain_classify(s, os, ctx, req);
+		if (cr.overflow) {
+			rc = session_full_refresh(s, os, ctx, *req);
+		} else if (cr.dirty.len > 0 || cr.del.len > 0) {
+			session_locked_dirty(s, os, ctx, &cr.dirty, &cr.del, req);
+		}
 	}
-	ClassRes cr = session_drain_classify(s, os, ctx, req);
-	if (cr.overflow) {
-		return session_full_refresh(s, os, ctx, *req);
-	}
-	if (cr.dirty.len > 0 || cr.del.len > 0) {
-		session_locked_dirty(s, os, ctx, &cr.dirty, &cr.del, req);
-	}
-	return 0;
+	ctx->perm = s->perm; // keep the context's view of the retained front current
+	return rc;
 }
 
 typedef struct {
@@ -1657,11 +1659,16 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	ctx->perm = perm;
 	ctx->work = arena_create(perm.end, a.end - perm.end);
 
+	// s->perm is the one perm stream from here on: the local `perm`
+	// value must never allocate again, or two fronts over one range
+	// would overwrite each other's allocations
 	Session *s = arena_item(&perm, Session);
-	*s = (Session){ .perm = perm, .root = str_dup(&perm, root.path),
-		.index = str_dup(&perm, index) };
-	s->seg_dir = path_join(&perm, s->index, S("seg"));
-	s->inbuf = arena_array(&perm, u8, SESSION_LINE_MAX);
+	*s = (Session){0};
+	s->perm = perm;
+	s->root = str_dup(&s->perm, root.path);
+	s->index = str_dup(&s->perm, index);
+	s->seg_dir = path_join(&s->perm, s->index, S("seg"));
+	s->inbuf = arena_array(&s->perm, u8, SESSION_LINE_MAX);
 	Arena work0 = ctx->work;
 
 	// register a watch on the root and every directory holding sources,
@@ -1680,7 +1687,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		*vec_push(&dirs, &work0) = path_parent(disc.files.data[i]);
 	}
 	strvec_sortuniq(&dirs);
-	OsWatcher w = os_watch_open(os, &perm);
+	OsWatcher w = os_watch_open(os, &s->perm);
 	if (!err_ok(w.err)) {
 		session_warn_watch(s, ctx, w.err);
 	} else {
@@ -1692,7 +1699,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 			if (dirs.data[i].len > 0 && !str_eq(dirs.data[i], S("."))) {
 				abs = path_join(&tmp, s->root, dirs.data[i]);
 			}
-			OsError e = os_watch_add(os, s->watch, abs, &perm);
+			OsError e = os_watch_add(os, s->watch, abs, &s->perm);
 			if (!err_ok(e)) {
 				session_warn_watch(s, ctx, e);
 			}

@@ -358,6 +358,91 @@ or one stray `.cpp`, must not kill indexing for languages that work. A
 distro that does not package a grammar is answered by vendoring that
 grammar's `parser.c`, not by changing code.
 
+## Session (built)
+
+A one-shot query pays, per invocation: process spawn, `git ls-files`,
+grammar reload, a full stat pass over the tree, and whole-segment reads to
+validate the cache. `dexter session [ROOT]` removes that per-query O(repo)
+filesystem work. It serves one already-initialized root over stdin/stdout
+(no `init` or `vim-highlight` inside; the one-shot CLI is unchanged and
+shares the core, segment format, lock and on-disk index):
+
+```
+def     <name>  <path>  <at>        at = LINE:COL or empty; fields TAB-separated
+refs    <name>  <path>  <at>
+callers <name>  <path>
+refresh                           force a full stat refresh now
+quit                              exit 0 (EOF also exits 0)
+```
+
+Responses stream hit lines `<enc-path>\t<line>\t<col>`, then a terminator
+line `.\tok` (or `.\terror`); a request that fails before any hit sends
+`!\t<static clause>` first. Nothing but protocol bytes may reach fd 1 —
+refresh logging uses a silent sink, diagnostics go to stderr. String
+fields are percent-encoded (unreserved `[0-9A-Za-z-_.~]` pass through,
+every other byte is `%HH` uppercase): the set is exactly what a Vim
+client's `uri_encode()`/`uri_decode()` produce, and it makes tabs and
+newlines inside a path unrepresentable as framing. Fixed positional
+fields (empty = absent, trailing empties omittable) are the v1 shape;
+**key=value fields are a possible later change** if the field set grows.
+Hit text is not sent (the client never needed it, and dropping it drops
+the per-hit source-file read `query_seg` does for the CLI). Lines are
+capped at 8192 bytes plus newline; an overlong line is drained to its
+newline and answered with an error, never truncated into a plausible
+request. SIGPIPE is ignored so a dead client surfaces as the sticky
+`Out` error and a clean exit.
+
+Freshness is lazy: watches are registered on the root and every
+directory holding sources *before* the initial full refresh, the queue
+is drained once right after (covering changes during startup), and then
+once per request, before the query is answered — never across the
+blocking stdin read, and the flock is held only around the refresh it
+guards. Changed/created files re-index through the existing workers
+with the `sync_current` gate skipped (the event already proved the
+change; small queues run serially rather than spawning threads per
+save), and a file's new stat reaches the retained table only when its
+segment was actually written, so failures retry at the next event.
+Rename cookies are deliberately not paired: `MOVED_FROM` deletes,
+`MOVED_TO` adds, so a renamed directory rescans its subtree under its
+new paths (paths are segment keys). A new directory gets a watch first,
+then a scan — a subtree walk, or in a git repo one whole-repo
+`git ls-files` diffed against the table so ignored files never sneak
+in. A dead directory drops its watch and queues its files as deletions.
+
+Arena lifetimes are the central refactor. The startup mapping is carved
+once: `perm` (128 MiB when at least 512 MiB remains, else a quarter)
+holds everything retained — the session struct, the sorted file table
+and stats, the grammar table, the input buffer, the watch backend's
+state — at roughly 2 MiB per 10k files; `work` is the remainder and is
+rewound per request. The ranges are disjoint and asserted so, which is
+what makes the two streams safe: allocations through a copied arena
+that shares a front with a live stream overwrite it (two such bugs were
+caught by tests while building this: a snapshot arena allocated through
+after its owner moved on, and a reader that memmoved under its own
+returned slice). Full refreshes diff-reuse the perm table — survivors
+keep their path copies and stats slots, only inserts allocate — so
+identical requests leave the perm front exactly where the first request
+put it (the fake-platform test asserts this). Accepted leaks, all
+bounded by churn rather than queries: deleted files and directories
+leave their perm bytes behind, and a grown table array abandons its old
+backing.
+
+Failure policy is degrade, don't fail. Watch overflow, an exhausted
+kernel watch limit, a failed drain, or no backend at all fall back to
+the existing full stat refresh for that request (or the whole session),
+with one stderr warning; the `refresh` verb is the manual escape hatch.
+Per-request errors (bad fields, a failed refresh) reply and the loop
+continues. `oom()` still exits the process — the client restarts the
+session, and temp-file-plus-rename segment writes keep the disk index
+consistent. Known limits: a directory that existed but held no sources
+at startup is unwatched until a full refresh discovers files in it;
+edits arriving over filesystems without local events (a remote NFS
+mount) can be missed until `refresh` or an overflow; segments are read
+from disk per query (no RAM segment cache yet) and `highlight.vim` is
+regenerated whole after any change, an O(all segments) cost accepted
+for v1. The Vim client is future work; nothing in `etc/vim/` uses the
+session yet.
+
 ## Open questions
 
 - **`assign`:** the `PA_ASSIGN` mask bit exists; the command's output shape

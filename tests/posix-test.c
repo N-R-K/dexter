@@ -5,6 +5,7 @@
 #undef main
 
 #include "harness.c"
+#include <poll.h>
 #include <sched.h>
 #include <time.h>
 
@@ -1205,6 +1206,151 @@ test_watch_os(Os *os)
 	ASSERT(rmdir(cstr(dir)) == 0);
 }
 
+// read one session reply — hit lines up to and including the line that
+// starts with '.' — from `fd`, giving up after 5 s so a hung session
+// fails the suite instead of blocking it; -1 on timeout, else the length
+static int
+session_reply(int fd, u8 *buf, Size cap)
+{
+	struct timespec deadline;
+	CHECK(clock_gettime(CLOCK_MONOTONIC, &deadline) == 0);
+	deadline.tv_sec += 5;
+	Size len = 0;
+	for (;;) {
+		bool done = false;
+		for (Size i = 0; i + 1 < len && !done; ++i) {
+			if ((i == 0 || buf[i - 1] == '\n') && buf[i] == '.' && buf[i + 1] == '\t') {
+				Size e = i + 2;
+				while (e < len && buf[e] != '\n') {
+					++e;
+				}
+				done = e < len;
+			}
+		}
+		if (done || len == cap) {
+			return CAST(int, len);
+		}
+		struct pollfd pfd = { .fd = fd, .events = POLLIN };
+		int pr = poll(&pfd, 1, 100);
+		if (pr < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			return -1;
+		}
+		if (pr == 0) {
+			struct timespec now;
+			CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+			if (now.tv_sec > deadline.tv_sec
+				|| (now.tv_sec == deadline.tv_sec && now.tv_nsec > deadline.tv_nsec)) {
+				return -1;
+			}
+			continue;
+		}
+		if (pfd.revents & POLLIN) {
+			ssize_t n = read(fd, buf + len, CAST(size_t, cap - len));
+			if (n <= 0) {
+				return CAST(int, len); // EOF: a dead session fails the content checks
+			}
+			len += CAST(Size, n);
+		}
+	}
+}
+
+// a real session in a child process over pipes: answer, edit the source
+// under its feet, answer again from the watch event alone, EOF exit 0
+static void
+test_session_e2e(Os *os)
+{
+	Arena perm = fresh_arena();
+	Str proj = under(&perm, "sessproj");
+	make_dir(proj);
+	Str src = path_join(&perm, proj, S("a.c"));
+	put(src, S("int alpha;\n"));
+	Str iargs[] = { S("init") };
+	CHECK(run_cmd(os, proj, iargs, ARRLEN(iargs)) == 0);
+
+	int inpipe[2], outpipe[2];
+	CHECK(pipe(inpipe) == 0);
+	CHECK(pipe(outpipe) == 0);
+	fflush(NULL); // nothing buffered may be duplicated into the child
+	pid_t pid = fork();
+	ASSERT(pid >= 0);
+	if (pid == 0) {
+		close(inpipe[1]);
+		close(outpipe[0]);
+		if (dup2(inpipe[0], 0) < 0 || dup2(outpipe[1], 1) < 0) {
+			_exit(9);
+		}
+		close(inpipe[0]);
+		close(outpipe[1]);
+		Os cos = {0};
+		AppCtx ctx = {0};
+		ctx.mem = arena_create(big_mem, SIZEOF(big_mem));
+		ctx.cwd = str_dup(&ctx.mem, proj);
+		ctx.ncpu = 1;
+		Str args[] = { S("session"), proj };
+		ctx.args = args;
+		ctx.nargs = 2;
+		_exit(dexter_run(&cos, &ctx));
+	}
+	close(inpipe[0]);
+	close(outpipe[1]);
+
+	u8 buf[8192];
+	Str req1 = S("def\talpha\t\t\n");
+	ASSERT(write(inpipe[1], req1.s, CAST(size_t, req1.len)) == CAST(ssize_t, req1.len));
+	int n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	CHECK(n > 0);
+	if (n > 0) {
+		Str r1 = { buf, CAST(Size, n) };
+		CHECK(str_index_str(r1, S("%2Fa.c\t1\t5\n.\tok\n"), 0x0) >= 0);
+	}
+
+	// edit the source while the session lives: the watch event alone,
+	// with no restart and no refresh verb, must surface the new name
+	put(src, S("int alpha;\nint beta;\n"));
+	Str req2 = S("def\tbeta\t\t\n");
+	ASSERT(write(inpipe[1], req2.s, CAST(size_t, req2.len)) == CAST(ssize_t, req2.len));
+	n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	CHECK(n > 0);
+	if (n > 0) {
+		Str r2 = { buf, CAST(Size, n) };
+		CHECK(str_index_str(r2, S("%2Fa.c\t2\t5\n.\tok\n"), 0x0) >= 0);
+	}
+
+	// EOF on stdin ends the session, with exit 0 and no hang
+	close(inpipe[1]);
+	close(outpipe[0]);
+	int status = 0;
+	bool exited = false;
+	struct timespec deadline;
+	CHECK(clock_gettime(CLOCK_MONOTONIC, &deadline) == 0);
+	deadline.tv_sec += 5;
+	while (!exited) {
+		pid_t w = waitpid(pid, &status, WNOHANG);
+		CHECK(w >= 0);
+		exited = w == pid;
+		if (exited) {
+			break;
+		}
+		struct timespec now;
+		CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+		if (now.tv_sec > deadline.tv_sec
+			|| (now.tv_sec == deadline.tv_sec && now.tv_nsec > deadline.tv_nsec)) {
+			break;
+		}
+		struct timespec nap = { .tv_sec = 0, .tv_nsec = 10 * 1000 * 1000 };
+		int _ = nanosleep(&nap, NULL);
+		UNUSED(_);
+	}
+	if (!exited) {
+		kill(pid, SIGKILL);
+		UNUSED(waitpid(pid, &status, 0));
+	}
+	CHECK(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 int
 main(void)
 {
@@ -1433,6 +1579,7 @@ main(void)
 	test_blocking_wait(&os);
 	test_parallel(&os);
 	test_watch_os(&os);
+	test_session_e2e(&os);
 	{
 		Arena g = fresh_arena();
 		Str global = under(&g, "global");

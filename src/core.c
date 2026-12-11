@@ -104,7 +104,7 @@ typedef struct {
 typedef struct {
 	Arena mem;   // the platform's block; copy it by value for scratch
 	Arena work;  // the arena commands allocate from: == mem one-shot, a carve of it in a session
-	Arena perm;  // session only: retained state carved out of work; empty otherwise
+	Arena perm;  // session only: the retained carve out of work, front kept current; empty otherwise
 	Out  *out;   // buffered stdout, recreated by each dexter_run
 	Out  *err;   // buffered stderr, recreated by each dexter_run
 	Str  *args;  // argv[1..], borrowed from the platform

@@ -6,7 +6,11 @@ parses each with tree-sitter, and writes one index segment per file beneath
 above `--path` (default cwd), refresh that index, and print the records whose
 attribute the command selects: definitions, every occurrence, or call sites.
 `dexter vim-highlight [--path PATH]` prints the path of the cached highlight
-file. The Vim glue that consumes these commands lives in `etc/vim/` and is
+file. `dexter session [ROOT]` is the long-lived form of the three queries:
+it serves one already-initialized root over stdin/stdout and refreshes only
+what its directory watches report changed, instead of paying a full stat
+pass per query (the protocol and the lifetime rules are in
+[PLAN.md](PLAN.md#session-built)). The Vim glue that consumes these commands lives in `etc/vim/` and is
 documented in [vim-plugin.md](vim-plugin.md); it is disclosed there so a core
 change need not load it. The format, refresh model and threading decision —
 the *why* behind this *what* — are in [PLAN.md](PLAN.md).
@@ -21,9 +25,11 @@ includes it; `tests/test.c` includes it plus its own fake `os_*` and
 `#define main dexter_main`, plus the harness. The parts, by ownership:
 `core.c` (strings, arena, `Out`, vec, options, byte codecs, `strs_bsearch`),
 `utils.c` (`path_*`), `segment.c` (the `Rec` record, its comparator and sort,
-the on-disk format), `parse.c` (the tree-sitter boundary), `sync.c` (`init`
-and the refresh-before-query update, which also writes the highlight cache)
-and `query.c` (the read path: `def`, `refs`, `callers`, `vim-highlight`).
+the on-disk format), `parse.c` (the tree-sitter boundary), `sync.c` (`init`,
+the refresh-before-query update, which also writes the highlight cache, and
+the session loop with its dirty refresh) and `query.c` (the read path:
+`def`, `refs`, `callers`, `vim-highlight`, and the session's TSV answers —
+one-shot and session share `lookup_prepared`).
 
 **The core never touches libc.** `src/dexter.c` includes only `<stdbool.h>`,
 `<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All
@@ -43,6 +49,8 @@ core either.
 | Field | Meaning |
 | --- | --- |
 | `mem` | the platform's arena over one 1.5 GiB anonymous mapping; copy it by value for scratch |
+| `work` | the arena commands allocate from: `== mem` for one-shot commands (set by `dexter_run`); in a session, what remains after the `perm` carve, rewound per request |
+| `perm` | session only: the retained carve (128 MiB of an arena with ≥ 512 MiB left, else a quarter), front kept current in the context; disjoint from `work`, so neither stream can overwrite the other |
 | `out`, `err` | buffered stdout/stderr, allocated from `mem` and recreated by each `dexter_run` |
 | `args` | `argv[1..]`, borrowed from the platform |
 | `cwd` | absolute path, borrowed; `s == NULL` if `getcwd` failed |
@@ -58,12 +66,17 @@ commit accounting); pages cost memory when touched. In `DEBUG`, `main` unmaps
 the block after `dexter_run` returns so the leak checker sees a clean process;
 otherwise there is no teardown — the OS reclaims the process. `oom()` is the
 one non-local exit: the platform writes one line to fd 2 and `_exit(1)`.
-Everything else reports failure in the returned value.
+Everything else reports failure in the returned value. In a session that
+exit is the client's cue to restart the session; the on-disk index stays
+consistent because segment writes are temp file + rename.
 
 ## The `os_*` seam
 
 `struct Os` is opaque to the core and empty today: every primitive is a
-stateless syscall. It grows when a primitive needs platform state, and a test
+stateless syscall except the directory watches, whose backend state lives
+in the caller's arena behind an opaque `iptr` handle (`OsWatcher.watch`) —
+the core never sees a wd, an fd, a mask or a raw backend event, so an
+inotify, kqueue or IOCP backend all fit the same five primitives. A test
 platform defines its own.
 
 Every primitive returns a small struct holding the payload plus an `OsError`:
@@ -71,7 +84,8 @@ Every primitive returns a small struct holding the payload plus an `OsError`:
 `text` and a `code` saying what kind of refusal it was (no errno, no
 out-parameters, no allocation). `OS_ERR_MISSING` is the one the core acts on —
 sync drops the segment of a source that is gone; everything else is
-`OS_ERR_FAIL`. Success leaves the error `{0}`. The payload is not meaningful on
+`OS_ERR_FAIL`, plus `OS_ERR_WOULDBLOCK` for `os_read` on a nonblocking fd
+with nothing ready. Success leaves the error `{0}`. The payload is not meaningful on
 failure: `os_listing` keeps the entries it had already pushed and the caller
 ignores them. A file handle is `iptr` (`intptr_t`): a descriptor on POSIX, a
 pointer-sized HANDLE on Windows, and `Out` holds the same type. A resolved
@@ -83,7 +97,11 @@ NUL-terminated string that dies with the copy, so the caller's arena is never
 grown by a call that returns no data. Primitives that return arena data take
 `Arena *a` instead. Pass the arena as it is *at the call*: a copy taken before
 other allocations starts behind the arena's live front, and the platform then
-writes the path over live data.
+writes the path over live data. The watches spell the rule out:
+`os_watch_open`/`os_watch_add` take `Arena *` because their state must
+outlive the call, `os_watch_drain` takes `Arena *` because its event paths
+are results the caller consumes before rewinding that arena, and
+`os_watch_remove` takes scratch by value because it retains nothing.
 
 | Primitive | Contract |
 | --- | --- |
@@ -100,6 +118,12 @@ writes the path over live data.
 | `os_lock(os, path, scratch)` | blocking exclusive `flock` retrying interruptions, so a second updater waits in the kernel; the returned fd holds it until `os_close` |
 | `os_symbol(os, a, lib, symbol)` | appends the platform extension (`.so` on POSIX) to `lib`, loads it by bare soname and resolves `symbol`; the address returns as an `iptr` `sym`, the library is never closed, and a failure's text is copied into `a` |
 | `os_parallel(os, ws, n, fn)` | runs `fn(ws+i)` for `i` in `[0, n)`: `ws+0` on the caller, the rest on new threads (a slot that cannot start is skipped; the shared queue still covers it); returns when all end; `n == 1` runs `fn(ws)` alone |
+| `os_read(os, fd, buf, len)` | up to `len` bytes from `fd` into `buf`, allocating nothing; interruptions retry inside; a nonblocking fd with nothing ready reports `OS_ERR_WOULDBLOCK`; zero length with no error is EOF (`s` slices `buf`) |
+| `os_watch_open(os, a)` | creates a backend; its state is allocated in `a`, which must outlive the watcher |
+| `os_watch_add(os, watch, dir, a)` | watches changes to entries directly inside `dir` (non-recursive); idempotent, and re-adding a renamed directory updates its registry path; exhausting the kernel's watch limit is an error |
+| `os_watch_remove(os, watch, dir, scratch)` | drops `dir`'s watch; an already-gone watch is success |
+| `os_watch_drain(os, watch, evs, max, a)` | nonblocking; at most `max` normalized `WatchEvent`s (`flags` are the `WATCH_*` bits) with absolute paths in `a`; excess stays pending for the next drain — nothing is lost silently — and a kernel overflow surfaces as one `WATCH_OVERFLOW` event with an empty path |
+| `os_watch_close(os, watch)` | releases the backend handle |
 
 The core does the rest over `os_listing`: the recursion, the source-extension
 filter and the hidden-directory skip. `os_spawn` serves source discovery alone — the
@@ -114,7 +138,9 @@ as its target does.
 
 | Thing | Lands in |
 | --- | --- |
-| raw `os_open`/`os_read`/`os_pread` (partial segment reads) | later; the queries read whole segments with `os_read_file` for now |
+| `os_open`/`os_pread` (partial segment reads) | later; the queries read whole segments with `os_read_file` for now (`os_read` exists since the session, for its stdin) |
+| RAM segment cache; incremental highlight regeneration | later; the session reads segments from disk per query and regenerates `highlight.vim` whole after a change — see PLAN.md |
+| kqueue/IOCP watch backends | later; the five watch primitives are backend-neutral, so each is one more `main_<platform>.c` |
 | `os_exit` (a fatal path that must flush first) | with that path |
 | `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see PLAN.md |
 
@@ -133,8 +159,8 @@ Counts are printed only when something failed.
 
 | Suite | Covers |
 | --- | --- |
-| `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the usage text and the C extraction, all over a fake platform |
-| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own, plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight` and the blocking `lock` wait, so `make -j test` is safe |
+| `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the percent codec, the usage text and the C extraction, plus the session loop (protocol framing, dirty refresh at O(changed) stats, retained-arena stability) over a fake platform with scripted stdin and watch events |
+| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own (including `os_read` and the watch primitives), plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight`, the blocking `lock` wait, and a forked `session` answered across a live source edit, so `make -j test` is safe |
 
 The Vim smoke suite (`vim-test`, part of `test`) and the manual `etc/vim.sh`
 runner are Vim-side, so they are documented with the glue in
