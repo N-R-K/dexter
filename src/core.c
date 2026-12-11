@@ -97,7 +97,7 @@ typedef struct {
 	u8  *end;
 	Os  *os;
 	iptr fd;
-	bool err; // sticky: the first failed write turns every later one into a no-op
+	bool err; // sticky: the first failed write turns every later one into a no-op (the session clears it per request)
 } Out;
 
 // what the platform knows and the core needs; shiba's shape

@@ -133,10 +133,8 @@ static OsRead
 os_read(Os *os, iptr fd, u8 *buf, Size len)
 {
 	UNUSED(os);
+	ASSERT(len > 0);
 	OsRead ret = {0};
-	if (len <= 0) {
-		return ret;
-	}
 	for (;;) {
 		ssize_t n = read(CAST(int, fd), buf, CAST(size_t, len));
 		if (n < 0) {
@@ -644,14 +642,19 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 		// pend for the next drain
 		while (st->pend_len >= 16 && ret.n < max) {
 			u8 *p = st->pend;
-			i32 wd = CAST(i32, load_u32le(p));
 			u32 mask = load_u32le(p + 4);
 			Size name_len = CAST(Size, load_u32le(p + 12));
 			Size evsize = 16 + name_len;
 			if (name_len > st->pend_cap || evsize > st->pend_len) {
 				break; // incomplete event: needs more bytes from the kernel
 			}
-			WatchDir *node = wd >= 0 ? watch_find_wd(st, wd) : NULL;
+			// an overflow event carries wd -1, unrepresentable as the
+			// unsigned load: never CAST it, and never look it up
+			WatchDir *node = NULL;
+			if (!(mask & IN_Q_OVERFLOW)) {
+				i32 wd = load_i32le(p);
+				node = wd >= 0 ? watch_find_wd(st, wd) : NULL;
+			}
 			if (mask & IN_Q_OVERFLOW) {
 				evs[ret.n++] = (WatchEvent){ .flags = WATCH_OVERFLOW };
 			} else if (mask & IN_IGNORED) {

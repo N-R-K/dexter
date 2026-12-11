@@ -1176,6 +1176,27 @@ test_watch_os(Os *os)
 	CHECK(err_ok(os_watch_remove(os, w.watch, dir, perm)));
 	CHECK(err_ok(os_watch_close(os, w.watch)));
 
+	// an overflow event arrives with wd -1, which no u32->i32 CAST may
+	// touch: feed the raw bytes a full queue would produce and expect
+	// one WATCH_OVERFLOW event, not a trap
+	OsWatcher w2 = os_watch_open(os, &perm);
+	CHECK(err_ok(w2.err));
+	WatchState *st2 = (WatchState *)w2.watch;
+	for (Size i = 0; i < 16; ++i) {
+		st2->pend[i] = 0;
+	}
+	for (Size i = 0; i < 4; ++i) {
+		st2->pend[i] = 0xFF; // wd -1 in little-endian
+	}
+	u32 omask = IN_Q_OVERFLOW;
+	for (Size i = 0; i < 4; ++i) {
+		st2->pend[4 + i] = CAST(u8, (omask >> (8 * i)) & 0xFF);
+	}
+	st2->pend_len = 16;
+	ev = os_watch_drain(os, w2.watch, evs, 16, &perm);
+	CHECK(err_ok(ev.err) && ev.n == 1 && (evs[0].flags & WATCH_OVERFLOW));
+	CHECK(err_ok(os_watch_close(os, w2.watch)));
+
 	// os_read over perm pipe: chunks, then perm clean EOF
 	int pfd[2];
 	CHECK(pipe(pfd) == 0);

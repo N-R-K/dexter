@@ -434,8 +434,9 @@ with one stderr warning; the `refresh` verb is the manual escape hatch.
 Per-request errors (bad fields, a failed refresh) reply and the loop
 continues. `oom()` still exits the process — the client restarts the
 session, and temp-file-plus-rename segment writes keep the disk index
-consistent. Known limits: a directory that existed but held no sources
-at startup is unwatched until a full refresh discovers files in it;
+consistent. Known limits: a directory that existed but held no sources and was no
+ancestor of one at startup is unwatched until a full refresh discovers
+files in it;
 edits arriving over filesystems without local events (a remote NFS
 mount) can be missed until `refresh` or an overflow; segments are read
 from disk per query (no RAM segment cache yet) and `highlight.vim` is

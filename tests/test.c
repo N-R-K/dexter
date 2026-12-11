@@ -338,6 +338,7 @@ static OsRead
 os_read(Os *os, iptr fd, u8 *buf, Size len)
 {
 	UNUSED(fd);
+	ASSERT(len > 0);
 	OsRead ret = {0};
 	Size avail = os->in_len - os->in_pos;
 	Size n = avail < len ? avail : len;
@@ -1282,7 +1283,8 @@ test_session(Arena *a)
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
 	fake_add(&os, S("/p/sub"), S(""), OS_DIR);
-	fake_add(&os, S("/p/sub/c.c"), S("int csym;\n"), OS_FILE);
+	fake_add(&os, S("/p/sub/deep"), S(""), OS_DIR);
+	fake_add(&os, S("/p/sub/deep/c.c"), S("int csym;\n"), OS_FILE);
 	fake_add(&os, S("/p/sp ace.c"), S("int gamma;\n"), OS_FILE);
 
 	Arena ia = *a;
@@ -1299,15 +1301,18 @@ test_session(Arena *a)
 	// protocol basics over one scripted stdin: hits are TSV with no text
 	// field, framing ends each reply, a bad request errors and the loop
 	// continues, and quit ends the session (the last def is never read)
-	fake_feed(&os, S("def\talpha\t\t\nrefs\talpha\t\t\nbogus\ndef\t%zz\t\t\ndef\t\nquit\ndef\talpha\t\t\n"));
+	fake_feed(&os, S("def\talpha\t\t\nrefs\talpha\t\t\nbogus\ndef\t%zz\t\t\ndef\t\nquit\textra\nrefresh\textra\nquit\ndef\talpha\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
 	check_str(captured1(&os), S(
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
 		"!\tunknown request\n.\terror\n"
 		"!\tbad request\n.\terror\n"
+		"!\tbad request\n.\terror\n"
+		"!\tbad request\n.\terror\n"
 		"!\tbad request\n.\terror\n"));
-	// watches were registered on the root and the one real subdir
+	// watches cover the root and every ancestor of a source dir, so the
+	// intermediate sub/ is watched perm though only sub/deep/ holds a file
 	bool saw_root = false, saw_sub = false;
 	for (Size i = 0; i < os.nwatch_dirs; ++i) {
 		saw_root = saw_root || str_eq(os.watch_dirs[i], S("/p"));

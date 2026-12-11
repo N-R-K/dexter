@@ -1222,6 +1222,12 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 			}
 			rel = str_shave(abs, s->root.len + 1, STR_HEAD);
 		}
+		if (is_root && (ev->flags & (WATCH_DELETED | WATCH_MOVED_FROM))) {
+			UNUSED(os_watch_remove(os, s->watch, abs, *req));
+			res->overflow = true; // fall back to stat refreshes, never stale answers
+			session_warn_watch(s, ctx, err_fail(S("root directory removed")));
+			continue;
+		}
 		if (ev->flags & WATCH_ISDIR) {
 			if (ev->flags & (WATCH_DELETED | WATCH_MOVED_FROM)) {
 				UNUSED(os_watch_remove(os, s->watch, abs, *req));
@@ -1266,6 +1272,34 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 							*vec_push(&res->dirty, req) = found.data[k];
 						}
 					}
+					// watch every dir on the way to a scanned source,
+					// parents first: the watch above covers only the new
+					// dir itself, so creates in subdirs would go unseen
+					StrVec dirs = {0};
+					for (Size k = 0; k < found.len; ++k) {
+						Str dir = path_parent(found.data[k]);
+						for (;;) {
+							if (str_eq(dir, rel)) {
+								*vec_push(&dirs, req) = dir;
+								break;
+							}
+							if (!(str_match(dir, rel, STR_HEAD) && dir.len > rel.len
+								&& dir.s[rel.len] == '/')) {
+								break; // outside the new subtree (a whole-repo git listing)
+							}
+							*vec_push(&dirs, req) = dir;
+							dir = path_parent(dir);
+						}
+					}
+					strvec_sortuniq(&dirs);
+					for (Size k = 0; k < dirs.len && s->watching; ++k) {
+						Arena tmp = *req;
+						Str dabs = path_join(&tmp, s->root, dirs.data[k]);
+						OsError aerr = os_watch_add(os, s->watch, dabs, &s->perm);
+						if (!err_ok(aerr)) {
+							session_warn_watch(s, ctx, aerr);
+						}
+					}
 				}
 			}
 			continue;
@@ -1303,6 +1337,24 @@ session_drain_classify(Session *s, Os *os, AppCtx *ctx, Arena *req)
 	return res;
 }
 
+// unlink rel's segment: 2 unlinked, 1 already missing (the entry may go
+// either way), 0 failed and logged (the segment survives, entry stays)
+static i32
+session_unlink_seg(Session *s, Os *os, Out *err, Str rel, Arena scratch)
+{
+	Arena tmp = scratch;
+	Str seg = segment_path(&tmp, s->seg_dir, rel);
+	OsError rm = os_unlink(os, seg, tmp);
+	if (err_ok(rm)) {
+		return 2;
+	}
+	if (rm.code == OS_ERR_MISSING) {
+		return 1;
+	}
+	out_strv(err, S("dexter: "), rel, S(": "), rm.text, S("\n"));
+	return 0;
+}
+
 // re-index just the dirty files (and drop the deleted ones) under the
 // caller's lock. new stats reach the retained table only for files the
 // workers actually indexed, so a failed file keeps its old stat and is
@@ -1319,17 +1371,16 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 	// deletions first: a path in both sets ends as a fresh add
 	for (Size i = 0; i < del->len; ++i) {
 		Str rel = del->data[i];
+		i32 rm = session_unlink_seg(s, os, err, rel, *req);
+		if (rm == 0) {
+			continue; // the segment survives, so the table entry stays
+		}
+		if (rm == 2) {
+			changed = true;
+		}
 		Size idx = table_find(s, rel);
 		if (idx >= 0) {
 			table_remove(s, idx);
-		}
-		Arena tmp = *req;
-		Str seg = segment_path(&tmp, s->seg_dir, rel);
-		OsError rm = os_unlink(os, seg, tmp);
-		if (err_ok(rm)) {
-			changed = true;
-		} else if (rm.code != OS_ERR_MISSING) {
-			out_strv(err, S("dexter: "), rel, S(": "), rm.text, S("\n"));
 		}
 	}
 
@@ -1371,14 +1422,16 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 	for (Size i = 0; i < dirty->len; ++i) {
 		Str rel = dirty->data[i];
 		if (state[i] == 1) {
+			i32 rm = session_unlink_seg(s, os, err, rel, *req);
+			if (rm == 0) {
+				continue; // the segment survives, so the table entry stays
+			}
+			if (rm == 2) {
+				changed = true;
+			}
 			Size idx = table_find(s, rel);
 			if (idx >= 0) {
 				table_remove(s, idx);
-			}
-			Arena tmp = *req;
-			Str seg = segment_path(&tmp, s->seg_dir, rel);
-			if (err_ok(os_unlink(os, seg, tmp))) {
-				changed = true;
 			}
 			continue;
 		}
@@ -1394,11 +1447,6 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 		s->tab.stats[idx] = fresh[i];
 		queue[nq++] = idx;
 	}
-	if (nq == 0) {
-		out_flush(err);
-		return changed;
-	}
-
 	FileOutcome *outcomes = arena_array_zero(req, FileOutcome, s->tab.files.len);
 	for (Size q = 0; q < nq; ++q) {
 		outcomes[queue[q]].code = OUT_PENDING;
@@ -1488,6 +1536,7 @@ session_full_refresh(Session *s, Os *os, AppCtx *ctx, Arena scratch)
 static int
 session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 {
+	ctx->err->err = false; // a failed stderr write must not poison later requests
 	int rc = 0;
 	if (force_full || !s->watching) {
 		if (s->watching) {
@@ -1672,9 +1721,11 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	Arena work0 = ctx->work;
 
 	// register a watch on the root and every directory holding sources,
-	// parents first (sorted order puts a directory before everything
-	// inside it), before the initial refresh so changes during it are
-	// queued by the kernel and drained right after
+	// plus each ancestor of one up to the root (an unwatched intermediate
+	// dir would swallow creates inside it), parents first (sorted order
+	// puts a directory before everything inside it), before the initial
+	// refresh so changes during it are queued by the kernel and drained
+	// right after
 	DiscoverRes disc = sync_discover(os, &work0, s->root);
 	if (!err_ok(disc.err)) {
 		out_strv(err, S("dexter: cannot list sources: "), disc.err.text, S("\n"));
@@ -1684,7 +1735,17 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	StrVec dirs = {0};
 	*vec_push(&dirs, &work0) = (Str){0}; // the root itself
 	for (Size i = 0; i < disc.files.len; ++i) {
-		*vec_push(&dirs, &work0) = path_parent(disc.files.data[i]);
+		Str dir = path_parent(disc.files.data[i]);
+		for (;;) {
+			if (str_eq(dir, S("."))) {
+				dir = (Str){0}; // the root entry, already pushed above
+			}
+			*vec_push(&dirs, &work0) = dir;
+			if (dir.len == 0 || str_eq(dir, S("/"))) {
+				break;
+			}
+			dir = path_parent(dir);
+		}
 	}
 	strvec_sortuniq(&dirs);
 	OsWatcher w = os_watch_open(os, &s->perm);
@@ -1733,6 +1794,14 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		Size nf = session_fields(lr.line, fields, ARRLEN(fields));
 		Str verb = fields[0];
 		if (str_eq(verb, S("quit"))) {
+			if (nf != 1) {
+				session_reply_error(out, S("bad request"));
+				out_flush(out);
+				if (out->err) {
+					return 1;
+				}
+				continue;
+			}
 			break;
 		}
 		bool is_refresh = str_eq(verb, S("refresh"));
@@ -1749,6 +1818,14 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		}
 		if (!is_refresh && !is_query) {
 			session_reply_error(out, S("unknown request"));
+			out_flush(out);
+			if (out->err) {
+				return 1;
+			}
+			continue;
+		}
+		if (is_refresh && nf != 1) {
+			session_reply_error(out, S("bad request"));
 			out_flush(out);
 			if (out->err) {
 				return 1;
