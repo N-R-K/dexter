@@ -668,14 +668,9 @@ parsed_finish(ParseCtx *c)
 	for (Size i = 0; i < n; ++i) {
 		uniq[i] = c->names.data[i];
 	}
-	sort_str(uniq, n);
-	Size nu = 0;
-	for (Size i = 0; i < n; ++i) {
-		if (i > 0 && str_eq(uniq[i], uniq[i - 1])) {
-			continue;
-		}
-		uniq[nu++] = str_dup(c->a, uniq[i]); // the table outlives the source
-	}
+	StrVec uniqv = { uniq, n, n };
+	strvec_sortuniq(&uniqv, c->a);
+	Size nu = uniqv.len;
 	for (Size i = 0; i < c->recs.len; ++i) {
 		Rec *r = &c->recs.data[i];
 		ASSERT(r->name >= 0 && CAST(Size, r->name) < n);

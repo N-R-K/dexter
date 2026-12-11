@@ -66,7 +66,7 @@ src_line(Str src, LineVec lines, u32 line)
 	}
 	Str rest = str_shave(src, CAST(Size, lines.data[line - 1]), STR_HEAD);
 	Str text = str_chop(rest, '\n', 0x0).head;
-	if (text.len > 0 && text.s[text.len - 1] == '\r') {
+	if (str_match(text, S("\r"), STR_TAIL)) {
 		text.len--;
 	}
 	return text;

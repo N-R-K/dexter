@@ -49,7 +49,7 @@ table_grow(Session *s)
 {
 	Size ncap = s->tab.files.cap != 0 ? s->tab.files.cap * 2 : 16;
 	Str *ndata = arena_array(&s->perm, Str, ncap);
-	OsStat *nstats = arena_array_zero(&s->perm, OsStat, ncap);
+	OsStat *nstats = arena_array(&s->perm, OsStat, ncap);
 	for (Size i = 0; i < s->tab.files.len; ++i) {
 		ndata[i] = s->tab.files.data[i];
 		nstats[i] = s->tab.stats[i];
@@ -92,22 +92,6 @@ table_remove(Session *s, Size idx)
 	s->tab.files.len--;
 }
 
-static void
-strvec_sortuniq(StrVec *v)
-{
-	if (v->len <= 1) {
-		return;
-	}
-	sort_str(v->data, v->len);
-	Size u = 1;
-	for (Size i = 1; i < v->len; ++i) {
-		if (!str_eq(v->data[i], v->data[u - 1])) {
-			v->data[u++] = v->data[i];
-		}
-	}
-	v->len = u;
-}
-
 // the walk skips dotted entries at every level; events under them (which
 // includes the index directory itself) are not source changes
 static bool
@@ -116,7 +100,7 @@ has_dot_component(Str rel)
 	Str rest = rel;
 	for (;;) {
 		StrPair pair = str_chop(rest, '/', 0x0);
-		if (pair.head.len > 0 && pair.head.s[0] == '.') {
+		if (str_match(pair.head, S("."), STR_HEAD)) {
 			return true;
 		}
 		if (!pair.found) {
@@ -219,7 +203,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 							dir = path_parent(dir);
 						}
 					}
-					strvec_sortuniq(&dirs);
+					strvec_sortuniq(&dirs, NULL);
 					for (Size k = 0; k < dirs.len && s->watching; ++k) {
 						Arena tmp = *req;
 						Str dabs = path_join(&tmp, s->root, dirs.data[k]);
@@ -293,8 +277,8 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 {
 	Out *err = ctx->err;
 	bool changed = false;
-	strvec_sortuniq(dirty);
-	strvec_sortuniq(del);
+	strvec_sortuniq(dirty, NULL);
+	strvec_sortuniq(del, NULL);
 
 	// deletions first: a path in both sets ends as a fresh add
 	for (Size i = 0; i < del->len; ++i) {
@@ -513,7 +497,7 @@ session_read_line(Session *s, Os *os)
 			// consume by advancing the offset only: the returned slice
 			// aliases inbuf and must stay valid until the next refill
 			ret.line = str_grab(have, nl, STR_HEAD);
-			if (ret.line.len > 0 && ret.line.s[ret.line.len - 1] == '\r') {
+			if (str_match(ret.line, S("\r"), STR_TAIL)) {
 				ret.line.len--;
 			}
 			s->in_off += nl + 1;
@@ -525,7 +509,7 @@ session_read_line(Session *s, Os *os)
 				return ret;
 			}
 			ret.line = have; // a final line the client never terminated
-			if (ret.line.len > 0 && ret.line.s[ret.line.len - 1] == '\r') {
+			if (str_match(ret.line, S("\r"), STR_TAIL)) {
 				ret.line.len--;
 			}
 			s->in_off = s->in_len;
@@ -681,7 +665,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 			dir = path_parent(dir);
 		}
 	}
-	strvec_sortuniq(&dirs);
+	strvec_sortuniq(&dirs, NULL);
 	OsWatcher w = os_watch_open(os, &s->perm);
 	if (!err_ok(w.err)) {
 		session_warn_watch(s, ctx, w.err);

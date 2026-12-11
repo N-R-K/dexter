@@ -498,22 +498,6 @@ sync_sweep(Os *os, Str seg_dir, StrVec *files, SyncStats *st, Out *log, Arena sc
 	return (OsError){0};
 }
 
-static void
-highlight_dedup(StrVec *v)
-{
-	if (v->len <= 1) {
-		return;
-	}
-	sort_str(v->data, v->len);
-	Size u = 1;
-	for (Size i = 1; i < v->len; ++i) {
-		if (!str_eq(v->data[i], v->data[u - 1])) {
-			v->data[u++] = v->data[i];
-		}
-	}
-	v->len = u;
-}
-
 // one `syn keyword` group, 512 names per line; nothing for an empty group
 static void
 highlight_group(Out *out, Str group, StrVec *names)
@@ -597,9 +581,9 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 		}
 	}
 
-	highlight_dedup(&define);
-	highlight_dedup(&type);
-	highlight_dedup(&constant);
+	strvec_sortuniq(&define, NULL);
+	strvec_sortuniq(&type, NULL);
+	strvec_sortuniq(&constant, NULL);
 
 	Str tmp_path = str_cat(&pool, hl_path, S(".tmp"));
 	OsFd fd = os_create(os, tmp_path, pool);
