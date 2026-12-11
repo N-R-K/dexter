@@ -8,9 +8,10 @@
 enum { FAKE_CAP = 1 << 13, FAKE_SEG_FD = 7 };
 
 typedef struct {
-	Str path;
-	Str text;
-	u8  kind;
+	Str  path;
+	Str  text;
+	u8   kind;
+	char pathbuf[256]; // stable storage for materialized paths
 } FakeEnt;
 
 struct Os {
@@ -20,8 +21,12 @@ struct Os {
 	Size       captured1;
 	u8         seg[FAKE_CAP];
 	Size       seg_len;
-	u8         inbuf[FAKE_CAP];
+	u8         inbuf[FAKE_CAP * 2];
 	Size       in_len, in_pos;
+	u8         pool[1 << 16];
+	Size       pool_len;
+	char       create_path[256];
+	bool       create_active;
 	WatchEvent queue[32];
 	Size       qlen;
 	Str        watch_dirs[32];
@@ -57,7 +62,7 @@ fake_add(Os *os, Str path, Str text, u8 kind)
 static void
 fake_feed(Os *os, Str s)
 {
-	ASSERT(os->in_len + s.len <= FAKE_CAP);
+	ASSERT(os->in_len + s.len <= SIZEOF(os->inbuf));
 	for (Size i = 0; i < s.len; ++i) {
 		os->inbuf[os->in_len + i] = s.s[i];
 	}
@@ -168,38 +173,109 @@ os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch)
 		.kind = e->kind };
 }
 
+// files the core creates land here as real entries: writes stage into
+// `seg`, a non-.tmp path materializes on close, a .tmp path on rename
+static void
+fake_materialize(Os *os, Str path, Str bytes)
+{
+	FakeEnt *e = fake_find(os, path);
+	if (e == NULL) {
+		ASSERT(os->nents < ARRLEN(os->ents));
+		e = &os->ents[os->nents++];
+		ASSERT(path.len < SIZEOF(e->pathbuf));
+		for (Size i = 0; i < path.len; ++i) {
+			e->pathbuf[i] = (char)path.s[i];
+		}
+		e->pathbuf[path.len] = '\0';
+		e->path = (Str){ (u8 *)e->pathbuf, path.len };
+		e->kind = OS_FILE;
+	}
+	ASSERT(os->pool_len + bytes.len <= SIZEOF(os->pool));
+	e->text = (Str){ os->pool + os->pool_len, bytes.len };
+	for (Size i = 0; i < bytes.len; ++i) {
+		os->pool[os->pool_len + i] = bytes.s[i];
+	}
+	os->pool_len += bytes.len;
+}
+
 static OsFd
 os_create(Os *os, Str path, Arena scratch)
 {
-	UNUSED(os); UNUSED(path); UNUSED(scratch);
+	UNUSED(scratch);
+	ASSERT(path.len < SIZEOF(os->create_path));
+	for (Size i = 0; i < path.len; ++i) {
+		os->create_path[i] = (char)path.s[i];
+	}
+	os->create_path[path.len] = '\0';
+	os->create_active = true;
+	os->seg_len = 0; // a fresh file replaces the staged bytes
 	return (OsFd){ .fd = FAKE_SEG_FD };
 }
 
 static OsError
 os_close(Os *os, iptr fd)
 {
-	UNUSED(os); UNUSED(fd);
+	if (fd == FAKE_SEG_FD && os->create_active) {
+		Str path = str_from_cstr(os->create_path);
+		if (!str_match(path, S(".tmp"), STR_TAIL)) {
+			fake_materialize(os, path, (Str){ os->seg, os->seg_len });
+			os->create_active = false;
+			os->seg_len = 0;
+		}
+	}
 	return (OsError){0};
 }
 
 static OsError
 os_rename(Os *os, Str from, Str to, Arena scratch)
 {
-	UNUSED(os); UNUSED(from); UNUSED(to); UNUSED(scratch);
+	UNUSED(scratch);
+	if (os->create_active && str_eq(from, str_from_cstr(os->create_path))) {
+		fake_materialize(os, to, (Str){ os->seg, os->seg_len });
+		os->create_active = false;
+		os->seg_len = 0;
+	}
 	return (OsError){0};
 }
 
 static OsError
 os_unlink(Os *os, Str path, Arena scratch)
 {
-	UNUSED(os); UNUSED(path); UNUSED(scratch);
-	return (OsError){0};
+	UNUSED(scratch);
+	for (Size i = 0; i < os->nents; ++i) {
+		if (!str_eq(os->ents[i].path, path)) {
+			continue;
+		}
+		for (Size k = i + 1; k < os->nents; ++k) {
+			os->ents[k - 1] = os->ents[k];
+		}
+		os->nents--;
+		if (os->create_active && str_eq(path, str_from_cstr(os->create_path))) {
+			os->create_active = false;
+		}
+		return (OsError){0};
+	}
+	return (OsError){ OS_ERR_MISSING, S("no such file or directory") };
 }
 
 static OsError
 os_mkdir(Os *os, Str path, Arena scratch)
 {
-	UNUSED(os); UNUSED(path); UNUSED(scratch);
+	UNUSED(scratch);
+	FakeEnt *e = fake_find(os, path);
+	if (e != NULL) {
+		return e->kind == OS_DIR ? (OsError){0} : err_fail(S("fake: not a directory"));
+	}
+	ASSERT(os->nents < ARRLEN(os->ents));
+	e = &os->ents[os->nents++];
+	ASSERT(path.len < SIZEOF(e->pathbuf));
+	for (Size i = 0; i < path.len; ++i) {
+		e->pathbuf[i] = (char)path.s[i];
+	}
+	e->pathbuf[path.len] = '\0';
+	e->path = (Str){ (u8 *)e->pathbuf, path.len };
+	e->text = (Str){0};
+	e->kind = OS_DIR;
 	return (OsError){0};
 }
 
@@ -214,7 +290,7 @@ static OsLock
 os_lock(Os *os, Str path, Arena scratch)
 {
 	UNUSED(os); UNUSED(path); UNUSED(scratch);
-	return (OsLock){ .err = err_fail(S("fake: not implemented")) };
+	return (OsLock){ .fd = 8 };
 }
 
 extern const TSLanguage *tree_sitter_c(void); // the fake suite's linked grammars
@@ -526,6 +602,7 @@ test_usage(Arena *a)
 		"\n"
 		"commands:\n"
 		"  init [ROOT]                          initialize ROOT's local index\n"
+		"  session [ROOT]                       long-lived server over stdin/stdout\n"
 		"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
 		"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
 		"  callers [--path PATH] NAME           list every caller of NAME\n"
@@ -556,8 +633,11 @@ test_cli_errors(Arena scratch)
 		(Str[]){ S("refs"), S("--at"), S("1"), S("foo") },
 		(Str[]){ S("refs"), S("--at"), S("1:2:3"), S("foo") },
 		(Str[]){ S("def"), S("--at"), S("1:"), S("foo") },
+		(Str[]){ S("session"), S("one"), S("two") },
+		(Str[]){ S("session"), S("--path"), S("/tmp") },
+		(Str[]){ S("session"), S("--at"), S("1:1") },
 	};
-	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4 };
+	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 3 };
 	for (Size i = 0; i < ARRLEN(cases); ++i) {
 		os.captured = 0;
 		ctx.args = cases[i];
@@ -1170,6 +1250,131 @@ test_parse_c(Arena *a)
 	}
 }
 
+static u8 *fake_perm_front;
+
+static int
+session_run_feed(Os *os, Arena base)
+{
+	AppCtx ctx = {0};
+	ctx.mem = base;
+	ctx.cwd = S("/p");
+	ctx.ncpu = 1;
+	Str args[] = { S("session"), S("/p") };
+	ctx.args = args;
+	ctx.nargs = 2;
+	os->captured1 = 0;
+	int status = dexter_run(os, &ctx);
+	fake_perm_front = ctx.perm.beg;
+	return status;
+}
+
+static Str
+captured1(Os *os)
+{
+	return (Str){ os->capture1, os->captured1 };
+}
+
+static void
+test_session(Arena *a)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	fake_add(&os, S("/p/sub"), S(""), OS_DIR);
+	fake_add(&os, S("/p/sub/c.c"), S("int csym;\n"), OS_FILE);
+	fake_add(&os, S("/p/sp ace.c"), S("int gamma;\n"), OS_FILE);
+
+	Arena ia = *a;
+	AppCtx ictx = {0};
+	ictx.mem = ia;
+	ictx.cwd = S("/p");
+	ictx.ncpu = 1;
+	Str iargs[] = { S("init"), S("/p") };
+	ictx.args = iargs;
+	ictx.nargs = 2;
+	CHECK(dexter_run(&os, &ictx) == 0);
+	CHECK(str_index_str(captured1(&os), S("files=4 indexed=4"), 0x0) >= 0);
+
+	// protocol basics over one scripted stdin: hits are TSV with no text
+	// field, framing ends each reply, a bad request errors and the loop
+	// continues, and quit ends the session (the last def is never read)
+	fake_feed(&os, S("def\talpha\t\t\nrefs\talpha\t\t\nbogus\ndef\t%zz\t\t\ndef\t\nquit\ndef\talpha\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
+		"!\tunknown request\n.\terror\n"
+		"!\tbad request\n.\terror\n"
+		"!\tbad request\n.\terror\n"));
+	// watches were registered on the root and the one real subdir
+	bool saw_root = false, saw_sub = false;
+	for (Size i = 0; i < os.nwatch_dirs; ++i) {
+		saw_root = saw_root || str_eq(os.watch_dirs[i], S("/p"));
+		saw_sub = saw_sub || str_eq(os.watch_dirs[i], S("/p/sub"));
+	}
+	CHECK(saw_root && saw_sub);
+
+	// a same-size edit is invisible to the stat check, so only the watch
+	// event's forced re-index can surface the new name: no event, no beta
+	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
+	CHECK(a_ent != NULL);
+	a_ent->text = S("int beta; \n");
+	os.stat_calls = 0;
+	fake_feed(&os, S("def\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(".\tok\n"));
+	Size stats_plain = os.stat_calls;
+
+	// with the event queued the same query finds beta, at the cost of
+	// the changed file's stat (plus the lock-path ensure), not the tree's
+	os.stat_calls = 0;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	CHECK(os.stat_calls > stats_plain);
+	CHECK(os.stat_calls - stats_plain < 4);
+
+	// percent-encoded fields round-trip: a path with a space keys the
+	// ordering, and the hit path comes back encoded
+	fake_feed(&os, S("def\tgamma\t%2Fp%2Fsp%20ace.c\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fsp%20ace.c\t1\t5\n.\tok\n"));
+
+	// an unterminated final line at EOF is still answered, then exit 0
+	fake_feed(&os, S("def\tbeta\t\t"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+
+	// identical requests must not grow the retained arena: the perm
+	// front after one request equals the front after two hundred
+	fake_feed(&os, S("def\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	u8 *front1 = fake_perm_front;
+	for (Size i = 0; i < 200; ++i) {
+		fake_feed(&os, S("def\tbeta\t\t\n"));
+	}
+	CHECK(session_run_feed(&os, *a) == 0);
+	CHECK(fake_perm_front == front1);
+	CHECK(captured1(&os).len == 200 * 20);
+
+	// an overlong line errors and is drained to its newline, so the next
+	// request is answered normally
+	Arena ba = *a;
+	u8 *big = arena_array(&ba, u8, 9000);
+	for (Size i = 0; i < 9000; ++i) {
+		big[i] = 'x';
+	}
+	fake_feed(&os, (Str){ big, 4000 });
+	fake_feed(&os, (Str){ big + 4000, 4000 });
+	fake_feed(&os, (Str){ big + 8000, 1000 });
+	fake_feed(&os, S("\ndef\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	CHECK(str_match(captured1(&os), S("!\trequest line too long\n.\terror\n"), STR_HEAD));
+	CHECK(str_index_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"), 0x0) >= 0);
+}
+
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
 // admit two workers, without paying to fill the pages
 static u8 big_mem[384 << 20];
@@ -1216,7 +1421,7 @@ test_parallel(void)
 	ctx.env.DEXTER_NTHREADS = S("2");
 	Out *out = out_create(&ctx.mem, &os, 2, 1 << 14);
 	Out *err = out_create(&ctx.mem, &os, 2, 4096);
-	int status = sync_refresh(&os, &ctx, S("/p"), S("/p/.dexter"), out, err, ctx.mem);
+	int status = sync_refresh(&os, &ctx, S("/p"), S("/p/.dexter"), out, err, NULL, NULL, ctx.mem);
 	out_flush(out);
 	out_flush(err);
 	CHECK(status == 0);
@@ -1238,6 +1443,8 @@ main(void)
 	test_out(&a);
 	a = fresh_arena();
 	test_pct(&a);
+	a = fresh_arena();
+	test_session(&a);
 	a = fresh_arena();
 	test_usage(&a);
 	a = fresh_arena();

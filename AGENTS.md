@@ -74,6 +74,8 @@ prevented. Doc-specific repeats go to [doc/AGENTS.md](doc/AGENTS.md).
   settle this; dexter does.)
 - Prefer the fake platform in `tests/test.c`; reach for `posix-test.c` only
   for what only real syscalls show (kinds, `lstat`, I/O errors, listing).
+- Never memmove a buffer a just-returned `Str` slice aliases; advance an
+  offset instead and compact only once the slice is dead.
 
 ## Keeping the docs true
 

@@ -48,33 +48,12 @@ typedef intptr_t   iptr;
 
 //// entry
 
-// an --at LINE:COL value: both halves positive u32s
-typedef struct { u32 line, col; bool ok; } AtHit;
-
-static AtHit
-at_parse(Str s)
-{
-	AtHit ret = {0};
-	StrPair pair = str_chop(s, ':', 0x0);
-	if (!pair.found || str_index(pair.tail, ':', 0x0) >= 0) {
-		return ret;
-	}
-	I64Res line = parse_i64(pair.head, 1, CAST(i64, MAXOF(u32)));
-	I64Res col = parse_i64(pair.tail, 1, CAST(i64, MAXOF(u32)));
-	if (line.err != PARSE_OK || col.err != PARSE_OK) {
-		return ret;
-	}
-	ret.line = CAST(u32, line.val);
-	ret.col = CAST(u32, col.val);
-	ret.ok = true;
-	return ret;
-}
-
 static const Str CLI_USAGE = S(
 	"usage: dexter <command> [options]\n"
 	"\n"
 	"commands:\n"
 	"  init [ROOT]                          initialize ROOT's local index\n"
+	"  session [ROOT]                       long-lived server over stdin/stdout\n"
 	"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
 	"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
 	"  callers [--path PATH] NAME           list every caller of NAME\n"
@@ -85,13 +64,16 @@ dexter_run(Os *os, AppCtx *ctx)
 {
 	ctx->out = out_create(&ctx->mem, os, 1, 1 << 14);
 	ctx->err = out_create(&ctx->mem, os, 2, 4096);
+	ctx->work = ctx->mem; // one-shot commands allocate from the whole block
 	Out *err = ctx->err;
 
-	enum { CMD_NONE, CMD_INIT, CMD_DEF, CMD_REFS, CMD_CALLERS, CMD_VIM_HIGHLIGHT };
+	enum { CMD_NONE, CMD_INIT, CMD_SESSION, CMD_DEF, CMD_REFS, CMD_CALLERS, CMD_VIM_HIGHLIGHT };
 	Str cmd = ctx->nargs > 0 ? ctx->args[0] : (Str){0};
 	int id = CMD_NONE;
 	if (str_eq(cmd, S("init"))) {
 		id = CMD_INIT;
+	} else if (str_eq(cmd, S("session"))) {
+		id = CMD_SESSION;
 	} else if (str_eq(cmd, S("def"))) {
 		id = CMD_DEF;
 	} else if (str_eq(cmd, S("refs"))) {
@@ -112,7 +94,7 @@ dexter_run(Os *os, AppCtx *ctx)
 	OptCtx o = { .args = ctx->args + 1, .nargs = ctx->nargs - 1 };
 	while (opt_next(&o)) {
 		Str arg = {0};
-		if (id != CMD_INIT && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
+		if (id != CMD_INIT && id != CMD_SESSION && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
 			cli.path = arg;
 		}
 		if ((id == CMD_DEF || id == CMD_REFS) && opt(&o, 0, S("at")) &&
@@ -141,9 +123,9 @@ dexter_run(Os *os, AppCtx *ctx)
 			return 2;
 		}
 		cli.name = o.args[0];
-	} else if (id == CMD_INIT) {
+	} else if (id == CMD_INIT || id == CMD_SESSION) {
 		if (o.nargs > 1) {
-			out_str(err, S("dexter: init accepts at most one ROOT\n"));
+			out_strv(err, S("dexter: "), cmd, S(" accepts at most one ROOT\n"));
 			out_flush(err);
 			return 2;
 		}
@@ -158,6 +140,7 @@ dexter_run(Os *os, AppCtx *ctx)
 
 	switch (id) {
 	case CMD_INIT:          return cmd_init(os, ctx, cli);
+	case CMD_SESSION:       return cmd_session(os, ctx, cli);
 	case CMD_DEF:           return cmd_def(os, ctx, cli);
 	case CMD_REFS:          return cmd_refs(os, ctx, cli);
 	case CMD_CALLERS:       return cmd_callers(os, ctx, cli);

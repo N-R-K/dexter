@@ -103,6 +103,8 @@ typedef struct {
 // what the platform knows and the core needs; shiba's shape
 typedef struct {
 	Arena mem;   // the platform's block; copy it by value for scratch
+	Arena work;  // the arena commands allocate from: == mem one-shot, a carve of it in a session
+	Arena perm;  // session only: retained state carved out of work; empty otherwise
 	Out  *out;   // buffered stdout, recreated by each dexter_run
 	Out  *err;   // buffered stderr, recreated by each dexter_run
 	Str  *args;  // argv[1..], borrowed from the platform
@@ -697,6 +699,24 @@ strs_bsearch(Str *v, Size n, Str key)
 	return lo < n && str_eq(v[lo], key) ? lo : -1;
 }
 
+// the insertion point of `key` in sorted `v`: the first index whose entry
+// is not less than the key
+static Size
+strs_lower_bound(Str *v, Size n, Str key)
+{
+	Size lo = 0;
+	Size hi = n;
+	while (lo < hi) {
+		Size mid = lo + (hi - lo) / 2;
+		if (str_cmp(v[mid], key) < 0) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
+
 // parse_i64's verdict: PARSE_OK carries the value in [lo, hi]; an empty `s`
 // is PARSE_EMPTY, never 0, and a magnitude past i64 range is reported against
 // the bound it passed (positive overflow is PARSE_TOO_HIGH, negative too low)
@@ -761,6 +781,29 @@ parse_i64(Str s, i64 lo, i64 hi)
 		ret.err = PARSE_TOO_HIGH;
 		ret.val = 0;
 	}
+	return ret;
+}
+
+// an --at LINE:COL value: both halves positive u32s; the session protocol
+// parses the same field, so this lives with the other core parsers
+typedef struct { u32 line, col; bool ok; } AtHit;
+
+static AtHit
+at_parse(Str s)
+{
+	AtHit ret = {0};
+	StrPair pair = str_chop(s, ':', 0x0);
+	if (!pair.found || str_index(pair.tail, ':', 0x0) >= 0) {
+		return ret;
+	}
+	I64Res line = parse_i64(pair.head, 1, CAST(i64, MAXOF(u32)));
+	I64Res col = parse_i64(pair.tail, 1, CAST(i64, MAXOF(u32)));
+	if (line.err != PARSE_OK || col.err != PARSE_OK) {
+		return ret;
+	}
+	ret.line = CAST(u32, line.val);
+	ret.col = CAST(u32, col.val);
+	ret.ok = true;
 	return ret;
 }
 

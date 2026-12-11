@@ -2,9 +2,9 @@
 
 //// declarations
 
-// which records a command answers: one bit per parse attribute. a segment's
+// which records a command answers: one bit per parse attribute, defined
+// in sync.c beside the session loop that masks by them too. a segment's
 // attr byte is untrusted, so query_seg bounds it before the shift
-enum { Q_ALL = 0xFF, Q_DEF = 1 << PA_DEF, Q_CALL = 1 << PA_CALL };
 
 // where each line of a source starts, so a hit's text is one slice whatever
 // order the records come in (a common name hits thousands of times)
@@ -30,7 +30,7 @@ static LineVec src_line_map(Arena *a, Str src);
 static Str     src_line(Str src, LineVec lines, u32 line);
 static NameHit seg_bsearch(Str seg, SegHead h, Str name);
 static bool    query_seg(Os *os, Str root, Out *out, Str seg,
-                         Str query, u8 attr_mask, AtRes at, Arena scratch);
+                         Str query, u8 attr_mask, AtRes at, int mode, Arena scratch);
 static AtRes   resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli,
                           OsListing ls, Arena *a, u8 attr_mask);
 static Size    seg_tree_score(Str src_rel, Str buf_rel);
@@ -156,7 +156,7 @@ seg_scope_str(Str seg, SegHead h, i32 off)
 // true when the segment could not be used: stale format or damage that leaves
 // the answer incomplete
 static bool
-query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at, Arena scratch)
+query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at, int mode, Arena scratch)
 {
 	SegHead h = segment_head(seg);
 	if (!h.ok) {
@@ -178,10 +178,14 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 	const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
 
 	Str abs = path_join(&scratch, root, h.path);
-	OsFile src = os_read_file(os, &scratch, abs);
+	// session hits carry no source text, so the source file is never read
+	OsFile src = {0};
 	LineVec lines = {0};
-	if (err_ok(src.err)) {
-		lines = src_line_map(&scratch, src.text);
+	if (mode == LOOKUP_CLI) {
+		src = os_read_file(os, &scratch, abs);
+		if (err_ok(src.err)) {
+			lines = src_line_map(&scratch, src.text);
+		}
 	}
 	for (Size i = 0; i < nrecs; ++i) {
 		const u8 *rec = recs + i * SEG_REC_LEN;
@@ -205,6 +209,15 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 			}
 		}
 		u32 line = load_u32le(rec + 8);
+		if (mode == LOOKUP_TSV) {
+			out_str_pct(out, abs);
+			out_str(out, S("\t"));
+			out_i64(out, line);
+			out_str(out, S("\t"));
+			out_i64(out, load_u16le(rec + 12));
+			out_str(out, S("\n"));
+			continue;
+		}
 		out_str(out, abs);
 		out_str(out, S(":"));
 		out_i64(out, line);
@@ -383,7 +396,7 @@ query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli)
 	}
 	// refresh is silent; diagnostics still go to the context's stderr
 	Out log = { .fd = -2 };
-	if (sync_update(os, ctx, found.root, found.index, &log, ctx->err, *a) != 0) {
+	if (sync_update(os, ctx, found.root, found.index, &log, ctx->err, NULL, NULL, *a) != 0) {
 		return ret;
 	}
 	ret.root = found.root;
@@ -392,20 +405,19 @@ query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli)
 	return ret;
 }
 
-// the three query commands are one read path over an attribute mask: `refs`
-// answers everything, `def` definitions only, `callers` call sites only
+// scan the index at `root`/`index` for `cli` under `attr_mask`, writing
+// hits to the context's stdout in `mode`'s framing. returns 0 on a clean
+// scan, 1 when the index could not even be listed, and 2 when the scan
+// ran but met damage (the CLI's "index changed while querying"). the
+// scan allocates in a working copy of the caller's `scratch` stream
 static int
-cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
+lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask, int mode, Arena scratch)
 {
-	Arena a = ctx->mem;
+	Arena scan = scratch;
 	Out *out = ctx->out;
 	Out *err = ctx->err;
-	QueryReady ready = query_prepare(os, &a, ctx, cli);
-	if (!ready.ok) {
-		return 1;
-	}
-	Str seg_dir = path_join(&a, ready.index, S("seg"));
-	OsListing ls = os_listing(os, &a, seg_dir);
+	Str seg_dir = path_join(&scan, index, S("seg"));
+	OsListing ls = os_listing(os, &scan, seg_dir);
 	if (!err_ok(ls.err)) {
 		out_strv(err, S("dexter: cannot read index: "), ls.err.text, S("\n"));
 		out_flush(err);
@@ -418,16 +430,16 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 	Str buf_rel = {0};
 	bool have_rel = false;
 	if (cli.path.s != NULL && (attr_mask == Q_DEF || (cli.has_at && attr_mask != Q_CALL))) {
-		Str abs = path_canon(&a, ctx->cwd, cli.path);
-		if (abs.s != NULL && str_match(abs, ready.root, STR_HEAD)) {
-			Str rest = str_shave(abs, ready.root.len, STR_HEAD);
+		Str abs = path_canon(&scan, ctx->cwd, cli.path);
+		if (abs.s != NULL && str_match(abs, root, STR_HEAD)) {
+			Str rest = str_shave(abs, root.len, STR_HEAD);
 			if (rest.len > 1 && str_eq(str_grab(rest, 1, STR_HEAD), S("/"))) {
 				buf_rel = str_shave(rest, 1, STR_HEAD);
 				have_rel = true;
 			}
 		}
 		if (cli.has_at && attr_mask != Q_CALL && have_rel && cli.path.s != NULL) {
-			at = resolve_at(os, seg_dir, buf_rel, cli, ls, &a, attr_mask);
+			at = resolve_at(os, seg_dir, buf_rel, cli, ls, &scan, attr_mask);
 		}
 	}
 	bool valid = true;
@@ -439,15 +451,15 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 			}
 		}
 		if (nseg > 0) {
-			SegOrder *order = arena_array(&a, SegOrder, nseg);
+			SegOrder *order = arena_array(&scan, SegOrder, nseg);
 			Size n = 0;
 			for (Size i = 0; i < ls.len; ++i) {
-				Arena scratch = a;
+				Arena tmp = scan;
 				if (!is_segment(ls.data[i])) {
 					continue;
 				}
-				Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
-				OsFile seg = os_read_file(os, &scratch, seg_path);
+				Str seg_path = path_join(&tmp, seg_dir, ls.data[i].name);
+				OsFile seg = os_read_file(os, &tmp, seg_path);
 				Size score = 0;
 				if (err_ok(seg.err)) {
 					SegHead h = segment_head(seg.text);
@@ -466,37 +478,55 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 			sort_segorder(order, nseg);
 			for (Size k = 0; k < nseg; ++k) {
 				Size i = order[k].idx;
-				Arena scratch = a;
-				Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
-				OsFile seg = os_read_file(os, &scratch, seg_path);
+				Arena tmp = scan;
+				Str seg_path = path_join(&tmp, seg_dir, ls.data[i].name);
+				OsFile seg = os_read_file(os, &tmp, seg_path);
 				if (!err_ok(seg.err)) {
 					valid = false;
 					continue;
 				}
-				valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, at, scratch);
+				valid &= !query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
 			}
 		}
 	} else {
 		for (Size i = 0; i < ls.len; ++i) {
-			Arena scratch = a;
+			Arena tmp = scan;
 			if (!is_segment(ls.data[i])) {
 				continue;
 			}
-			Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
-			OsFile seg = os_read_file(os, &scratch, seg_path);
+			Str seg_path = path_join(&tmp, seg_dir, ls.data[i].name);
+			OsFile seg = os_read_file(os, &tmp, seg_path);
 			if (!err_ok(seg.err)) {
 				valid = false;
 				continue;
 			}
-			valid &= !query_seg(os, ready.root, out, seg.text, cli.name, attr_mask, at, scratch);
+			valid &= !query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
 		}
 	}
 	out_flush(out);
-	if (!valid) {
+	return valid ? 0 : 2;
+}
+
+// the three query commands are one read path over an attribute mask: `refs`
+// answers everything, `def` definitions only, `callers` call sites only.
+// one-shot calls find and refresh the index first, then scan it in CLI
+// framing; the session scans the already-refreshed retained index in TSV
+static int
+cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
+{
+	Arena a = ctx->work;
+	QueryReady ready = query_prepare(os, &a, ctx, cli);
+	if (!ready.ok) {
+		return 1;
+	}
+	int status = lookup_prepared(os, ctx, ready.root, ready.index, cli,
+	                             attr_mask, LOOKUP_CLI, a);
+	Out *err = ctx->err;
+	if (status == 2) {
 		out_str(err, S("dexter: index changed while querying\n"));
 	}
 	out_flush(err);
-	if (!valid || out->err || err->err) {
+	if (status != 0 || ctx->out->err || err->err) {
 		return 1;
 	}
 	return 0;
@@ -524,7 +554,7 @@ cmd_callers(Os *os, AppCtx *ctx, Cli cli)
 static int
 cmd_vim_highlight(Os *os, AppCtx *ctx, Cli cli)
 {
-	Arena a = ctx->mem;
+	Arena a = ctx->work;
 	Out *out = ctx->out;
 	QueryReady ready = query_prepare(os, &a, ctx, cli);
 	if (!ready.ok) {
