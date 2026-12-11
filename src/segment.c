@@ -196,25 +196,6 @@ sort_str(Str *v, Size n)
 	sort(v, n, SORT_STR);
 }
 
-// a != NULL dups survivors into a, which must outlive *v; NULL only sorts and compacts
-static void
-strvec_sortuniq(StrVec *v, Arena *a)
-{
-	sort_str(v->data, v->len);
-	Size u = 0;
-	for (Size i = 0; i < v->len; ++i) {
-		if (u > 0 && str_eq(v->data[i], v->data[u - 1])) {
-			continue;
-		}
-		Str surv = v->data[i];
-		if (a != NULL) {
-			surv = str_dup(a, surv);
-		}
-		v->data[u++] = surv;
-	}
-	v->len = u;
-}
-
 static void
 sort_rec(Rec *v, Size n)
 {

@@ -203,7 +203,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 							dir = path_parent(dir);
 						}
 					}
-					strvec_sortuniq(&dirs, NULL);
+					dirs.len = strs_sortuniq(dirs.data, dirs.len, NULL);
 					for (Size k = 0; k < dirs.len && s->watching; ++k) {
 						Arena tmp = *req;
 						Str dabs = path_join(&tmp, s->root, dirs.data[k]);
@@ -277,8 +277,8 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 {
 	Out *err = ctx->err;
 	bool changed = false;
-	strvec_sortuniq(dirty, NULL);
-	strvec_sortuniq(del, NULL);
+	dirty->len = strs_sortuniq(dirty->data, dirty->len, NULL);
+	del->len = strs_sortuniq(del->data, del->len, NULL);
 
 	// deletions first: a path in both sets ends as a fresh add
 	for (Size i = 0; i < del->len; ++i) {
@@ -665,7 +665,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 			dir = path_parent(dir);
 		}
 	}
-	strvec_sortuniq(&dirs, NULL);
+	dirs.len = strs_sortuniq(dirs.data, dirs.len, NULL);
 	OsWatcher w = os_watch_open(os, &s->perm);
 	if (!err_ok(w.err)) {
 		session_warn_watch(s, ctx, w.err);

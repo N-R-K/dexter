@@ -668,9 +668,7 @@ parsed_finish(ParseCtx *c)
 	for (Size i = 0; i < n; ++i) {
 		uniq[i] = c->names.data[i];
 	}
-	StrVec uniqv = { uniq, n, n };
-	strvec_sortuniq(&uniqv, c->a);
-	Size nu = uniqv.len;
+	Size nu = strs_sortuniq(uniq, n, c->a);
 	for (Size i = 0; i < c->recs.len; ++i) {
 		Rec *r = &c->recs.data[i];
 		ASSERT(r->name >= 0 && CAST(Size, r->name) < n);

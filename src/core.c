@@ -146,6 +146,8 @@ typedef struct {
 	Size  cap;
 } StrVec;
 
+static void sort_str(Str *v, Size n); // defined in segment.c
+
 //// platform seam: declared here, implemented by main_posix.c or a test
 
 // running out is non-local: the platform writes one line and exits
@@ -688,24 +690,6 @@ hex_u64(u8 out[16], u64 x)
 	return (Str){ out, 16 };
 }
 
-// binary search: the index of `key` in `v`, or -1
-static Size
-strs_bsearch(Str *v, Size n, Str key)
-{
-	Size lo = 0;
-	Size hi = n;
-	while (lo < hi) {
-		Size mid = lo + (hi - lo) / 2;
-		int c = str_cmp(v[mid], key);
-		if (c < 0) {
-			lo = mid + 1;
-		} else {
-			hi = mid;
-		}
-	}
-	return lo < n && str_eq(v[lo], key) ? lo : -1;
-}
-
 // the insertion point of `key` in sorted `v`: the first index whose entry
 // is not less than the key
 static Size
@@ -722,6 +706,34 @@ strs_lower_bound(Str *v, Size n, Str key)
 		}
 	}
 	return lo;
+}
+
+// binary search: the index of `key` in `v`, or -1
+static Size
+strs_bsearch(Str *v, Size n, Str key)
+{
+	Size lo = strs_lower_bound(v, n, key);
+	return lo < n && str_eq(v[lo], key) ? lo : -1;
+}
+
+// sorts v[0..n), compacts duplicates; if a != NULL each survivor is
+// str_dup'd into a (which must outlive v); returns the new count
+static Size
+strs_sortuniq(Str *v, Size n, Arena *a)
+{
+	sort_str(v, n);
+	Size u = 0;
+	for (Size i = 0; i < n; ++i) {
+		if (u > 0 && str_eq(v[i], v[u - 1])) {
+			continue;
+		}
+		Str surv = v[i];
+		if (a != NULL) {
+			surv = str_dup(a, surv);
+		}
+		v[u++] = surv;
+	}
+	return u;
 }
 
 // parse_i64's verdict: PARSE_OK carries the value in [lo, hi]; an empty `s`

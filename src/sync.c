@@ -581,9 +581,9 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 		}
 	}
 
-	strvec_sortuniq(&define, NULL);
-	strvec_sortuniq(&type, NULL);
-	strvec_sortuniq(&constant, NULL);
+	define.len = strs_sortuniq(define.data, define.len, NULL);
+	type.len = strs_sortuniq(type.data, type.len, NULL);
+	constant.len = strs_sortuniq(constant.data, constant.len, NULL);
 
 	Str tmp_path = str_cat(&pool, hl_path, S(".tmp"));
 	OsFd fd = os_create(os, tmp_path, pool);
