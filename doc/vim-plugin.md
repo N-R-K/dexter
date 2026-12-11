@@ -1,0 +1,136 @@
+# dexter Vim plugin
+
+The glue in `etc/vim/` drives the dexter CLI from Vim: `Ctrl+]` to a
+definition, occurrences and callers in the quickfix list, and macro/type/enum
+highlighting. This file is the one home for everything Vim-side — how the
+glue calls the CLI, the highlight-cache contract, the Vim behaviours the
+glue is shaped around, and the Vim tests — so core work need not load it.
+No user-facing Vim help ships yet; one will be written later, from the
+surface below, and this file will then point at it rather than grow into it.
+
+Requires Vim 9.0+, a `dexter` binary on `$PATH` (or `g:dexter_cmd`), and one
+`dexter init` per project. A query in an uninitialized project fails (a
+`def` miss then falls back as below); the fix is `dexter init` there, not a
+Vim-side index.
+
+## Surface, in brief
+
+Nothing is mapped by default; `Ctrl+]` rides `'tagfunc'`. The surface, from
+`etc/vim/plugin/dexter.vim` (its source of truth until a user doc exists):
+`:DexterDef`, `:DexterRefs`, `:DexterCallers` (optional NAME, else the word
+under the cursor) and `<Plug>(dexter-def)`, `<Plug>(dexter-refs)`,
+`<Plug>(dexter-callers)` wrapping them; `g:dexter_cmd` (default `'dexter'`)
+names the binary. Several definitions: land on the first, open the quickfix
+window on all (see "Misses" below for how, and its `timer_start(0)`).
+
+## How the glue calls the CLI
+
+`etc/vim/plugin/dexter.vim` is commands, `<Plug>` mappings and autocmds only,
+so loading it costs nothing; every function lives in
+`etc/vim/autoload/dexter.vim`, loaded on first use. The plugin sets
+`'tagfunc'` for C/C++ and quickfix filetypes and sources highlight keywords
+on `BufEnter` (`BufReadPost` forgets `b:dexter_hl_mtime` so a reload
+re-sources them).
+
+Every query is an argv **List** (no shell) with the buffer's file as `--path`,
+so dexter walks up from that file to `.dexter` whatever Vim's cwd is.
+`def`/`refs` from the cursor also pass `--at LINE:COL` in byte coordinates;
+a name typed by hand, a quickfix-window query and `callers` stay name-wide.
+
+In the quickfix window there is no buffer file and the cursor rests on the
+entry's file name. The commands (`:DexterDef`/`Refs`/`Callers` with no NAME)
+therefore take both path and name from the entry under the cursor, so a list
+can be browsed and its entries' callers asked for. `Ctrl+]` there is the
+exception: `'tagfunc'` calls `dexter#Def` with Vim's pattern (or `<cword>`),
+never the entry's text — only the path comes from the entry.
+
+Output is a hit per line, `<abs path>:<line>:<col>: <text>` (1-based). The
+glue parses hits by hand into quickfix entries rather than with `'efm'`,
+because `systemlist()` merges the child's stderr into stdout: a line that is
+not a hit is a dexter diagnostic, shown with `echomsg`, never a list entry.
+A `refs`/`callers` query with no hits keeps the previous quickfix list and
+says so, so a mistyped name does not lose the last list.
+
+### Misses and the `tagfunc` fallback
+
+`dexter#Def` returns `cmd` entries (`call cursor(l, c)`) so Vim lands exactly
+on the recorded line and column. On a miss it can fall back to the search
+`[` Ctrl-I offers, run as `:ijump` for the name asked for: it follows the
+current file's `#include` chain through `'path'` to the first match — a
+library prototype in a header dexter never indexed. The fallback's gates: a
+plain-keyword name (`^\k\+$`), a path, and a source buffer — never the
+quickfix window, which has no source buffer to search from; a regex
+`:tag /pat/` returns the plain miss before any of it. A match in the current
+file is a use, not a definition, and stays a miss.
+
+Failing that, the miss returns no hit so a plain `'tags'` file can answer —
+except when `tagfiles()` is empty, where Vim's fallback raises E433 then
+E426 (two errors and a hit-enter prompt). There the miss returns an empty
+list (the single E426), and `Def` adds no `echomsg` of its own on a named
+miss — dexter diagnostics still show via the hit parser — because at the
+default `'cmdheight'` a second line prompts again.
+
+Opening the quickfix window from inside `'tagfunc'` is forbidden (E1299 once
+it returns — the open changes window), so with several definitions the list
+is filled immediately and the window opens from a `timer_start(0, …)` after
+the jump lands, handing focus back to the window the jump landed in.
+
+## Highlight cache (`vim-highlight`)
+
+`dexter vim-highlight [--path PATH]` takes no NAME: it refreshes the index
+like every query (the refresh in `src/sync.c` is the only writer) and prints
+the absolute path of `ROOT/.dexter/highlight.vim`. An absent marker or a
+failed refresh exits 1 before the path is printed. The file is rewritten
+atomically (temp + rename) only when a segment was indexed or removed, the
+format was reset, or it is missing; an unchanged refresh leaves its mtime
+alone so Vim sees no change. Another project's query never touches it, and
+`rm -rf` of `.dexter` removes it too.
+
+The file holds `syn keyword` lines for definitions only (`attr == PA_DEF`),
+sorted, deduplicated and chunked at 512 names per line; an empty group is
+omitted and no names at all makes a zero-byte file:
+
+| Record kind | Group | Linked to |
+| --- | --- | --- |
+| `PK_MACRO` | `dexterDefine` | `cDefine` |
+| `PK_TYPE` (typedefs, struct/union/enum tags) | `dexterType` | `cType` |
+| `PK_ENUM` | `dexterConstant` | `Constant` |
+
+The glue clears those groups before each source, so a renamed name stops
+matching, and links with `hi def link` so Vim's own keywords survive. It
+sources the cache on `BufEnter` for C/C++ buffers only, and only when
+`getftime()` differs from `b:dexter_hl_mtime`; a miss is silent.
+
+Treat `highlight.vim` as trusted code: the plugin `:source`s a user-owned
+cache with no validation, so a tampered file runs Vimscript. `:sandbox
+source` is not a fix — Vim rejects `:syntax` under E48 in a sandbox.
+
+## Ground facts Vim forces
+
+Probed once, relied on ever since. If the smoke suite contradicts one, the
+fact went stale — fix the list here in the same change (the E1299 window
+rule is stated under "Misses" above, where it bites):
+
+- `systemlist()` takes no `cwd`, merges stderr into stdout, runs a List
+  argument as argv with no shell, reports status in `v:shell_error`, and
+  returns `''` rather than `[]` when the command prints nothing.
+- A `'tagfunc'` entry's `cmd` may be any Ex command; returning `v:null`
+  falls back to the standard `'tags'` lookup.
+
+## Pitfalls, Vim-local
+
+`etc/vim.sh` puts its mappings in `-c` arguments — after the vimrc, so they
+fire and `<leader>` follows `'mapleader'`; a mapping made in `--cmd`, before
+the vimrc, is listed by `:verbose map` but a terminal never fires it. It
+maps both the `<c-\>` notation and the raw byte it stands for, since
+terminals differ in which they send for Ctrl-\.
+
+## Tests
+
+`tests/vim-smoke.sh` (the phony `vim-test`, part of `make test`) runs the
+glue in a headless Vim over a fixture project that ran `dexter init` once,
+pinning the behaviours above (`systemlist()` merging stderr, `tagfunc` `cmd`
+coordinates, the miss/error shape). Without `vim` it prints one note and
+exits 0. `etc/vim.sh FILE` runs the same glue by hand on a real file with
+this checkout's own `./dexter` (building it if needed) and the old cscope
+setup's two keys.

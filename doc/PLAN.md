@@ -24,16 +24,6 @@ startup (lazy), small/simple Vim(9)script glue.
   operations.
 - **cscope's model** covers defs + calls/callers + occurrences (+ assignments)
   in one DB, which maps directly onto the required operations.
-- **Vim, probed for the glue:** `systemlist()` takes no `cwd` argument, merges
-  a child's stderr into stdout, runs a **List** argument as argv with no
-  shell, reports the status in `v:shell_error`, and hands back `''` rather
-  than `[]` when the command prints nothing. A `tagfunc` entry's `cmd` may be
-  any Ex command — `call cursor(l, c)` lands exactly on that line and column —
-  and returning `v:null` falls back to the standard `'tags'` lookup. With no
-  tags file that fallback raises E433 then E426 — two errors and a hit-enter
-  prompt — so a miss returns an empty list when `tagfiles()` is empty (the
-  single E426), and no `echomsg` rides on top of it: at the default
-  `'cmdheight'` that second line prompts again.
 
 ## Parsing boundary (decided)
 
@@ -112,7 +102,8 @@ a later option; the store is chosen so the same files serve both.
   binary wipes `seg/` and rebuilds.
 - `lock` — `flock` target that serialises updates.
 - `seg/<hash64(root-relative path)>.seg` — one segment per source file.
-- `highlight.vim` — the Vim keyword list (see Vim highlight below).
+- `highlight.vim` — the Vim keyword list; its generation contract is in
+  [vim-plugin.md](vim-plugin.md#highlight-cache-vim-highlight).
 
 There is no `root` file: `.dexter` itself is the repository marker and its
 parent is the root. The name may be a real directory or a symlink to one, and
@@ -149,8 +140,9 @@ The per-name offsets are i32, which bounds one file's name blob at 2 GiB; a
 file that ever breaks that is reported and skipped, and the refresh then
 fails. Segments are
 read whole with `os_read_file` and never `mmap`'d; partial reads
-(`os_open`/`os_pread`) stay deferred — see doc/AGENTS.md. A query needs no
-line text from the index: the line text for quickfix/tag lists is read from
+(`os_open`/`os_pread`) stay deferred — see [architecture.md](architecture.md).
+A query needs no
+line text from the index: a hit's text is read from
 the source file at query time (as cscope does), so no source text is
 duplicated in the index.
 
@@ -195,7 +187,7 @@ update exits nonzero before any answer is printed.
 
 ### Query (`def`, `refs`, `callers`)
 
-Every query first walks up from `--path` (the buffer's file in Vim) or the
+Every query first walks up from `--path` (the file it is about) or the
 cwd to the nearest `.dexter`, refreshes that index (see above) and only then
 reads. A missing marker or a failed refresh exits nonzero with a diagnostic
 and no old or partial results, and the diagnostic points at `dexter init`.
@@ -207,7 +199,7 @@ are small, a whole-file read is the shortest complete change, and
 table for NAME, then linearly scans that segment's records for the name's
 blob offset and prints `<absolute path>:<line>:<col>: <text>`, taking the
 text from the source file (empty when the source is gone or shorter than the
-record's line). Paths are absolute so a quickfix jump does not depend on the
+record's line). Paths are absolute so a jump does not depend on the
 cwd. Hits come out in listing and record order, unsorted, and an empty result
 exits 0. A segment that fails `segment_head` is what the refresh repairs, so
 the read path has no stale-segment advisory.
@@ -221,8 +213,8 @@ bounded before it shifts. All three accept `--path PATH`: the walk-up starts
 at PATH when it is a directory and at PATH's parent otherwise, and at the
 process cwd when there is no `--path`.
 
-`def` and `refs` also accept `--at LINE:COL` (1-based; the Vim glue passes
-the cursor when the name came from it). The query first finds the record for
+`def` and `refs` also accept `--at LINE:COL` (1-based; the caller passes
+its cursor when the name came from a cursor). The query first finds the record for
 NAME at that location in the `--path` file's segment; if none has that name
 there, `--at` is discarded and the answer is the name-wide one above (likewise
 with no `--path`, which names no buffer file). Otherwise the definition scope
@@ -245,31 +237,6 @@ tier, so same-tree definitions come first and a same-named test double stays
 listed only after them; the hit set is unchanged. Without `--path` the
 listing order stands. `refs` and `callers` order is unaffected, and `--at`
 scope resolution is unchanged.
-
-### Vim highlight (`vim-highlight`)
-
-`dexter vim-highlight [--path PATH]` takes no NAME, refreshes the index like
-the other queries and prints the absolute path
-`ROOT/.dexter/highlight.vim`, next to the segments. The update is the only
-writer and rewrites it atomically (temp + rename) when a segment was indexed
-or removed, the format was reset, or the file is missing; an unchanged
-refresh leaves its mtime alone, so Vim sees no change. An absent marker or a
-failed refresh exits 1 with a diagnostic like the other queries, before the
-path is printed. Another project's query never touches it, and `rm -rf` of
-`.dexter` removes it too.
-
-The file holds `syn keyword` lines for definitions only (`attr == PA_DEF`):
-`PK_MACRO` -> `dexterDefine`, `PK_TYPE` -> `dexterType` (typedefs and
-struct/union/enum tags) and `PK_ENUM` -> `dexterConstant`; the glue links
-those to `cDefine`, `cType` and `Constant` and clears them before each
-source, so a renamed name stops matching. Names are sorted, deduplicated and
-chunked at 512 per line; an empty group is omitted, and no names at all makes
-a zero-byte file. The Vim glue sources it on `BufEnter` for C/C++ buffers only
-when `getftime()` differs from `b:dexter_hl_mtime`; a miss is silent, since
-the fix is running `dexter init` in the project, not indexing from Vim. There
-is no validation: the plugin `:source`s a user-owned cache, so a tampered
-file can run Vimscript (`:sandbox source` cannot be used: Vim rejects
-`:syntax` with E48 in a sandbox).
 
 ### Rejected, with measurements
 

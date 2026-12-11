@@ -1,20 +1,43 @@
 # dexter
 
-dexter is a one-shot CLI that indexes C/C++ sources with tree-sitter and answers
-what Vim's C navigation needs: go to a definition, list every occurrence of a
-name, and list its callers. It replaces cscope + quickr_cscope +
-`.semHighlight.vim`.
+dexter is a one-shot CLI that indexes C/C++ sources with tree-sitter and
+answers definition, occurrence and caller queries. It replaces cscope +
+quickr_cscope + `.semHighlight.vim` for Vim C navigation.
 
-Design context, reached by need:
+Design context, reached by need. These three pointers are always loaded so
+the branch is recognised without opening `doc/`; [doc/AGENTS.md](doc/AGENTS.md)
+is the index that owns the fuller trigger table when editing docs:
 
-- [doc/AGENTS.md](doc/AGENTS.md) — current architecture: the unity build, the
-  startup handoff, the `os_*` seam contracts, what is deferred, the test suites.
-- [doc/PLAN.md](doc/PLAN.md) — the design log: the segment format, the refresh
-  model, extraction rules and known limits, rejected alternatives, and the
-  threading and grammar-loading decisions.
+- Seam, startup or module split: [doc/architecture.md](doc/architecture.md)
+  (unity build, `os_*` contracts, deferred work, test suites).
+- Changing a decided behaviour, or asking why: [doc/PLAN.md](doc/PLAN.md)
+  (segment format, extraction limits, threading, rejected alternatives).
+- Task touches Vim: [doc/vim-plugin.md](doc/vim-plugin.md) (`etc/vim/` glue,
+  highlight cache, smoke test) — disclosed, never loaded for core work.
 
 Style: C11 / NRK conventions. Load the nrk-style skill for any new code, and
 before adding an interface, function or data type. ***DO NOT SKIP THIS.***
+Reviewers load it too, and flag style violations in the review.
+
+## Code map
+
+One translation unit per binary, no internal headers: `src/dexter.c` is the
+included umbrella (base types, `#include` chain, `dexter_run`), never
+compiled alone. Start from the task, not the file name:
+
+| Task | Start here |
+| --- | --- |
+| Command, flag, usage text, dispatch | `src/dexter.c` (`dexter_run`), then `src/query.c` or `src/sync.c` |
+| `Str`, `Arena`, `Out`, vec, options, byte codecs | `src/core.c` |
+| Path joins, parents, `..` resolution | `src/utils.c` (`path_*`) |
+| Index record, segment format, record sort | `src/segment.c` (`Rec`, `SEG_FORMAT`) |
+| Extraction, tree-sitter boundary, grammar/language loading | `src/parse.c` (`parse_source`, `parse_init_langs`, `EXTS`/`lang_of`) |
+| Discovery, `init`, refresh-before-query, locking, threads, highlight cache | `src/sync.c` (`sync_refresh`) |
+| `def` / `refs` / `callers` answers, `--at` resolution, hit ordering | `src/query.c` |
+| POSIX syscalls, `main`, the startup 1.5 GiB arena, `oom` | `src/main_posix.c` — the only platform file |
+| Unit tests over a fake platform | `tests/test.c` + `tests/harness.c` |
+| Real POSIX seam and end-to-end CLI behaviour | `tests/posix-test.c` |
+| Vim commands, mappings, highlight sourcing | `etc/vim/` — read [doc/vim-plugin.md](doc/vim-plugin.md) first |
 
 ## Build and test
 
@@ -27,11 +50,36 @@ Failure prints diagnostics, so keep suites and recipes that way.
 
 ***ALWAYS run `make -s -f etc/dev.mk lint` before a new commit*** and act on
 what it prints. It reads the unstaged diff (HEAD's own patch on a clean tree)
-and names the lines the compiler cannot judge: an `Arena a` (that name is the
-permanent arena, a scratch copy is `scratch`) and a new function taking
-`Arena *` that returns no arena data (it takes `Arena scratch` by value
-instead). It exits 0 whatever it finds, so its output, not its exit status,
-is the signal.
+and names the NRK arena pitfalls the compiler cannot judge (see the
+nrk-style skill). It exits 0 whatever it finds, so its output, not its exit
+status, is the signal.
 
 Tests validate the code and must never dictate how it is written: a valid change
 that breaks a test means the test is wrong.
+
+## Pitfalls & local norms
+
+Local norms only — generic NRK rules (arena lifetimes and naming,
+scratch-by-value, `str_to_cstr` at boundaries, the libc-free `os_*` seam)
+live in the nrk-style skill, loaded for any new code, and dexter's seam
+contracts in [doc/architecture.md](doc/architecture.md); restating them
+here makes two copies to drift. One line each, imperative, stating the
+target behaviour. This section is self-improving: when a change fixes a
+*local* mistake a future agent would plausibly repeat, add its one-liner
+here in the same change — the fix is not done until the repeat is
+prevented. Doc-specific repeats go to [doc/AGENTS.md](doc/AGENTS.md).
+
+- Put declarations (types and prototypes) in one `declarations` block at the
+  top of a module; let every definition follow it. (nrk-style does not
+  settle this; dexter does.)
+- Prefer the fake platform in `tests/test.c`; reach for `posix-test.c` only
+  for what only real syscalls show (kinds, `lstat`, I/O errors, listing).
+
+## Keeping the docs true
+
+Docs are a cache of the code, kept honest by the change that makes them
+stale: update the owning doc, code-map row and index pointer in the same
+change; move a meaning rather than copying it, and delete the stale line
+rather than caveating it. If a pointer or map row misled you, fix it before
+finishing. Done means every touched file, behaviour and command is
+accounted for above or in its owning doc.
