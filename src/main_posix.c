@@ -317,25 +317,15 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 		int pipefd[2] = { -1, -1 };
 		int e = posix_spawn_file_actions_init(&actions);
 		bool have_actions = e == 0;
-		if (e == 0) {
-			e = pipe(pipefd) == 0 ? 0 : errno;
-		}
-		if (e == 0) {
-			e = posix_spawn_file_actions_adddup2(&actions, pipefd[1], 1);
-		}
-		if (e == 0) {
-			e = posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
-		}
-		if (e == 0 && pipefd[0] != 1 && pipefd[0] != 2) {
-			e = posix_spawn_file_actions_addclose(&actions, pipefd[0]);
-		}
-		if (e == 0 && pipefd[1] != 1 && pipefd[1] != 2) {
-			e = posix_spawn_file_actions_addclose(&actions, pipefd[1]);
-		}
-		if (e == 0) {
-			e = posix_spawnp(&pid, cargv[0], &actions, NULL, cargv, environ);
-			spawned = e == 0;
-		}
+
+		e = e ? e : (pipe(pipefd) == 0 ? 0 : errno);
+		e = e ? e : posix_spawn_file_actions_adddup2(&actions, pipefd[1], 1);
+		e = e ? e : posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+		e = e ? e : posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+		e = e ? e : posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+		e = e ? e : posix_spawnp(&pid, cargv[0], &actions, NULL, cargv, environ);
+		spawned = e == 0;
+
 		if (have_actions) {
 			posix_spawn_file_actions_destroy(&actions);
 		}
