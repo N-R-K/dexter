@@ -51,8 +51,6 @@ static u8     lang_of(Str rel);
 static Str    node_span(Str src, TSNode n);
 static bool   type_is(TSNode n, Str t);
 static TSNode field(TSNode n, Str name);
-static bool   field_is(TSNode n, u32 i, Str name);
-static bool   node_text_is(Str src, TSNode n, Str lit);
 static bool   node_has_error(TSNode n);
 static TSNode qual_tail(TSNode n);
 static TSNode decl_name(TSNode d);
@@ -122,19 +120,6 @@ static TSNode
 field(TSNode n, Str name)
 {
 	return ts_node_child_by_field_name(n, (const char *)name.s, CAST(u32, name.len));
-}
-
-static bool
-field_is(TSNode n, u32 i, Str name)
-{
-	const char *f = ts_node_field_name_for_child(n, i);
-	return f != NULL && str_eq(str_from_cstr(f), name);
-}
-
-static bool
-node_text_is(Str src, TSNode n, Str lit)
-{
-	return str_eq(node_span(src, n), lit);
 }
 
 // a qualified name the grammar misparsed (`Widget::operator bool`) carries an
@@ -461,7 +446,7 @@ declaration_extern(ParseCtx *c, TSNode n)
 	for (u32 i = 0; i < count; ++i) {
 		TSNode ch = ts_node_child(n, i);
 		if (type_is(ch, S("storage_class_specifier")) &&
-		    node_text_is(c->src, ch, S("extern"))) {
+		    str_eq(node_span(c->src, ch), S("extern"))) {
 			return true;
 		}
 	}
@@ -507,7 +492,8 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 		u32 count = ts_node_child_count(n);
 		for (u32 i = 0; i < count; ++i) {
 			TSNode ch = ts_node_child(n, i);
-			if (field_is(n, i, S("declarator"))) {
+			const char *fname = ts_node_field_name_for_child(n, i);
+			if (fname != NULL && str_eq(str_from_cstr(fname), S("declarator"))) {
 				if (type_is(ch, S("operator_cast"))) {
 					emit_named(c, operator_cast_name(c, ch), ch,
 						PK_FUNC, PA_DECL, scope);

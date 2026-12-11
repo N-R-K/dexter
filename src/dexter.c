@@ -142,9 +142,9 @@ dexter_run(Os *os, AppCtx *ctx)
 	switch (id) {
 	case CMD_INIT:          return cmd_init(os, ctx, cli);
 	case CMD_SESSION:       return cmd_session(os, ctx, cli);
-	case CMD_DEF:           return cmd_def(os, ctx, cli);
-	case CMD_REFS:          return cmd_refs(os, ctx, cli);
-	case CMD_CALLERS:       return cmd_callers(os, ctx, cli);
+	case CMD_DEF:           return cmd_lookup(os, ctx, cli, Q_DEF);
+	case CMD_REFS:          return cmd_lookup(os, ctx, cli, Q_ALL);
+	case CMD_CALLERS:       return cmd_lookup(os, ctx, cli, Q_CALL);
 	case CMD_VIM_HIGHLIGHT: return cmd_vim_highlight(os, ctx, cli);
 	}
 	return 2;

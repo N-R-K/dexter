@@ -36,9 +36,6 @@ static AtRes   resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli,
 static Size    seg_tree_score(Str src_rel, Str buf_rel);
 static QueryReady query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli);
 static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
-static int     cmd_def(Os *os, AppCtx *ctx, Cli cli);
-static int     cmd_refs(Os *os, AppCtx *ctx, Cli cli);
-static int     cmd_callers(Os *os, AppCtx *ctx, Cli cli);
 static int     cmd_vim_highlight(Os *os, AppCtx *ctx, Cli cli);
 
 //// lookup
@@ -530,24 +527,6 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 		return 1;
 	}
 	return 0;
-}
-
-static int
-cmd_def(Os *os, AppCtx *ctx, Cli cli)
-{
-	return cmd_lookup(os, ctx, cli, Q_DEF);
-}
-
-static int
-cmd_refs(Os *os, AppCtx *ctx, Cli cli)
-{
-	return cmd_lookup(os, ctx, cli, Q_ALL);
-}
-
-static int
-cmd_callers(Os *os, AppCtx *ctx, Cli cli)
-{
-	return cmd_lookup(os, ctx, cli, Q_CALL);
 }
 
 // print the refreshed syntax-keyword file and let the Vim glue source it
