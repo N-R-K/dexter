@@ -5,14 +5,14 @@ answers definition, occurrence and caller queries. It replaces cscope +
 quickr_cscope + `.semHighlight.vim` for Vim C navigation.
 
 Design context, reached by need. These three pointers are always loaded so
-the branch is recognised without opening `doc/`; [doc/AGENTS.md](doc/AGENTS.md)
+the branch is recognised without opening `docs/`; [docs/AGENTS.md](docs/AGENTS.md)
 is the index that owns the fuller trigger table when editing docs:
 
-- Seam, startup or module split: [doc/architecture.md](doc/architecture.md)
+- Seam, startup or module split: [docs/architecture.md](docs/architecture.md)
   (unity build, `os_*` contracts, deferred work, test suites).
-- Changing a decided behaviour, or asking why: [doc/PLAN.md](doc/PLAN.md)
+- Changing a decided behaviour, or asking why: [docs/PLAN.md](docs/PLAN.md)
   (segment format, extraction limits, threading, rejected alternatives).
-- Task touches Vim: [doc/vim-plugin.md](doc/vim-plugin.md) (`etc/vim/` glue,
+- Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (`etc/vim/` glue,
   highlight cache, smoke test) — disclosed, never loaded for core work.
 
 Style: C11 / NRK conventions. Load the nrk-style skill for any new code, and
@@ -39,7 +39,7 @@ compiled alone. Start from the task, not the file name:
 | POSIX syscalls (`os_read`, inotify watches), `main`, the startup 1.5 GiB arena, `oom` | `src/main_posix.c` (includes `src/watcher_inotify.c`) — the only platform files |
 | Unit tests over a fake platform | `tests/test.c` + `tests/harness.c` |
 | Real POSIX seam and end-to-end CLI behaviour | `tests/posix-test.c` |
-| Vim commands, mappings, highlight sourcing | `etc/vim/` — read [doc/vim-plugin.md](doc/vim-plugin.md) first |
+| Vim commands, mappings, highlight sourcing | `etc/vim/` — read [docs/vim-plugin.md](docs/vim-plugin.md) first |
 
 ## Build and test
 
@@ -64,12 +64,12 @@ that breaks a test means the test is wrong.
 Local norms only — generic NRK rules (arena lifetimes and naming,
 scratch-by-value, `str_to_cstr` at boundaries, the libc-free `os_*` seam)
 live in the nrk-style skill, loaded for any new code, and dexter's seam
-contracts in [doc/architecture.md](doc/architecture.md); restating them
+contracts in [docs/architecture.md](docs/architecture.md); restating them
 here makes two copies to drift. One line each, imperative, stating the
 target behaviour. This section is self-improving: when a change fixes a
 *local* mistake a future agent would plausibly repeat, add its one-liner
 here in the same change — the fix is not done until the repeat is
-prevented. Doc-specific repeats go to [doc/AGENTS.md](doc/AGENTS.md).
+prevented. Doc-specific repeats go to [docs/AGENTS.md](docs/AGENTS.md).
 
 - Put declarations (types and prototypes) in one `declarations` block at the
   top of a module; let every definition follow it. (nrk-style does not

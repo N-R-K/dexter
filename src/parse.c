@@ -77,7 +77,7 @@ static InitLangsRes parse_init_langs(Os *os, Arena *a, StrVec files, GrammarFn *
 static u8
 lang_of(Str rel)
 {
-	// .h defaults to C (see doc/PLAN.md)
+	// .h defaults to C (see docs/PLAN.md)
 	static const struct { Str ext; u8 lang; } EXTS[] = {
 		{ SC(".c"),   LANG_C },
 		{ SC(".h"),   LANG_C },

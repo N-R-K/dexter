@@ -1,6 +1,6 @@
 vim9script
 # dexter: commands and <Plug> mappings only. No key is mapped by default;
-# the surface is documented in doc/vim-plugin.md in the dexter tree. Every
+# the surface is documented in docs/vim-plugin.md in the dexter tree. Every
 # function lives in autoload/, so loading this file costs nothing.
 if exists('g:loaded_dexter')
   finish

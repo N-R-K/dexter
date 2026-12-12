@@ -139,7 +139,7 @@ detected.
 The per-name offsets are i32, which bounds one file's name blob at 2 GiB; a
 file that ever breaks that is reported and skipped, and the refresh then
 fails. Segments are
-read whole with `os_read_file` and never `mmap`'d; partial reads
+read whole with `os_read_file` and never `mmap`'d ([adr/0001](adr/0001-no-mmap-for-file-contents.md)); partial reads
 (`os_open`/`os_pread`) stay deferred — see [architecture.md](architecture.md).
 A query needs no
 line text from the index: a hit's text is read from

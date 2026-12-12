@@ -88,9 +88,11 @@ tree (walk = 460 ms of sqlite3.c's 3.0 s wall).
   split ratio must be chosen and one-sided exhaustion `oom()`s where
   the current design might succeed. Revisit only if the 128 MiB slice
   floor binds on a real file (source >~26 MB post-memo).
-- **Source outside the arena** (mmap/malloc seam): -9.58 MB exactly,
-  also removes the read copy. Costs a new `os_*` primitive, lifetime
-  management, and fake-platform support. Revisit with the above.
+- **Source outside the arena**: -9.58 MB exactly, also removes the
+  read copy. The mmap variant is rejected permanently
+  ([adr/0001](adr/0001-no-mmap-for-file-contents.md)); a malloc-backed
+  variant still costs a new `os_*` primitive, lifetime management, and
+  fake-platform support, and stays deferred with the triggers above.
 - **i32 permutation dedup** (instead of Str uniq copy): -4.16 MB
   post-memo. Only attractive bundled with permutation recs sorting.
   Not standalone.
