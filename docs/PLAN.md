@@ -458,3 +458,9 @@ session yet.
   after the last-scope memo, survivor-dup removal
   and segmented bags (segment byte-identical), which is what forces the
   threading slice floor.
+- **Plugin/binary version handshake:** the session protocol in
+  `src/session.c` carries no version, so pairing a `vim-vX.Y.Z`
+  plugin with a different dexter build fails only as cryptic session
+  errors. Investigate versioning the protocol and surfacing a
+  mismatch in `etc/vim/`; until then the pairing is to be
+  documented on the future `vim` branch.

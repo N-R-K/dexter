@@ -18,7 +18,7 @@ Tickets are `NNNN-<short-description>.md`, permanently incremental and never
 reused, even after deletion. The slug is a lowercase kebab-case short
 description; the number guarantees uniqueness.
 
-Next ticket: 0004
+Next ticket: 0005
 
 Increment that counter in the same commit that creates a ticket from it.
 
