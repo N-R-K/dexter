@@ -65,7 +65,7 @@ typedef struct { Str s; OsError err; } OsRead;
 // an opaque backend handle for a set of directory watches; the core never
 // sees a wd, an fd, a mask or a raw backend event
 typedef struct { iptr watch; OsError err; } OsWatcher;
-typedef struct { Str path; u32 flags; } WatchEvent; // path absolute, in the drain caller's arena
+typedef struct { Str path; i32 flags; } WatchEvent; // path absolute, in the drain caller's arena
 typedef struct { Size len; OsError err; } OsWatchEvents; // events filled: evs[0..len)
 
 enum {
@@ -136,7 +136,7 @@ typedef struct {
 	Str  root; // init's optional ROOT operand
 	Str  path; // a query's optional --path PATH
 	Str  name; // the one NAME the read commands take
-	u32  at_line, at_col; // --at LINE:COL, 1-based; 0 when absent
+	Size at_line, at_col; // --at LINE:COL, 1-based; 0 when absent
 	bool has_at;
 } Cli;
 
@@ -215,6 +215,21 @@ static OsError      os_watch_close(Os *os, iptr watch);
 static OsError      os_watch_add(Os *os, iptr watch, Str dir, Arena *a);
 static OsError      os_watch_remove(Os *os, iptr watch, Str dir, Arena scratch);
 static OsWatchEvents os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a);
+
+// source bytes feed i32 offsets/lines in core, so the bound is enforced
+// once here, not per platform; os_read_file already stats, kind-checks
+// and arena-checks underneath
+static OsFile
+read_source_file(Os *os, Arena *a, Str path)
+{
+	Arena rewind = *a;
+	OsFile f = os_read_file(os, a, path);
+	if (err_ok(f.err) && f.text.len > MAXOF(i32)) {
+		*a = rewind; // drop the oversized text, do not keep it in the arena
+		return (OsFile){ .err = err_fail(S("file too large")) };
+	}
+	return f;
+}
 
 //// Str
 
@@ -813,9 +828,10 @@ parse_i64(Str s, i64 lo, i64 hi)
 	return ret;
 }
 
-// an --at LINE:COL value: both halves positive u32s; the session protocol
-// parses the same field, so this lives with the other core parsers
-typedef struct { u32 line, col; bool ok; } AtHit;
+// an --at LINE:COL value: both halves positive i32-bounded values; the
+// session protocol parses the same field, so this lives with the other
+// core parsers
+typedef struct { Size line, col; bool ok; } AtHit;
 
 static AtHit
 at_parse(Str s)
@@ -825,13 +841,13 @@ at_parse(Str s)
 	if (!pair.found || str_index(pair.tail, ':', 0x0) >= 0) {
 		return ret;
 	}
-	I64Res line = parse_i64(pair.head, 1, CAST(i64, MAXOF(u32)));
-	I64Res col = parse_i64(pair.tail, 1, CAST(i64, MAXOF(u32)));
+	I64Res line = parse_i64(pair.head, 1, CAST(i64, MAXOF(i32)));
+	I64Res col = parse_i64(pair.tail, 1, CAST(i64, MAXOF(i32)));
 	if (line.err != PARSE_OK || col.err != PARSE_OK) {
 		return ret;
 	}
-	ret.line = CAST(u32, line.val);
-	ret.col = CAST(u32, col.val);
+	ret.line = line.val;
+	ret.col = col.val;
 	ret.ok = true;
 	return ret;
 }

@@ -80,7 +80,7 @@ os_watch_add(Os *os, iptr watch, Str dir, Arena *a)
 	}
 	Arena scratch = *a;
 	char *cpath = str_to_cstr(dir, &scratch);
-	int wd = inotify_add_watch(st->fd, cpath, (u32)WATCH_MASK);
+	int wd = inotify_add_watch(st->fd, cpath, CAST(u32, WATCH_MASK));
 	if (wd < 0) {
 		return err_of(errno); // ENOSPC here is the caller's cue to degrade
 	}
@@ -119,10 +119,10 @@ os_watch_remove(Os *os, iptr watch, Str dir, Arena scratch)
 	return (OsError){0}; // already gone is success
 }
 
-static u32
+static i32
 watch_flags_of(u32 mask)
 {
-	u32 flags = 0;
+	i32 flags = 0;
 	if (mask & (IN_MODIFY | IN_CLOSE_WRITE)) {
 		flags |= WATCH_CHANGED;
 	}

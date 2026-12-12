@@ -375,7 +375,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 				ret.err = err_fail(S("output too large"));
 				break;
 			}
-			ssize_t n = read(fd, buf + len, (size_t)(cap - len));
+			ssize_t n = read(fd, buf + len, CAST(size_t, cap - len));
 			if (n < 0 && errno == EINTR) {
 				continue;
 			}

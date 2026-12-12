@@ -8,7 +8,7 @@
 
 // where each line of a source starts, so a hit's text is one slice whatever
 // order the records come in (a common name hits thousands of times)
-typedef struct { u32 *data; Size len, cap; } LineVec;
+typedef struct { i32 *data; Size len, cap; } LineVec;
 
 // a name's place in a segment: `idx` is -1 when it is absent, `ok` is false when
 // the table itself is damaged
@@ -27,7 +27,7 @@ typedef struct { i32 off; bool ok; } OffHit;
 typedef struct { Str text; bool ok; } ScopeHit;
 
 static LineVec src_line_map(Arena *a, Str src);
-static Str     src_line(Str src, LineVec lines, u32 line);
+static Str     src_line(Str src, LineVec lines, Size line);
 static NameHit seg_bsearch(Str seg, SegHead h, Str name);
 static bool    query_seg(Os *os, Str root, Out *out, Str seg,
                          Str query, u8 attr_mask, AtRes at, int mode, Arena scratch);
@@ -47,7 +47,7 @@ src_line_map(Arena *a, Str src)
 	*vec_push(&ret, a) = 0;
 	for (Size i = 0; i < src.len; ++i) {
 		if (src.s[i] == '\n') {
-			*vec_push(&ret, a) = CAST(u32, i + 1);
+			*vec_push(&ret, a) = CAST(i32, i + 1);
 		}
 	}
 	return ret;
@@ -56,12 +56,12 @@ src_line_map(Arena *a, Str src)
 // the `line`-th line (1-based) of `src` without its ending, empty when the source
 // has no such line: the file may have changed since the sync
 static Str
-src_line(Str src, LineVec lines, u32 line)
+src_line(Str src, LineVec lines, Size line)
 {
-	if (line == 0 || (u64)line > (u64)lines.len) {
+	if (line < 1 || line > lines.len) {
 		return (Str){0};
 	}
-	Str rest = str_shave(src, CAST(Size, lines.data[line - 1]), STR_HEAD);
+	Str rest = str_shave(src, lines.data[line - 1], STR_HEAD);
 	Str text = str_chop(rest, '\n', 0x0).head;
 	if (str_match(text, S("\r"), STR_TAIL)) {
 		text.len--;
@@ -179,7 +179,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 	OsFile src = {0};
 	LineVec lines = {0};
 	if (mode == LOOKUP_CLI) {
-		src = os_read_file(os, &scratch, abs);
+		src = read_source_file(os, &scratch, abs);
 		if (err_ok(src.err)) {
 			lines = src_line_map(&scratch, src.text);
 		}
@@ -205,7 +205,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 				continue;
 			}
 		}
-		u32 line = load_u32le(rec + 8);
+		i32 line = load_i32le(rec + 8);
 		if (mode == LOOKUP_TSV) {
 			out_str_pct(out, abs);
 			out_str(out, S("\t"));
@@ -268,10 +268,10 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, Arena *a, u8
 				continue;
 			}
 			u16 col = load_u16le(rec + 12);
-			u64 at = (u64)cli.at_col;
-			u64 beg = (u64)col;
-			if (load_u32le(rec + 8) == cli.at_line && beg <= at &&
-			    at < beg + (u64)cli.name.len) {
+			Size at = cli.at_col;
+			Size beg = col;
+			if (CAST(Size, load_i32le(rec + 8)) == cli.at_line && beg <= at &&
+			    at < beg + cli.name.len) {
 				if (rec[14] == PK_FIELD && rec[15] != PA_DEF) {
 					return ret; // a field use: name-wide, as today
 				}

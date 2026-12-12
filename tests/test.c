@@ -77,7 +77,7 @@ fake_feed(Os *os, Str s)
 }
 
 static void
-fake_watch_push(Os *os, Str path, u32 flags)
+fake_watch_push(Os *os, Str path, i32 flags)
 {
 	ASSERT(os->qlen < ARRLEN(os->queue));
 	os->queue[os->qlen++] = (WatchEvent){ .path = path, .flags = flags };
@@ -131,6 +131,11 @@ os_read_file(Os *os, Arena *a, Str path)
 	}
 	if (e->kind != OS_FILE) {
 		return (OsFile){ .err = err_fail(S("not a regular file")) };
+	}
+	if (e->text.len > MAXOF(i32)) {
+		// header-only oversize entry: hand the claiming header back uncopied,
+		// so the caller rejects on length without a 2 GiB copy happening here
+		return (OsFile){ .text = e->text };
 	}
 	if (e->fail_read) {
 		return (OsFile){ .err = err_fail(S("fake: read failed")) };
@@ -770,7 +775,7 @@ test_sort(Arena *a)
 
 	RecBag rb2 = {0};
 	for (Size i = 0; i < 100; ++i) {
-		*bag_push(&rb2, a) = (Rec){ CAST(i32, 100 - i), -1, (u32)(100 - i), (u16)i, 1, 0 };
+		*bag_push(&rb2, a) = (Rec){ CAST(i32, 100 - i), -1, CAST(i32, 100 - i), (u16)i, 1, 0 };
 	}
 	sort_rec(&rb2);
 	for (Size i = 1; i < rb2.len; ++i) {
@@ -826,18 +831,18 @@ test_segment(Arena *a)
 	CHECK(load_i32le(bytes.s + offs_off + 0) == 0);
 	CHECK(load_i32le(bytes.s + offs_off + 4) == 4);
 
-	// records are {i32 name, i32 scope, u32 line, u16 col, u8 kind, u8 attr}:
+	// records are {i32 name, i32 scope, i32 line, u16 col, u8 kind, u8 attr}:
 	// sorted by name, scope offsets converted like name offsets, -1 kept
 	Size recs_off = offs_off + 2 * SIZEOF(i32);
 	CHECK(load_i32le(bytes.s + recs_off + 0) == 0);       // bar
 	CHECK(load_i32le(bytes.s + recs_off + 4) == -1);      // no scope
 	CHECK(load_i32le(bytes.s + recs_off + 16 + 0) == 4);  // foo
 	CHECK(load_i32le(bytes.s + recs_off + 16 + 4) == 4);  // scoped to foo
-	CHECK(load_u32le(bytes.s + recs_off + 16 + 8) == 5);
+	CHECK(load_i32le(bytes.s + recs_off + 16 + 8) == 5);
 	CHECK(load_u16le(bytes.s + recs_off + 16 + 12) == 3);
 	CHECK(load_i32le(bytes.s + recs_off + 32 + 0) == 4);  // foo
 	CHECK(load_i32le(bytes.s + recs_off + 32 + 4) == 0);  // scoped to bar
-	CHECK(load_u32le(bytes.s + recs_off + 32 + 8) == 30);
+	CHECK(load_i32le(bytes.s + recs_off + 32 + 8) == 30);
 	CHECK(segment_data_ok(bytes, h));
 	// a scope offset outside the blob is damage segment_data_ok rejects
 	os.seg[recs_off + 4] = 0xfe; os.seg[recs_off + 5] = 0xff;
@@ -864,7 +869,7 @@ test_segment(Arena *a)
 }
 
 static bool
-parsed_find(Parsed p, Str name, u8 kind, u8 attr, u32 *line, u16 *col)
+parsed_find(Parsed p, Str name, u8 kind, u8 attr, i32 *line, u16 *col)
 {
 	for (Size i = 0; i < p.recs.len; ++i) {
 		Rec r = *bag_at(&p.recs, i);
@@ -1055,7 +1060,7 @@ test_parse_c(Arena *a)
 	s = *a;
 	{
 		Parsed p = parse_source(langs, &s, S("pos.c"), S("int a;\nint b;\n"));
-		u32 line = 0;
+		i32 line = 0;
 		u16 col = 0;
 		CHECK(parsed_find(p, S("b"), PK_VAR, PA_DEF, &line, &col));
 		CHECK(line == 2 && col == 5);
@@ -1080,7 +1085,7 @@ test_parse_c(Arena *a)
 			"namespace outer { namespace inner { int free_fn(int x) { return x; } } }\n"
 			"int caller(void) { outer::inner::free_fn(1); Widget w; w.draw(2); return 0; }\n"));
 		CHECK(parsed_names_ok(p));
-		u32 line = 0, line2 = 0;
+		i32 line = 0, line2 = 0;
 		u16 col = 0, col2 = 0;
 		CHECK(parsed_find(p, S("draw"), PK_FUNC, PA_DEF, &line, &col));
 		CHECK(parsed_find(p, S("Widget::draw"), PK_FUNC, PA_DEF, &line2, &col2));
@@ -1176,7 +1181,7 @@ test_parse_c(Arena *a)
 	// parameters themselves are not recorded, their uses still are
 	s = *a;
 	{
-		u32 line = 0;
+		i32 line = 0;
 		u16 col = 0;
 		Parsed p = parse_source(langs, &s, S("box.cpp"), S(
 			"template <typename T> class Box { public: T get(); T val_; };\n"));
@@ -1204,14 +1209,14 @@ test_parse_c(Arena *a)
 		StrVec c_files = {0};
 		*vec_push(&c_files, &ia) = S("x.c");
 		InitLangsRes ires = parse_init_langs(&os, &ia, c_files, init_langs);
-		CHECK((ires.loaded & ((u32)1 << LANG_C)) != 0);
+		CHECK((ires.loaded & ((i32)1 << LANG_C)) != 0);
 		CHECK(init_langs[LANG_C] != NULL && init_langs[LANG_CPP] == NULL);
 
 		GrammarFn *cc_langs[LANG_COUNT] = {0};
 		StrVec cc_files = {0};
 		*vec_push(&cc_files, &ia) = S("x.cc");
 		ires = parse_init_langs(&os, &ia, cc_files, cc_langs);
-		CHECK((ires.loaded & ((u32)1 << LANG_CPP)) != 0);
+		CHECK((ires.loaded & ((i32)1 << LANG_CPP)) != 0);
 		CHECK(cc_langs[LANG_C] == NULL && cc_langs[LANG_CPP] != NULL);
 
 		// one language missing: the other still loads
@@ -1221,8 +1226,8 @@ test_parse_c(Arena *a)
 		os.fail_cpp_grammar = true;
 		GrammarFn *mix_langs[LANG_COUNT] = {0};
 		ires = parse_init_langs(&os, &ia, both_files, mix_langs);
-		CHECK((ires.loaded & ((u32)1 << LANG_C)) != 0);
-		CHECK((ires.loaded & ((u32)1 << LANG_CPP)) == 0);
+		CHECK((ires.loaded & ((i32)1 << LANG_C)) != 0);
+		CHECK((ires.loaded & ((i32)1 << LANG_CPP)) == 0);
 		CHECK(mix_langs[LANG_C] != NULL && mix_langs[LANG_CPP] == NULL);
 		CHECK(!err_ok(ires.err[LANG_CPP]));
 		ires = parse_init_langs(&os, &ia, cc_files, mix_langs);
@@ -1245,6 +1250,27 @@ test_parse_c(Arena *a)
 		CHECK(null_langs[LANG_C] == NULL);
 		os.null_grammar = false;
 	}
+}
+
+static void
+test_read_source_file(Arena scratch)
+{
+	Os os = {0};
+	// the header claims a size past the i32 bound over a tiny buffer: the
+	// fake read hands it back uncopied, and the length check must reject
+	// it (and rewind the arena) rather than keep the text
+	fake_add(&os, S("/p/huge.c"), (Str){ (u8 *)"x", CAST(Size, MAXOF(i32)) + 1 }, OS_FILE);
+	OsFile f = read_source_file(&os, &scratch, S("/p/huge.c"));
+	CHECK(!err_ok(f.err));
+	CHECK(str_eq(f.err.text, S("file too large")));
+	// a read error propagates unchanged: the sync worker branches on it
+	f = read_source_file(&os, &scratch, S("/p/missing.c"));
+	CHECK(f.err.code == OS_ERR_MISSING);
+	// a directory is rejected by the read's kind check
+	fake_add(&os, S("/p/dir.c"), S(""), OS_DIR);
+	f = read_source_file(&os, &scratch, S("/p/dir.c"));
+	CHECK(!err_ok(f.err));
+	CHECK(str_eq(f.err.text, S("not a regular file")));
 }
 
 static u8 *fake_perm_front;
@@ -1719,6 +1745,8 @@ main(void)
 	test_segment(&a);
 	a = fresh_arena();
 	test_parse_c(&a);
+	a = fresh_arena();
+	test_read_source_file(a);
 	a = fresh_arena();
 	test_parallel();
 	return test_result("test");

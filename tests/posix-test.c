@@ -1164,7 +1164,7 @@ test_watch_os(Os *os)
 	CHECK(err_ok(os_watch_remove(os, w.watch, dir, perm)));
 	CHECK(err_ok(os_watch_close(os, w.watch)));
 
-	// an overflow event arrives with wd -1, which no u32->i32 CAST may
+	// an overflow event arrives with wd -1, which no CAST to i32 may
 	// touch: feed the raw bytes a full queue would produce and expect
 	// one WATCH_OVERFLOW event, not a trap
 	OsWatcher w2 = os_watch_open(os, &perm);
@@ -1176,7 +1176,7 @@ test_watch_os(Os *os)
 	for (Size i = 0; i < 4; ++i) {
 		st2->pend[i] = 0xFF; // wd -1 in little-endian
 	}
-	u32 omask = IN_Q_OVERFLOW;
+	i32 omask = IN_Q_OVERFLOW;
 	for (Size i = 0; i < 4; ++i) {
 		st2->pend[4 + i] = CAST(u8, (omask >> (8 * i)) & 0xFF);
 	}
@@ -1383,6 +1383,7 @@ main(void)
 	Str missing = under(&a, "missing/child");
 	Str fifo = under(&a, "dir/fifo");
 	Str big = under(&a, "dir/big");
+	Str huge_src = under(&a, "dir/huge-src");
 
 	// mkdir creates, is idempotent, and stat sees a directory
 	OsError r = os_mkdir(&os, dir, a);
@@ -1472,6 +1473,15 @@ main(void)
 	OsFile huge = os_read_file(&os, &small, big);
 	CHECK(!err_ok(huge.err));
 	CHECK(huge.err.text.len > 0);
+
+	// a source past the i32 bound is rejected with "file too large"
+	OsFd hb = os_create(&os, huge_src, a);
+	CHECK(err_ok(hb.err));
+	CHECK(ftruncate(CAST(int, hb.fd), CAST(off_t, MAXOF(i32)) + 1) == 0);
+	CHECK(err_ok(os_close(&os, hb.fd)));
+	OsFile too_big = read_source_file(&os, &small, huge_src);
+	CHECK(!err_ok(too_big.err));
+	CHECK(str_eq(too_big.err.text, S("file too large")));
 
 	// no-follow sees the link itself; FOLLOW sees its regular-file target
 	CHECK(symlink("empty", cstr(link)) == 0);
@@ -1602,6 +1612,7 @@ main(void)
 	// clean up what the cases made, then the directory itself
 	os_unlink(&os, empty, a);
 	os_unlink(&os, big, a);
+	os_unlink(&os, huge_src, a);
 	os_unlink(&os, fifo, a);
 	os_unlink(&os, link, a);
 	rmdir(cstr(subdir));

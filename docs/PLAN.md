@@ -127,14 +127,14 @@ file itself.
 
 ### Segment format
 
-An 80-byte header — magic `DXTRDEV1`, format version (u32, `SEG_FORMAT=3`),
-codec (u32, 0 = none), then i64 lengths/counts: root-relative path length,
+An 80-byte header — magic `DXTRDEV1`, format version (i32, `SEG_FORMAT=3`),
+codec (i32, 0 = none), then i64 lengths/counts: root-relative path length,
 name count, record count, name-blob size, source size, source mtime in ns,
 and u64 source-content hash and path hash — then the root-relative path, the
 name blob (NUL-terminated names), one i32 offset per name, and fixed 16-byte
-records `{i32 name offset, i32 scope offset (-1 = none), u32 line, u16 col,
-u8 kind, u8 attr}`. The header keeps the path so a hash collision can be
-detected.
+records `{i32 name offset, i32 scope offset (-1 = none), i32 line, u16 col,
+u8 kind, u8 attr}`. The wire layout is unchanged, so there is no format
+bump. The header keeps the path so a hash collision can be detected.
 
 The per-name offsets are i32, which bounds one file's name blob at 2 GiB; a
 file that ever breaks that is reported and skipped, and the refresh then

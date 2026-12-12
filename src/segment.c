@@ -1,12 +1,13 @@
 // on-disk index segment format (included by dexter.c)
 
 // index record: sorted here, laid out by the segment format
-// 16 bytes on disk: an i32 name offset, an i32 scope offset (-1 for none), u32
+// 16 bytes on disk: an i32 name offset, an i32 scope offset (-1 for none), i32
 // line, u16 col and the two one-byte role fields (kind, attr)
+// col stays u16: packed record field, clamped at emit (the clamp is the contract)
 typedef struct {
 	i32 name;  // name index while building, name-blob offset on disk
 	i32 scope; // name index while building, name-blob offset on disk, -1 = none
-	u32 line;
+	i32 line;
 	u16 col;
 	u8  kind;
 	u8  attr;
@@ -18,8 +19,8 @@ typedef struct { BAG(Rec); } RecBag;
 // sorting by text can still remap records to their unique rank
 typedef struct {
 	u8 *s;
-	u32 len;
-	u32 orig;
+	i32 len;
+	i32 orig;
 } NameEnt;
 
 typedef struct { BAG(NameEnt); } NameBag;
@@ -40,7 +41,7 @@ typedef struct {
 typedef struct {
 	bool ok;
 	Str  path;
-	u32  format;
+	i32  format;
 	i64  name_count;
 	i64  names_bytes;
 	i64  rec_count;
@@ -102,8 +103,8 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 
 	Out *out = out_create(&scratch, os, fd, 1 << 14);
 	out_str(out, S("DXTRDEV1"));
-	out_u32le(out, SEG_FORMAT);
-	out_u32le(out, SEG_CODEC);
+	out_i32le(out, SEG_FORMAT);
+	out_i32le(out, SEG_CODEC);
 	out_i64le(out, meta.path.len);
 	out_i64le(out, parsed.names.len);
 	out_i64le(out, parsed.recs.len);
@@ -125,7 +126,7 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 		Rec *r = bag_at(&parsed.recs, i);
 		out_i32le(out, r->name);
 		out_i32le(out, r->scope);
-		out_u32le(out, r->line);
+		out_i32le(out, r->line);
 		out_u16le(out, r->col);
 		{
 			u8 b[2];
@@ -152,8 +153,8 @@ segment_head(Str bytes)
 		return ret;
 	}
 	const u8 *p = bytes.s;
-	u32 format = load_u32le(p + 8);
-	u32 codec = load_u32le(p + 12);
+	i32 format = load_i32le(p + 8);
+	i32 codec = load_i32le(p + 12);
 	i64 path_len = load_i64le(p + 16);
 	i64 name_count = load_i64le(p + 24);
 	i64 rec_count = load_i64le(p + 32);

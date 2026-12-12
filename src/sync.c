@@ -650,7 +650,7 @@ sync_worker(Worker *ws)
 			continue;
 		}
 		Str abs = path_join(&tmp, job->root, rel);
-		OsFile src = os_read_file(job->os, &tmp, abs);
+		OsFile src = read_source_file(job->os, &tmp, abs);
 		if (!err_ok(src.err)) {
 			if (src.err.code == OS_ERR_MISSING) {
 				OsError rm = os_unlink(job->os, seg_path, tmp);
@@ -812,7 +812,7 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 			tab->langs = arena_array_zero(keep, GrammarFn *, LANG_COUNT);
 		}
 		langs = tab->langs;
-		for (u32 lang = 0; lang < LANG_COUNT; ++lang) {
+		for (Size lang = 0; lang < LANG_COUNT; ++lang) {
 			langs[lang] = NULL; // parse_init_langs fills only loaded slots
 		}
 		files = tab->files;
@@ -823,11 +823,11 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 		stats = NULL; // allocated below, as before
 	}
 	InitLangsRes init = parse_init_langs(os, &scratch, files, langs);
-	u32 needed = 0;
+	i32 needed = 0;
 	for (Size i = 0; i < files.len; ++i) {
 		u8 lang = lang_of(files.data[i]);
 		if (lang != LANG_NONE) {
-			needed |= (u32)1 << lang;
+			needed |= (i32)1 << lang;
 		}
 	}
 	// a missing grammar skips its language loudly: its files drop out of
@@ -835,8 +835,8 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 	// answers survive; only a tree with no grammar at all is fatal
 	Str first_lib = {0};
 	Str first_err = {0};
-	for (u32 lang = LANG_C; lang < LANG_COUNT; ++lang) {
-		u32 bit = (u32)1 << lang;
+	for (Size lang = LANG_C; lang < LANG_COUNT; ++lang) {
+		i32 bit = (i32)1 << lang;
 		if ((needed & bit) == 0 || (init.loaded & bit) != 0) {
 			continue;
 		}

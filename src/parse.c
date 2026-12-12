@@ -47,7 +47,7 @@ typedef struct {
 	i32     last_scope_idx;
 } ParseCtx;
 
-typedef struct { u32 loaded; OsError err[LANG_COUNT]; } InitLangsRes;
+typedef struct { i32 loaded; OsError err[LANG_COUNT]; } InitLangsRes;
 
 static u8     lang_of(Str rel);
 static Str    node_span(Str src, TSNode n);
@@ -100,16 +100,16 @@ lang_of(Str rel)
 static Str
 node_span(Str src, TSNode n)
 {
-	u32 beg = ts_node_start_byte(n);
-	u32 end = ts_node_end_byte(n);
+	Size beg = CAST(Size, ts_node_start_byte(n));
+	Size end = CAST(Size, ts_node_end_byte(n));
 	if (end < beg) {
 		return (Str){0};
 	}
-	Size len = CAST(Size, end - beg);
-	if ((Size)beg + len > src.len) {
+	Size len = end - beg;
+	if (beg + len > src.len) {
 		return (Str){0};
 	}
-	return str_grab(str_shave(src, CAST(Size, beg), STR_HEAD), len, STR_HEAD);
+	return str_grab(str_shave(src, beg, STR_HEAD), len, STR_HEAD);
 }
 
 static bool
@@ -135,9 +135,9 @@ node_has_error(TSNode n)
 	if (type_is(n, S("ERROR"))) {
 		return true;
 	}
-	u32 count = ts_node_named_child_count(n);
-	for (u32 i = 0; i < count; ++i) {
-		if (node_has_error(ts_node_named_child(n, i))) {
+	Size count = CAST(Size, ts_node_named_child_count(n));
+	for (Size i = 0; i < count; ++i) {
+		if (node_has_error(ts_node_named_child(n, CAST(u32, i)))) {
 			return true;
 		}
 	}
@@ -316,7 +316,7 @@ emit_named(ParseCtx *c, Str name, TSNode colnode, u8 kind, u8 attr, Str scope)
 	}
 	TSPoint p = ts_node_start_point(colnode);
 	i32 idx = CAST(i32, c->names.len);
-	NameEnt ne = { name.s, CAST(u32, name.len), CAST(u32, idx) };
+	NameEnt ne = { name.s, CAST(i32, name.len), idx };
 	*bag_push(&c->names, c->a) = ne;
 	i32 sidx = -1;
 	if (scope.s != NULL && scope.len > 0) {
@@ -324,7 +324,7 @@ emit_named(ParseCtx *c, Str name, TSNode colnode, u8 kind, u8 attr, Str scope)
 			sidx = c->last_scope_idx;
 		} else {
 			sidx = CAST(i32, c->names.len);
-			NameEnt se = { scope.s, CAST(u32, scope.len), CAST(u32, sidx) };
+			NameEnt se = { scope.s, CAST(i32, scope.len), sidx };
 			*bag_push(&c->names, c->a) = se;
 			c->last_scope = scope;
 			c->last_scope_idx = sidx;
@@ -333,7 +333,7 @@ emit_named(ParseCtx *c, Str name, TSNode colnode, u8 kind, u8 attr, Str scope)
 	Rec *r = bag_push(&c->recs, c->a);
 	r->name = idx;
 	r->scope = sidx;
-	r->line = CAST(u32, p.row + 1); // tree-sitter points are 0-based
+	r->line = CAST(i32, CAST(Size, p.row) + 1); // tree-sitter points are 0-based
 	r->col = CAST(u16, MIN((u64)p.column + 1, (u64)MAXOF(u16)));
 	r->kind = kind;
 	r->attr = attr;
@@ -374,9 +374,9 @@ emit_both(ParseCtx *c, TSNode tail, TSNode qual, u8 kind, u8 attr, Str scope)
 static void
 walk_children(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 {
-	u32 count = ts_node_named_child_count(n);
-	for (u32 i = 0; i < count; ++i) {
-		walk(c, ts_node_named_child(n, i), skip, scope);
+	Size count = CAST(Size, ts_node_named_child_count(n));
+	for (Size i = 0; i < count; ++i) {
+		walk(c, ts_node_named_child(n, CAST(u32, i)), skip, scope);
 	}
 }
 
@@ -392,9 +392,9 @@ walk_targs(ParseCtx *c, TSNode n, Str scope)
 		walk_children(c, n, (TSNode){0}, scope);
 		return;
 	}
-	u32 count = ts_node_named_child_count(n);
-	for (u32 i = 0; i < count; ++i) {
-		walk_targs(c, ts_node_named_child(n, i), scope);
+	Size count = CAST(Size, ts_node_named_child_count(n));
+	for (Size i = 0; i < count; ++i) {
+		walk_targs(c, ts_node_named_child(n, CAST(u32, i)), scope);
 	}
 }
 
@@ -452,9 +452,9 @@ handle_assign(ParseCtx *c, TSNode n, Str scope)
 static bool
 declaration_extern(ParseCtx *c, TSNode n)
 {
-	u32 count = ts_node_child_count(n);
-	for (u32 i = 0; i < count; ++i) {
-		TSNode ch = ts_node_child(n, i);
+	Size count = CAST(Size, ts_node_child_count(n));
+	for (Size i = 0; i < count; ++i) {
+		TSNode ch = ts_node_child(n, CAST(u32, i));
 		if (type_is(ch, S("storage_class_specifier")) &&
 		    str_eq(node_span(c->src, ch), S("extern"))) {
 			return true;
@@ -488,9 +488,9 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 		// the return type is written at file scope; only the declarator and
 		// body belong to the function
 		TSNode ty = field(n, S("type"));
-		u32 count = ts_node_named_child_count(n);
-		for (u32 i = 0; i < count; ++i) {
-			TSNode ch = ts_node_named_child(n, i);
+		Size count = CAST(Size, ts_node_named_child_count(n));
+		for (Size i = 0; i < count; ++i) {
+			TSNode ch = ts_node_named_child(n, CAST(u32, i));
 			walk(c, ch, name, ch.id == ty.id ? scope : fname);
 		}
 		return;
@@ -499,10 +499,10 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 		// every declarator declares something; a function declarator without a
 		// body is a prototype, and an extern variable is a declaration too
 		bool ext = declaration_extern(c, n);
-		u32 count = ts_node_child_count(n);
-		for (u32 i = 0; i < count; ++i) {
-			TSNode ch = ts_node_child(n, i);
-			const char *fname = ts_node_field_name_for_child(n, i);
+		Size count = CAST(Size, ts_node_child_count(n));
+		for (Size i = 0; i < count; ++i) {
+			TSNode ch = ts_node_child(n, CAST(u32, i));
+			const char *fname = ts_node_field_name_for_child(n, CAST(u32, i));
 			if (fname != NULL && str_eq(str_from_cstr(fname), S("declarator"))) {
 				if (type_is(ch, S("operator_cast"))) {
 					emit_named(c, operator_cast_name(c, ch), ch,
@@ -549,9 +549,9 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 			 type_is(ty, S("union_specifier")) ||
 			 type_is(ty, S("class_specifier"))) &&
 			ts_node_is_null(field(ty, S("name")));
-		u32 count = ts_node_named_child_count(n);
-		for (u32 i = 0; i < count; ++i) {
-			TSNode ch = ts_node_named_child(n, i);
+		Size count = CAST(Size, ts_node_named_child_count(n));
+		for (Size i = 0; i < count; ++i) {
+			TSNode ch = ts_node_named_child(n, CAST(u32, i));
 			if (anon && ch.id == ty.id) {
 				walk_children(c, ch, (TSNode){0}, tname);
 			} else {
@@ -744,7 +744,7 @@ parse_init_langs(Os *os, Arena *a, StrVec files, GrammarFn **langs)
 		}
 		ts_parser_delete(probe);
 		langs[lang] = fn;
-		ret.loaded |= (u32)1 << lang;
+		ret.loaded |= (i32)1 << lang;
 	}
 	return ret;
 }
@@ -753,6 +753,8 @@ static Parsed
 parse_source(GrammarFn *langs[], Arena *a, Str rel, Str src)
 {
 	Parsed none = {0};
+	// callers bound src via read_source_file; the i32 offsets/lines below need it
+	ASSERT(src.len <= MAXOF(i32));
 	// an unspoken language, or one whose grammar failed to load, indexes empty
 	u8 lang = lang_of(rel);
 	if (lang == LANG_NONE || langs[lang] == NULL) {
