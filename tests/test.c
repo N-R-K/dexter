@@ -46,6 +46,9 @@ struct Os {
 	bool       fail_cpp_grammar;
 	bool       null_grammar;
 	bool       watch_fail;
+	Size       lock_calls;
+	Size       fail_lock_at; // the lock call that fails (counted from 1); 0 = never
+	bool       hold_watch;   // the next os_watch_drain returns empty once, events stay queued
 	Str        spawn_out; // canned os_spawn stdout; absent (`s == NULL`) fails the spawn
 	FakeEnt    ents[64];
 	Size       nents;
@@ -288,7 +291,11 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 static OsLock
 os_lock(Os *os, Str path, Arena scratch)
 {
-	UNUSED(os); UNUSED(path); UNUSED(scratch);
+	UNUSED(path); UNUSED(scratch);
+	++os->lock_calls;
+	if (os->fail_lock_at != 0 && os->lock_calls == os->fail_lock_at) {
+		return (OsLock){ .err = err_fail(S("fake: lock failed")) };
+	}
 	return (OsLock){ .fd = 8 };
 }
 
@@ -402,6 +409,10 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 	OsWatchEvents ret = {0};
 	if (watch != FAKE_WATCH) {
 		ret.err = err_fail(S("fake: watcher is closed"));
+		return ret;
+	}
+	if (os->hold_watch) {
+		os->hold_watch = false;
 		return ret;
 	}
 	Size n = os->qlen < max ? os->qlen : max;
@@ -1732,6 +1743,38 @@ test_session_stat_restore(Arena scratch)
 	check_str(captured1(&os), S(".\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 }
 
+// a dirty refresh that cannot prepare/lock the index must fail the
+// request ("refresh failed"), not answer from the stale segment: the
+// CHANGED event is held past the startup drain so it lands on the
+// query, and the lock armed to fail is that query's dirty lock (the
+// startup full refresh locks once first)
+static void
+test_session_lock_fail(Arena scratch)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	session_fixture_init(&os, scratch, S("files=1 indexed=1"));
+
+	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
+	CHECK(a_ent != NULL);
+	a_ent->text = S("int beta; \n"); // same size and stat: startup skips it
+	os.hold_watch = true;
+	os.fail_lock_at = os.lock_calls + 2;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S("!\trefresh failed\n.\terror\n"));
+
+	// clearing the failure and re-queueing the event (the failed
+	// attempt consumed it) indexes beta at the next startup drain
+	os.fail_lock_at = 0;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, scratch) == 0);
+	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+}
+
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
 // admit two workers, without paying to fill the pages
 static u8 big_mem[384 << 20];
@@ -1810,6 +1853,8 @@ main(void)
 	test_session_drain(a);
 	a = fresh_arena();
 	test_session_stat_restore(a);
+	a = fresh_arena();
+	test_session_lock_fail(a);
 	a = fresh_arena();
 	test_usage(&a);
 	a = fresh_arena();

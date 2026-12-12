@@ -240,7 +240,7 @@ session_drain_classify(Session *s, Os *os, AppCtx *ctx, Arena *req)
 	return res;
 }
 
-static void
+static bool
 session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del, Arena *req)
 {
 	Out *err = ctx->err;
@@ -248,11 +248,11 @@ session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del
 	OsLock lock = sync_lock_index(os, s->index, err, lc);
 	if (!err_ok(lock.err)) {
 		out_flush(err);
-		return;
+		return false;
 	}
 	UNUSED(sync_refresh_dirty(os, ctx, s->root, s->index, s->seg_dir, &s->tab, &s->perm, dirty, del, req, true));
 	Out log = out_silent();
-	UNUSED(sync_finish(os, lock.fd, 0, &log, err));
+	return sync_finish(os, lock.fd, 0, &log, err) == 0;
 }
 
 static int
@@ -263,7 +263,8 @@ session_full_refresh(Session *s, Os *os, AppCtx *ctx, DiscoverIn pre, Arena scra
 }
 
 // drain pending watch events and refresh what they prove changed.
-// returns nonzero only when a full refresh failed
+// returns nonzero when a full refresh failed, or the dirty path failed
+// to prepare/lock the index (per-file worker errors stay stderr-only)
 static int
 session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 {
@@ -279,7 +280,9 @@ session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 	if (force_full || !was_watching || cr.overflow) {
 		rc = session_full_refresh(s, os, ctx, (DiscoverIn){0}, *req);
 	} else if (cr.dirty.len > 0 || cr.del.len > 0) {
-		session_locked_dirty(s, os, ctx, &cr.dirty, &cr.del, req);
+		if (!session_locked_dirty(s, os, ctx, &cr.dirty, &cr.del, req)) {
+			rc = 1;
+		}
 	}
 	ctx->perm = s->perm; // keep the context's view of the retained front current
 	return rc;
@@ -484,7 +487,10 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	}
 	{
 		Arena req = work0;
-		UNUSED(session_apply(s, os, ctx, &req, false));
+		if (session_apply(s, os, ctx, &req, false) != 0) {
+			out_flush(err);
+			return 1;
+		}
 	}
 
 	for (;;) {
