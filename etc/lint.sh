@@ -67,6 +67,10 @@ function settled(   name) {
 	if (t ~ /(^|[^A-Za-z0-9_])Arena[ \t]+a([^A-Za-z0-9_]|$)/) {
 		report(line, "an Arena named `a`: `a` is the permanent arena, a scratch copy is `scratch`")
 	}
+	# `.s[` reaches past the str_* helpers (and their asserts) to the bytes
+	if (t ~ /\.s[ \t]*\[|->s[ \t]*\[/) {
+		report(line, "direct `Str` indexing: nrk-style violation. use `str_` helpers, adding one if needed.")
+	}
 	if (depth > 0) {
 		sig = sig " " t
 		depth += parens(t)
