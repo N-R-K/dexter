@@ -29,6 +29,17 @@ typedef struct {
 	bool   overflow;
 } ClassRes;
 
+typedef struct {
+	Str  rel;
+	bool is_root;
+	bool ok; // false when the path is outside the root
+} SessionRel;
+
+static void       session_watch_dirs(Session *s, Os *os, AppCtx *ctx, StrVec *dirs, Arena scratch);
+static void       session_watch_files(Session *s, Os *os, AppCtx *ctx, StrVec *files, Str lo, bool seed, Arena scratch);
+static SessionRel session_rel(Str root, Str abs);
+static void       session_classify_new_dir(Session *s, Os *os, AppCtx *ctx, Str rel, Arena *req, ClassRes *res);
+
 static void
 session_warn_watch(Session *s, AppCtx *ctx, OsError e)
 {
@@ -93,12 +104,12 @@ session_collect_dirs(StrVec *dirs, Arena *a, StrVec *files, Str lo)
 }
 
 // watch every collected dir (the empty entry and "." name the root
-// itself); `a` is the caller's scratch, copied fresh per iteration
+// itself); `scratch` is the caller's, copied fresh per iteration
 static void
-session_watch_dirs(Session *s, Os *os, AppCtx *ctx, StrVec *dirs, Arena *a)
+session_watch_dirs(Session *s, Os *os, AppCtx *ctx, StrVec *dirs, Arena scratch)
 {
 	for (Size k = 0; k < dirs->len && s->watching; ++k) {
-		Arena tmp = *a;
+		Arena tmp = scratch;
 		Str abs = dirs->data[k].len == 0 || str_eq(dirs->data[k], S("."))
 			? s->root : path_join(&tmp, s->root, dirs->data[k]);
 		OsError err = os_watch_add(os, s->watch, abs, &s->perm);
@@ -106,6 +117,82 @@ session_watch_dirs(Session *s, Os *os, AppCtx *ctx, StrVec *dirs, Arena *a)
 			session_warn_watch(s, ctx, err);
 		}
 	}
+}
+
+// watch `lo` (when `seed`) and every ancestor dir of `files` down to
+// `lo`: the one collect+sortuniq+watch sequence, shared by startup
+// registration and new-directory classification (`lo` itself covers
+// the root at startup and a source-less new dir; `scratch` is
+// discarded on return)
+static void
+session_watch_files(Session *s, Os *os, AppCtx *ctx, StrVec *files, Str lo, bool seed, Arena scratch)
+{
+	StrVec dirs = {0};
+	if (seed) {
+		*vec_push(&dirs, &scratch) = lo;
+	}
+	session_collect_dirs(&dirs, &scratch, files, lo);
+	dirs.len = strs_sortuniq(dirs.data, dirs.len);
+	session_watch_dirs(s, os, ctx, &dirs, scratch);
+}
+
+// an event path against the root: `ok` false means outside it (a watched
+// dir moved away); the root itself is `is_root` with an empty rel
+static SessionRel
+session_rel(Str root, Str abs)
+{
+	SessionRel r = {0};
+	r.is_root = str_eq(abs, root);
+	if (r.is_root) {
+		r.ok = true;
+		return r;
+	}
+	if (!str_match(abs, root, STR_HEAD)
+		|| abs.len <= root.len + 1
+		|| abs.s[root.len] != '/') {
+		return r;
+	}
+	r.rel = str_shave(abs, root.len + 1, STR_HEAD);
+	r.ok = true;
+	return r;
+}
+
+// a created/moved-to directory: watch it, scan it for source files the
+// table lacks (in a git repo the scan is a whole-repo listing diffed
+// against the table, so ignored files never sneak in), and watch every
+// dir on the way to a scanned source, parents first. `req` is the
+// caller's arena: the found strings the dirty set points into live there
+static void
+session_classify_new_dir(Session *s, Os *os, AppCtx *ctx, Str rel, Arena *req, ClassRes *res)
+{
+	StrVec found = {0};
+	// watch before scanning, so creates during the scan queue; the
+	// empty `found` watches only `rel` itself
+	session_watch_files(s, os, ctx, &found, rel, true, *req);
+	bool scanned;
+	if (s->tab.git) {
+		scanned = git_list(os, req, s->root, &found);
+	} else {
+		OsError we = walk_list(os, req, s->root, rel, &found);
+		if (!err_ok(we)) {
+			out_strv(ctx->err, S("dexter: session: cannot scan new directory: "),
+				we.text, S("\n"));
+			out_flush(ctx->err);
+		}
+		scanned = err_ok(we);
+	}
+	if (!scanned) {
+		return;
+	}
+	for (Size k = 0; k < found.len; ++k) {
+		if (filetab_find(&s->tab, found.data[k]) < 0) {
+			*vec_push(&res->dirty, req) = found.data[k];
+		}
+	}
+	// watch every dir on the way to a scanned source, parents first: the
+	// pre-scan watch above covers only the new dir itself, so creates in
+	// subdirs would go unseen
+	session_watch_files(s, os, ctx, &found, rel, false, *req);
 }
 
 // fold one batch of drained events into the dirty/delete sets. rename
@@ -121,26 +208,21 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 			res->overflow = true;
 			continue;
 		}
-		Str abs = ev->path;
-		bool is_root = str_eq(abs, s->root);
-		Str rel = {0};
-		if (!is_root) {
-			if (!str_match(abs, s->root, STR_HEAD)
-				|| abs.len <= s->root.len + 1
-				|| abs.s[s->root.len] != '/') {
-				continue; // outside the root (a watched dir moved away)
-			}
-			rel = str_shave(abs, s->root.len + 1, STR_HEAD);
+		SessionRel rr = session_rel(s->root, ev->path);
+		if (!rr.ok) {
+			continue; // outside the root (a watched dir moved away)
 		}
+		Str rel = rr.rel;
+		bool is_root = rr.is_root;
 		if (is_root && (ev->flags & (WATCH_DELETED | WATCH_MOVED_FROM))) {
-			UNUSED(os_watch_remove(os, s->watch, abs, *req));
+			UNUSED(os_watch_remove(os, s->watch, ev->path, *req));
 			res->overflow = true; // fall back to stat refreshes, never stale answers
 			session_warn_watch(s, ctx, err_fail(S("root directory removed")));
 			continue;
 		}
 		if (ev->flags & WATCH_ISDIR) {
 			if (ev->flags & (WATCH_DELETED | WATCH_MOVED_FROM)) {
-				UNUSED(os_watch_remove(os, s->watch, abs, *req));
+				UNUSED(os_watch_remove(os, s->watch, ev->path, *req));
 				if (!is_root) {
 					// every retained file under the dead prefix is a deletion
 					for (Size k = 0; k < s->tab.files.len; ++k) {
@@ -151,42 +233,8 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 					}
 				}
 			} else if (ev->flags & (WATCH_CREATED | WATCH_MOVED_TO)) {
-				if (is_root || has_dot_component(rel)) {
-					continue;
-				}
-				OsError e = os_watch_add(os, s->watch, abs, &s->perm);
-				if (!err_ok(e)) {
-					session_warn_watch(s, ctx, e);
-				}
-				// scan the new subtree for source files the table lacks.
-				// in a git repo the scan is a whole-repo listing diffed
-				// against the table, so ignored files never sneak in
-				StrVec found = {0};
-				bool scanned;
-				if (s->tab.git) {
-					scanned = git_list(os, req, s->root, &found);
-				} else {
-					OsError we = walk_list(os, req, s->root, rel, &found);
-					if (!err_ok(we)) {
-						out_strv(ctx->err, S("dexter: session: cannot scan new directory: "),
-							we.text, S("\n"));
-						out_flush(ctx->err);
-					}
-					scanned = err_ok(we);
-				}
-				if (scanned) {
-					for (Size k = 0; k < found.len; ++k) {
-						if (filetab_find(&s->tab, found.data[k]) < 0) {
-							*vec_push(&res->dirty, req) = found.data[k];
-						}
-					}
-					// watch every dir on the way to a scanned source,
-					// parents first: the watch above covers only the new
-					// dir itself, so creates in subdirs would go unseen
-					StrVec dirs = {0};
-					session_collect_dirs(&dirs, req, &found, rel);
-					dirs.len = strs_sortuniq(dirs.data, dirs.len);
-					session_watch_dirs(s, os, ctx, &dirs, req);
+				if (!is_root && !has_dot_component(rel)) {
+					session_classify_new_dir(s, os, ctx, rel, req, res);
 				}
 			}
 			continue;
@@ -253,21 +301,18 @@ session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 {
 	ctx->err->err = false; // a failed stderr write must not poison later requests
 	int rc = 0;
-	if (force_full || !s->watching) {
-		if (s->watching) {
-			// classification still matters: it registers watches for new
-			// directories (and drops dead ones) before the full refresh
-			ClassRes cr = session_drain_classify(s, os, ctx, req);
-			UNUSED(cr);
-		}
+	bool was_watching = s->watching;
+	ClassRes cr = {0};
+	if (was_watching) {
+		// classification still matters in every branch: it registers
+		// watches for new directories (and drops dead ones); force-full
+		// below discards its dirty/del sets but keeps those side effects
+		cr = session_drain_classify(s, os, ctx, req);
+	}
+	if (force_full || !was_watching || cr.overflow) {
 		rc = session_full_refresh(s, os, ctx, *req);
-	} else {
-		ClassRes cr = session_drain_classify(s, os, ctx, req);
-		if (cr.overflow) {
-			rc = session_full_refresh(s, os, ctx, *req);
-		} else if (cr.dirty.len > 0 || cr.del.len > 0) {
-			session_locked_dirty(s, os, ctx, &cr.dirty, &cr.del, req);
-		}
+	} else if (cr.dirty.len > 0 || cr.del.len > 0) {
+		session_locked_dirty(s, os, ctx, &cr.dirty, &cr.del, req);
 	}
 	ctx->perm = s->perm; // keep the context's view of the retained front current
 	return rc;
@@ -456,17 +501,13 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		out_flush(err);
 		return 1;
 	}
-	StrVec dirs = {0};
-	*vec_push(&dirs, &work0) = (Str){0}; // the root itself
-	session_collect_dirs(&dirs, &work0, &disc.files, (Str){0});
-	dirs.len = strs_sortuniq(dirs.data, dirs.len);
 	OsWatcher w = os_watch_open(os, &s->perm);
 	if (!err_ok(w.err)) {
 		session_warn_watch(s, ctx, w.err);
 	} else {
 		s->watch = w.watch;
 		s->watching = true;
-		session_watch_dirs(s, os, ctx, &dirs, &work0);
+		session_watch_files(s, os, ctx, &disc.files, (Str){0}, true, work0);
 	}
 
 	if (session_full_refresh(s, os, ctx, work0) != 0) {
