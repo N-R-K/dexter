@@ -264,7 +264,7 @@ session_unlink_seg(Session *s, Os *os, Out *err, Str rel, Arena scratch)
 {
 	Arena tmp = scratch;
 	Str seg = segment_path(&tmp, s->seg_dir, rel);
-	OsError rm = os_unlink(os, seg, tmp);
+	OsError rm = sync_unlink_seg(os, seg, tmp);
 	if (err_ok(rm)) {
 		return 2;
 	}
@@ -416,11 +416,8 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 	}
 	out_flush(err);
 	if (changed) {
-		Arena tmp = *req;
-		Str hl_path = path_join(&tmp, s->index, S("highlight.vim"));
-		OsError he = sync_highlight(os, hl_path, s->seg_dir, tmp);
+		OsError he = sync_maybe_highlight(os, s->index, s->seg_dir, err, *req);
 		if (!err_ok(he)) {
-			out_strv(err, S("dexter: cannot write highlight: "), he.text, S("\n"));
 			out_flush(err);
 		}
 	}
@@ -431,29 +428,21 @@ static void
 session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del, Arena *req)
 {
 	Out *err = ctx->err;
-	OsError ensure = sync_ensure(os, s->index, *req);
-	if (!err_ok(ensure)) {
-		out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
-		out_flush(err);
-		return;
-	}
 	Arena lc = *req;
-	Str lock_path = path_join(&lc, s->index, S("lock"));
-	OsLock lock = os_lock(os, lock_path, lc);
+	OsLock lock = sync_lock_index(os, s->index, err, lc);
 	if (!err_ok(lock.err)) {
-		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return;
 	}
 	UNUSED(session_refresh_dirty(s, os, ctx, dirty, del, req));
-	Out log = { .fd = -2 }; // silent: fd 1 is the protocol stream
+	Out log = out_silent(); // silent: fd 1 is the protocol stream
 	UNUSED(sync_finish(os, lock.fd, 0, &log, err));
 }
 
 static int
 session_full_refresh(Session *s, Os *os, AppCtx *ctx, Arena scratch)
 {
-	Out log = { .fd = -2 }; // refresh logging must never reach the protocol stream
+	Out log = out_silent(); // refresh logging must never reach the protocol stream
 	return sync_update(os, ctx, s->root, s->index, &log, ctx->err, &s->perm, &s->tab, scratch);
 }
 

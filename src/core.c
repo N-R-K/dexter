@@ -100,6 +100,12 @@ typedef struct {
 	bool err; // sticky: the first failed write turns every later one into a no-op (the session clears it per request)
 } Out;
 
+static Out
+out_silent(void)
+{
+	return (Out){ .fd = -2 };
+}
+
 // what the platform knows and the core needs; shiba's shape
 typedef struct {
 	Arena mem;   // the platform's block; copy it by value for scratch

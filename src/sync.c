@@ -75,6 +75,10 @@ enum { LOOKUP_CLI = 0, LOOKUP_TSV };
 enum { Q_ALL = 0xFF, Q_DEF = 1 << PA_DEF, Q_CALL = 1 << PA_CALL };
 static int lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli,
                            u8 attr_mask, int mode, Arena scratch);
+static OsLock  sync_lock_file(Os *os, Str index, Out *err, Arena scratch);
+static OsLock  sync_lock_index(Os *os, Str index, Out *err, Arena scratch);
+static OsError sync_unlink_seg(Os *os, Str seg_path, Arena scratch);
+static OsError sync_maybe_highlight(Os *os, Str index, Str seg_dir, Out *err, Arena scratch);
 
 // worker slices below this lose more to oom() than parallelism buys:
 // sqlite3.c (9.6 MB source) peaks at 27.7 MiB of worker arena
@@ -194,6 +198,29 @@ sync_ensure(Os *os, Str index, Arena scratch)
 	}
 	Str seg_dir = path_join(&scratch, index, S("seg"));
 	return os_mkdir(os, seg_dir, scratch);
+}
+
+// lock only, logging a failure
+static OsLock
+sync_lock_file(Os *os, Str index, Out *err, Arena scratch)
+{
+	Str lock_path = path_join(&scratch, index, S("lock"));
+	OsLock lock = os_lock(os, lock_path, scratch);
+	if (!err_ok(lock.err)) {
+		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
+	}
+	return lock;
+}
+
+static OsLock
+sync_lock_index(Os *os, Str index, Out *err, Arena scratch)
+{
+	OsError ensure = sync_ensure(os, index, scratch);
+	if (!err_ok(ensure)) {
+		out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
+		return (OsLock){ .err = ensure };
+	}
+	return sync_lock_file(os, index, err, scratch);
 }
 
 static FormatRes
@@ -609,6 +636,26 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 	return (OsError){0};
 }
 
+// unlink a segment; never logs, each caller keeps its own error policy
+static OsError
+sync_unlink_seg(Os *os, Str seg_path, Arena scratch)
+{
+	return os_unlink(os, seg_path, scratch);
+}
+
+// regenerate highlight.vim, logging a failure; the returned error lets the
+// caller flush (session) or count it (sync_refresh) as it did inline before
+static OsError
+sync_maybe_highlight(Os *os, Str index, Str seg_dir, Out *err, Arena scratch)
+{
+	Str hl_path = path_join(&scratch, index, S("highlight.vim"));
+	OsError he = sync_highlight(os, hl_path, seg_dir, scratch);
+	if (!err_ok(he)) {
+		out_strv(err, S("dexter: cannot write highlight: "), he.text, S("\n"));
+	}
+	return he;
+}
+
 static i32
 sync_nthreads(AppCtx *ctx)
 {
@@ -653,7 +700,7 @@ sync_worker(Worker *ws)
 		OsFile src = read_source_file(job->os, &tmp, abs);
 		if (!err_ok(src.err)) {
 			if (src.err.code == OS_ERR_MISSING) {
-				OsError rm = os_unlink(job->os, seg_path, tmp);
+				OsError rm = sync_unlink_seg(job->os, seg_path, tmp);
 				if (err_ok(rm)) {
 					oc->code = OUT_REMOVED;
 				} else if (rm.code != OS_ERR_MISSING) {
@@ -879,7 +926,7 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 		if (!err_ok(stt.err)) {
 			if (stt.err.code == OS_ERR_MISSING) {
 				Str seg_path = segment_path(&tmp, seg_dir, rel);
-				OsError rm = os_unlink(os, seg_path, tmp);
+				OsError rm = sync_unlink_seg(os, seg_path, tmp);
 				if (err_ok(rm)) {
 					oc->code = OUT_REMOVED;
 				} else if (rm.code != OS_ERR_MISSING) {
@@ -957,10 +1004,9 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 	OsStat hl = os_stat(os, hl_path, 0, scratch);
 	bool hl_missing = !err_ok(hl.err) || hl.kind != OS_FILE;
 	if (st.indexed + st.removed > 0 || fmt_reset || hl_missing) {
-		OsError he = sync_highlight(os, hl_path, seg_dir, scratch);
+		OsError he = sync_maybe_highlight(os, index, seg_dir, err, scratch);
 		if (!err_ok(he)) {
 			st.errors++;
-			out_strv(err, S("dexter: cannot write highlight: "), he.text, S("\n"));
 		}
 	}
 
@@ -997,16 +1043,8 @@ sync_finish(Os *os, iptr lock_fd, int status, Out *out, Out *err)
 static int
 sync_update(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, Arena scratch)
 {
-	OsError ensure = sync_ensure(os, index, scratch);
-	if (!err_ok(ensure)) {
-		out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
-		out_flush(err);
-		return 1;
-	}
-	Str lock_path = path_join(&scratch, index, S("lock"));
-	OsLock lock = os_lock(os, lock_path, scratch);
+	OsLock lock = sync_lock_index(os, index, err, scratch);
 	if (!err_ok(lock.err)) {
-		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
@@ -1029,18 +1067,15 @@ cmd_init(Os *os, AppCtx *ctx, Cli cli)
 	}
 	Str index = path_join(&a, root.path, S(".dexter"));
 	OsStat marker = os_stat(os, index, 0, a);
+	// ensure only a missing index: an existing one is locked as-is, so the
+	// layout check below still finds a missing seg/ and takes the repair path
+	OsLock lock;
 	if (!err_ok(marker.err)) {
-		OsError ensure = sync_ensure(os, index, a);
-		if (!err_ok(ensure)) {
-			out_strv(err, S("dexter: cannot prepare index: "), ensure.text, S("\n"));
-			out_flush(err);
-			return 1;
-		}
+		lock = sync_lock_index(os, index, err, a);
+	} else {
+		lock = sync_lock_file(os, index, err, a);
 	}
-	Str lock_path = path_join(&a, index, S("lock"));
-	OsLock lock = os_lock(os, lock_path, a);
 	if (!err_ok(lock.err)) {
-		out_strv(err, S("dexter: cannot lock index: "), lock.err.text, S("\n"));
 		out_flush(err);
 		return 1;
 	}
