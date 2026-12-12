@@ -12,11 +12,21 @@ typedef struct {
 	u8  attr;
 } Rec;
 
-typedef struct { Rec *data; Size len, cap; } RecVec;
+typedef struct { BAG(Rec); } RecBag;
+
+// a building name: the text slice plus the raw slot it was pushed at, so
+// sorting by text can still remap records to their unique rank
+typedef struct {
+	u8 *s;
+	u32 len;
+	u32 orig;
+} NameEnt;
+
+typedef struct { BAG(NameEnt); } NameBag;
 
 typedef struct {
-	StrVec names;
-	RecVec recs;
+	StrBag names; // sorted and unique; len is the unique count
+	RecBag recs;
 } Parsed;
 
 typedef struct {
@@ -45,7 +55,7 @@ typedef struct {
 // score descending, `idx` ascending on ties, so ties keep listing order
 typedef struct { Size idx; Size score; } SegOrder;
 
-static void sort_rec(Rec *v, Size n); // defined in sort.c
+static void sort_rec(RecBag *v); // defined in sort.c
 
 //// segment
 
@@ -62,7 +72,7 @@ static OsError
 segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 {
 	for (Size i = 1; i < parsed.names.len; ++i) {
-		ASSERT(str_cmp(parsed.names.data[i - 1], parsed.names.data[i]) < 0);
+		ASSERT(str_cmp(*bag_at(&parsed.names, i - 1), *bag_at(&parsed.names, i)) < 0);
 	}
 	// name-blob offsets are i32 on disk, so the blob has to stay inside one
 	Size names_bytes = 0;
@@ -70,7 +80,8 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 	if (parsed.names.len > 0) {
 		noff = arena_array(&scratch, i32, parsed.names.len);
 		for (Size i = 0; i < parsed.names.len; ++i) {
-			Size n = parsed.names.data[i].len + 1;
+			Str *nm = bag_at(&parsed.names, i);
+			Size n = nm->len + 1;
 			if (n > MAXOF(i32) - names_bytes) {
 				return err_fail(S("name table too large"));
 			}
@@ -79,14 +90,15 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 		}
 	}
 	for (Size i = 0; i < parsed.recs.len; ++i) {
-		ASSERT(parsed.recs.data[i].name < parsed.names.len);
-		parsed.recs.data[i].name = noff[parsed.recs.data[i].name];
-		if (parsed.recs.data[i].scope >= 0) {
-			ASSERT(parsed.recs.data[i].scope < parsed.names.len);
-			parsed.recs.data[i].scope = noff[parsed.recs.data[i].scope];
+		Rec *r = bag_at(&parsed.recs, i);
+		ASSERT(r->name < parsed.names.len);
+		r->name = noff[r->name];
+		if (r->scope >= 0) {
+			ASSERT(r->scope < parsed.names.len);
+			r->scope = noff[r->scope];
 		}
 	}
-	sort_rec(parsed.recs.data, parsed.recs.len);
+	sort_rec(&parsed.recs);
 
 	Out *out = out_create(&scratch, os, fd, 1 << 14);
 	out_str(out, S("DXTRDEV1"));
@@ -103,21 +115,22 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 
 	out_str(out, meta.path);
 	for (Size i = 0; i < parsed.names.len; ++i) {
-		out_str(out, parsed.names.data[i]);
+		out_str(out, *bag_at(&parsed.names, i));
 		out_str(out, S("\0"));
 	}
 	for (Size i = 0; i < parsed.names.len; ++i) {
 		out_i32le(out, noff[i]);
 	}
 	for (Size i = 0; i < parsed.recs.len; ++i) {
-		out_i32le(out, parsed.recs.data[i].name);
-		out_i32le(out, parsed.recs.data[i].scope);
-		out_u32le(out, parsed.recs.data[i].line);
-		out_u16le(out, parsed.recs.data[i].col);
+		Rec *r = bag_at(&parsed.recs, i);
+		out_i32le(out, r->name);
+		out_i32le(out, r->scope);
+		out_u32le(out, r->line);
+		out_u16le(out, r->col);
 		{
 			u8 b[2];
-			b[0] = parsed.recs.data[i].kind;
-			b[1] = parsed.recs.data[i].attr;
+			b[0] = r->kind;
+			b[1] = r->attr;
 			out_str(out, (Str){ b, 2 });
 		}
 	}

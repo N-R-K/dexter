@@ -8,7 +8,7 @@ has one home here — this index points, it does not restate:
 | --- | --- | --- |
 | [architecture.md](architecture.md) | Current architecture: the unity build, the startup handoff, the `os_*` seam contracts, what is deferred, the test suites | Touching the platform seam, startup, module split, or adding an `os_*` primitive |
 | [PLAN.md](PLAN.md) | The design log: why the segment format, refresh model, extraction rules, threading and grammar loading are as they are — measurements, rejected alternatives, known limits, open questions | Changing a decided behaviour, or asking why something is shaped the way it is |
-| [parse-memory-footprint-reduction.md](parse-memory-footprint-reduction.md) | Parse arena measurements: baseline breakdown on sqlite3.c, the applied scope-memo/dup removal, deferred segmented design, rejected alternatives | Revisiting parse arena usage or the threading slice floor |
+| [parse-memory-footprint-reduction.md](parse-memory-footprint-reduction.md) | Parse arena measurements: baseline breakdown on sqlite3.c, the applied scope-memo/dup removal and segmented bags, rejected alternatives | Revisiting parse arena usage or the threading slice floor |
 | [adr/INDEX.md](adr/INDEX.md) | Architecture Decision Records: numbered permanent decisions (rejections and choices), one file each | Recording a decision, or checking why something is rejected |
 | [vim-plugin.md](vim-plugin.md) | The Vim plugin: `etc/vim/` glue, `'tagfunc'`/quickfix behaviour, the highlight cache, the Vim smoke test | The task touches `etc/vim/`, `tests/vim-smoke.*`, or `vim-highlight` from the Vim side |
 

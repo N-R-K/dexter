@@ -1,8 +1,7 @@
-# Parse memory footprint: measurements and deferred reductions
+# Parse memory footprint: measurements and applied reductions
 
-Status: the scope memo and survivor-dup removal below are applied; the
-segmented-array design is deferred, recorded here so the measurements are
-not lost.
+Status: the scope memo, survivor-dup removal and segmented bags below are
+applied. Peak figures measured on sqlite3.c (`DEXTER_NTHREADS=1`).
 
 ## Baseline: where the peak goes
 
@@ -46,59 +45,55 @@ process RSS on sqlite3.c was 217 MB before reductions.
 - Combined peak after these: **~46.8 MiB (~5.1x source)**;
   segment byte-identical (sha256 verified on the same file).
 
-## Deferred candidate: segmented arrays (bag) for names/recs
+## Applied: segmented arrays (bag) for names/recs
 
-Replace `ParseCtx`'s `StrVec names` / `RecVec recs` with chunked bags:
-fixed-size chunks (e.g. 4,096 entries = 64 KiB) plus a chunk-pointer
-table, allocated once each from the bump arena and never copied.
-Consumed ~= `ceil(len/4096)*4096*16 B`, i.e. exact-fit without a
-counting pass and without the ~10% parse-time cost of re-walking the
-tree (walk = 460 ms of sqlite3.c's 3.0 s wall).
+`ParseCtx`'s names/recs and `Parsed`'s names/recs are NRK geometric bags
+(`BAG(T)` in `src/core.c`, beside `vec__grow`): a fixed chunk-pointer
+table plus doubling chunks (8, 16, 32, ... elements) allocated once from
+the bump arena and never moved or copied, so interleaved pushes abandon
+nothing. `segment_write` reads and sorts the bags in place through
+`bag_at`; there is no flattening copy and no recs permutation.
 
-- `parsed_finish` already copies names into the contiguous `uniq`
-  array; a bag feeds that copy chunk-wise. Recs are flattened into a
-  contiguous `Rec` array during the existing remap loop in
-  `parsed_finish`. `Parsed`, `segment_write`, `sort_rec` and all
-  `StrVec`/`RecVec` APIs stay unchanged: touch list is a new bag type
-  beside `vec__grow` in `core.c` plus `ParseCtx`/`emit_named`/
-  `parsed_finish` in `parse.c` (two files).
-- Caveat: during flattening, bag and flat array coexist (bump arena
-  cannot reclaim the bag), so recs peak is 2x live bytes instead of
-  exact-fit. Still beats today's vec (cap + abandoned copies).
-- Expected peak (post-memo baseline -> segmented): names peak
-  22.68 MB -> 11.81 MB; recs 16.78 MB -> 11.62 MB; **total ~33.1 MB**.
-- A permutation-sort variant (bag + i32 index array, no flatten)
-  would reach ~28.7 MB but changes `Parsed`'s recs type, dragging in
-  `segment_write`, the sort engine's contiguity assumption, and test
-  helpers -- rejected as disproportionate for the extra ~4.4 MB.
-- No regression expected: segmented allocation replaces ~16.78 MB of
-  growth-copy memcpy with ~180 chunk allocations.
+- Building names are `NameEnt` (`src/segment.c`): the text slice plus
+  `orig`, the raw slot the entry was pushed at. Sorting by text destroys
+  the raw order records index into, so the rank of a raw slot cannot be
+  recovered from the sorted bag alone; `parsed_finish` sorts the
+  `NameBag` in place, then walks it once collecting the unique
+  survivors into the finished `StrBag` and each raw slot's unique rank
+  into an `I32Bag` permutation, and remaps records through that bag.
+- Measured peak on sqlite3.c: **~27.7 MiB (~3.0x source)**, down from
+  ~46.8 MiB, putting the 128 MiB slice-floor ceiling at ~44 MB of
+  source. Init wall unchanged within noise (~3.2 s both designs,
+  `DEXTER_NTHREADS=1`); max RSS ~199 MiB -> ~183 MiB. Segment output
+  is byte-identical to the vec design.
+- Segmented allocation replaces the growth-copy memcpy with one
+  allocation per chunk.
 
 ## Rejected candidates (gain, cost, verdict)
 
 - **Counting pre-pass** (exact-fit reserve): -21.84 MB post-memo
-  (peak 27.3 MB) but +1 tree walk per file (~+10-15% wall on
-  sqlite3.c). Rejected on performance.
+  pre-bag (peak 27.3 MB) but +1 tree walk per file (~+10-15% wall on
+  sqlite3.c). Superseded by bags, which reach ~27.7 MiB with no extra
+  walk; remaining gain is only chunk overshoot.
 - **Fixed reserve from source size**: `src/24` measured well on
   sqlite3.c but record density varies 10-23 B/record across a corpus
   (dexter's own sources, sqlite3.h, shell.c); undershoot abandons the
   reserve and ends worse than today on dense files. Rejected.
-- **Per-vec sub-arenas** (in-place growth): -16.78 MB post-memo (the
-  growth copies). No heuristic risk to correctness of output, but a
-  split ratio must be chosen and one-sided exhaustion `oom()`s where
-  the current design might succeed. Revisit only if the 128 MiB slice
-  floor binds on a real file (source >~26 MB post-memo).
+- **Per-vec sub-arenas** (in-place growth): -16.78 MB post-memo
+  pre-bag (the growth copies). Superseded by bags, which never copy
+  on growth; remaining gain nil.
 - **Source outside the arena**: -9.58 MB exactly, also removes the
   read copy. The mmap variant is rejected permanently
   ([adr/0001](adr/0001-no-mmap-for-file-contents.md)); a malloc-backed
   variant still costs a new `os_*` primitive, lifetime management, and
   fake-platform support, and stays deferred with the triggers above.
 - **i32 permutation dedup** (instead of Str uniq copy): -4.16 MB
-  post-memo. Only attractive bundled with permutation recs sorting.
-  Not standalone.
+  post-memo. Superseded by the bag design above, whose permutation bag
+  only carries raw -> unique ranks after the in-bag sort. Not standalone.
 - **Packed (offset,len) name entries** (8 B vs 16 B Str): -8.39 MB
-  post-memo in the names vec. Reworks emit/finish and needs a
-  comparator that dereferences the source. Not worth it alone.
+  post-memo pre-bag in the names vec; against the 24 B `NameEnt` the
+  remaining gain is ~8 B per raw entry. Reworks emit/finish and needs
+  a comparator that dereferences the source. Not worth it alone.
 - **Skipping the noff table** in `segment_write` (recompute prefix
   sums): ~64 KiB. Trivial either way; ignore.
 - **Hash-trie scope interning**: bounded saving over the 1-entry memo
@@ -109,10 +104,8 @@ tree (walk = 460 ms of sqlite3.c's 3.0 s wall).
 
 ## Revisit triggers
 
-- A real source file approaches ~26 MB (the post-memo 128 MiB slice
-  floor at ~5.1x), or
+- A real source file approaches ~44 MB (the post-bag 128 MiB
+  slice floor at ~3.0x), or
 - RSS (tree-sitter malloc + arena) becomes the binding constraint
   rather than the arena slice floor.
 
-Combined ceiling if all viable items above were done: ~13.5 MB peak
-on sqlite3.c.

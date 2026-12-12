@@ -1,6 +1,10 @@
-// heap sort over Str/Rec/SegOrder and searches over sorted StrVecs (included by dexter.c)
+// heap sort over Str/Rec/SegOrder/NameEnt, flat or bagged, and searches over
+// sorted StrVecs (included by dexter.c)
 
-enum { SORT_STR = 1 << 0, SORT_REC = 1 << 1, SORT_SEGORDER = 1 << 2 };
+enum {
+	SORT_STR = 1 << 0, SORT_REC = 1 << 1, SORT_SEGORDER = 1 << 2,
+	SORT_NAMEENT = 1 << 3,
+};
 
 static int
 rec_cmp(Rec a, Rec b)
@@ -18,24 +22,39 @@ rec_cmp(Rec a, Rec b)
 	return 0;
 }
 
+// `a` and `b` are byte positions; a bag kind resolves them through its
+// chunks, a flat kind offsets straight from `base`
 static void
-sort_swap(u8 *a, u8 *b, int kind)
+sort_swap(u8 *base, Size a, Size b, int kind)
 {
 	switch (kind) {
 	case SORT_STR: {
-		Str t = *(Str *)a;
-		*(Str *)a = *(Str *)b;
-		*(Str *)b = t;
+		Str *x = (Str *)(base + a);
+		Str *y = (Str *)(base + b);
+		Str t = *x;
+		*x = *y;
+		*y = t;
+	} break;
+	case SORT_NAMEENT: {
+		NameEnt *x = bag_at((NameBag *)base, a / SIZEOF(NameEnt));
+		NameEnt *y = bag_at((NameBag *)base, b / SIZEOF(NameEnt));
+		NameEnt t = *x;
+		*x = *y;
+		*y = t;
 	} break;
 	case SORT_REC: {
-		Rec t = *(Rec *)a;
-		*(Rec *)a = *(Rec *)b;
-		*(Rec *)b = t;
+		Rec *x = bag_at((RecBag *)base, a / SIZEOF(Rec));
+		Rec *y = bag_at((RecBag *)base, b / SIZEOF(Rec));
+		Rec t = *x;
+		*x = *y;
+		*y = t;
 	} break;
 	case SORT_SEGORDER: {
-		SegOrder t = *(SegOrder *)a;
-		*(SegOrder *)a = *(SegOrder *)b;
-		*(SegOrder *)b = t;
+		SegOrder *x = (SegOrder *)(base + a);
+		SegOrder *y = (SegOrder *)(base + b);
+		SegOrder t = *x;
+		*x = *y;
+		*y = t;
 	} break;
 	default:
 		ASSERT(0);
@@ -48,8 +67,14 @@ sort_cmp(u8 *base, Size a, Size b, int kind)
 	switch (kind) {
 	case SORT_STR:
 		return str_cmp(*(Str *)(base + a), *(Str *)(base + b));
+	case SORT_NAMEENT: {
+		NameEnt x = *bag_at((NameBag *)base, a / SIZEOF(NameEnt));
+		NameEnt y = *bag_at((NameBag *)base, b / SIZEOF(NameEnt));
+		return str_cmp((Str){ x.s, x.len }, (Str){ y.s, y.len });
+	}
 	case SORT_REC:
-		return rec_cmp(*(Rec *)(base + a), *(Rec *)(base + b));
+		return rec_cmp(*bag_at((RecBag *)base, a / SIZEOF(Rec)),
+			*bag_at((RecBag *)base, b / SIZEOF(Rec)));
 	case SORT_SEGORDER: {
 		SegOrder x = *(SegOrder *)(base + a);
 		SegOrder y = *(SegOrder *)(base + b);
@@ -80,17 +105,11 @@ sort(void *v, Size n, int kind)
 {
 	Size item_size = 0;
 	switch (kind) {
-	case SORT_STR:
-		item_size = SIZEOF(Str);
-		break;
-	case SORT_REC:
-		item_size = SIZEOF(Rec);
-		break;
-	case SORT_SEGORDER:
-		item_size = SIZEOF(SegOrder);
-		break;
-	default:
-		ASSERT(0);
+	case SORT_STR:      item_size = SIZEOF(Str); break;
+	case SORT_NAMEENT:  item_size = SIZEOF(NameEnt); break;
+	case SORT_REC:      item_size = SIZEOF(Rec); break;
+	case SORT_SEGORDER: item_size = SIZEOF(SegOrder); break;
+	default: ASSERT(0);
 	}
 	if (n <= 1) {
 		return;
@@ -107,14 +126,14 @@ sort(void *v, Size n, int kind)
 			root -= skip ? (item_size * 2) : item_size;
 		} else if (size > (item_size * 4)) {
 			size -= item_size;
-			sort_swap(p, p + size, kind);
+			sort_swap(p, 0, size, kind);
 			skip = sort_cmp(p, item_size, item_size + item_size, kind) <= 0;
 			root = skip ? (item_size * 2) : item_size;
 			size -= item_size;
-			sort_swap(p + root, p + size, kind);
+			sort_swap(p, root, size, kind);
 		} else if (size > 0) {
 			size -= item_size;
-			sort_swap(p, p + size, kind);
+			sort_swap(p, 0, size, kind);
 		} else {
 			break;
 		}
@@ -138,7 +157,7 @@ sort(void *v, Size n, int kind)
 		Size correct = pos;
 		while (pos != root) {
 			pos = sort_parent(pos, item_size, lsbit);
-			sort_swap(p + pos, p + correct, kind);
+			sort_swap(p, pos, correct, kind);
 		}
 	}
 }
@@ -150,9 +169,15 @@ sort_str(Str *v, Size n)
 }
 
 static void
-sort_rec(Rec *v, Size n)
+sort_nameent(NameBag *v)
 {
-	sort(v, n, SORT_REC);
+	sort(v, v->len, SORT_NAMEENT);
+}
+
+static void
+sort_rec(RecBag *v)
+{
+	sort(v, v->len, SORT_REC);
 }
 
 static void

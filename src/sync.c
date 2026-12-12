@@ -77,7 +77,7 @@ static int lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli,
                            u8 attr_mask, int mode, Arena scratch);
 
 // worker slices below this lose more to oom() than parallelism buys:
-// sqlite3.c (9.6 MB source) peaks at 46.8 MiB of worker arena
+// sqlite3.c (9.6 MB source) peaks at 27.7 MiB of worker arena
 enum { SYNC_MIN_SLICE = 128 << 20 };
 
 //// sync

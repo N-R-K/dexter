@@ -28,7 +28,7 @@ compiled alone. Start from the task, not the file name:
 | Task | Start here |
 | --- | --- |
 | Command, flag, usage text, dispatch | `src/dexter.c` (`dexter_run`), then `src/query.c` or `src/sync.c` |
-| `Str`, `Arena`, `Out`, vec, options, byte codecs | `src/core.c` |
+| `Str`, `Arena`, `Out`, vec/bag, options, byte codecs | `src/core.c` |
 | Path joins, parents, `..` resolution | `src/utils.c` (`path_*`) |
 | Index record, segment format | `src/segment.c` (`Rec`, `SEG_FORMAT`) |
 | Heap sort, sorted-`StrVec` search (`strs_lower_bound`, `strs_bsearch`, `strs_sortuniq`) | `src/sort.c` (`sort`, `sort_str`) |

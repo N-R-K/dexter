@@ -757,27 +757,25 @@ test_sort(Arena *a)
 	CHECK(strs_lower_bound(s3, 3, S("b")) == 1);
 	CHECK(strs_bsearch(s3, 3, S("b")) == 1 && strs_bsearch(s3, 3, S("z")) == (Size)-1);
 
-	Rec r[] = {
-		{ 2, -1, 10, 1, 1, 0 },
-		{ 1, -1, 20, 2, 1, 0 },
-		{ 1, -1, 5,  9, 1, 0 },
-		{ 1, -1, 5,  1, 2, 0 },
-	};
-	sort_rec(r, ARRLEN(r));
-	CHECK(r[0].name == 1 && r[0].line == 5 && r[0].col == 1);
-	CHECK(r[1].name == 1 && r[1].line == 5 && r[1].col == 9);
-	CHECK(r[2].name == 1 && r[2].line == 20);
-	CHECK(r[3].name == 2);
+	RecBag rb = {0};
+	*bag_push(&rb, a) = (Rec){ 2, -1, 10, 1, 1, 0 };
+	*bag_push(&rb, a) = (Rec){ 1, -1, 20, 2, 1, 0 };
+	*bag_push(&rb, a) = (Rec){ 1, -1, 5,  9, 1, 0 };
+	*bag_push(&rb, a) = (Rec){ 1, -1, 5,  1, 2, 0 };
+	sort_rec(&rb);
+	CHECK(bag_at(&rb, 0)->name == 1 && bag_at(&rb, 0)->line == 5 && bag_at(&rb, 0)->col == 1);
+	CHECK(bag_at(&rb, 1)->name == 1 && bag_at(&rb, 1)->line == 5 && bag_at(&rb, 1)->col == 9);
+	CHECK(bag_at(&rb, 2)->name == 1 && bag_at(&rb, 2)->line == 20);
+	CHECK(bag_at(&rb, 3)->name == 2);
 
-	Rec r2[9];
-	for (Size i = 0; i < ARRLEN(r2); ++i) {
-		r2[i] = (Rec){ CAST(i32, 9 - i), -1, (u32)(9 - i), (u16)i, 1, 0 };
+	RecBag rb2 = {0};
+	for (Size i = 0; i < 100; ++i) {
+		*bag_push(&rb2, a) = (Rec){ CAST(i32, 100 - i), -1, (u32)(100 - i), (u16)i, 1, 0 };
 	}
-	sort_rec(r2, ARRLEN(r2));
-	for (Size i = 1; i < ARRLEN(r2); ++i) {
-		CHECK(rec_cmp(r2[i - 1], r2[i]) <= 0);
+	sort_rec(&rb2);
+	for (Size i = 1; i < rb2.len; ++i) {
+		CHECK(rec_cmp(*bag_at(&rb2, i - 1), *bag_at(&rb2, i)) <= 0);
 	}
-	UNUSED(a);
 }
 
 static void
@@ -785,18 +783,11 @@ test_segment(Arena *a)
 {
 	Os os = {0};
 	Parsed p = {0};
-	Str names[2] = { S("bar"), S("foo") };
-	Rec recs[3] = {
-		{ 1, 0,  30, 2, 2, 0 }, // foo, scoped to bar
-		{ 0, -1, 10, 1, 1, 0 }, // bar, no scope
-		{ 1, 1,  5,  3, 2, 0 }, // foo, scoped to foo
-	};
-	p.names = (StrVec){ names, 2, 2 };
-	Rec *rdata = arena_array(a, Rec, 3);
-	for (Size i = 0; i < 3; ++i) {
-		rdata[i] = recs[i];
-	}
-	p.recs = (RecVec){ rdata, 3, 3 };
+	*bag_push(&p.names, a) = S("bar");
+	*bag_push(&p.names, a) = S("foo");
+	*bag_push(&p.recs, a) = (Rec){ 1, 0,  30, 2, 2, 0 }; // foo, scoped to bar
+	*bag_push(&p.recs, a) = (Rec){ 0, -1, 10, 1, 1, 0 }; // bar, no scope
+	*bag_push(&p.recs, a) = (Rec){ 1, 1,  5,  3, 2, 0 }; // foo, scoped to foo
 
 	SegMeta meta = {0};
 	meta.path = S("src/main.c");
@@ -876,11 +867,11 @@ static bool
 parsed_find(Parsed p, Str name, u8 kind, u8 attr, u32 *line, u16 *col)
 {
 	for (Size i = 0; i < p.recs.len; ++i) {
-		Rec r = p.recs.data[i];
+		Rec r = *bag_at(&p.recs, i);
 		if (r.kind != kind || r.attr != attr || r.name < 0) {
 			continue;
 		}
-		if (CAST(Size, r.name) < p.names.len && str_eq(p.names.data[r.name], name)) {
+		if (CAST(Size, r.name) < p.names.len && str_eq(*bag_at(&p.names, CAST(Size, r.name)), name)) {
 			if (line != NULL) { *line = r.line; }
 			if (col != NULL) { *col = r.col; }
 			return true;
@@ -900,9 +891,9 @@ static bool
 parsed_has_scope(Parsed p, Str name, u8 kind, u8 attr, Str scope)
 {
 	for (Size i = 0; i < p.recs.len; ++i) {
-		Rec r = p.recs.data[i];
+		Rec r = *bag_at(&p.recs, i);
 		if (r.kind != kind || r.attr != attr || r.name < 0 ||
-		    CAST(Size, r.name) >= p.names.len || !str_eq(p.names.data[r.name], name)) {
+		    CAST(Size, r.name) >= p.names.len || !str_eq(*bag_at(&p.names, CAST(Size, r.name)), name)) {
 			continue;
 		}
 		Str got = (Str){0};
@@ -910,7 +901,7 @@ parsed_has_scope(Parsed p, Str name, u8 kind, u8 attr, Str scope)
 			if (CAST(Size, r.scope) >= p.names.len) {
 				continue;
 			}
-			got = p.names.data[r.scope];
+			got = *bag_at(&p.names, CAST(Size, r.scope));
 		}
 		if (str_eq(got, scope)) {
 			return true;
@@ -924,7 +915,7 @@ static bool
 parsed_names_ok(Parsed p)
 {
 	for (Size i = 1; i < p.names.len; ++i) {
-		if (str_cmp(p.names.data[i - 1], p.names.data[i]) >= 0) {
+		if (str_cmp(*bag_at(&p.names, i - 1), *bag_at(&p.names, i)) >= 0) {
 			return false;
 		}
 	}
@@ -1192,10 +1183,11 @@ test_parse_c(Arena *a)
 		CHECK(parsed_find(p, S("Box"), PK_TYPE, PA_DEF, &line, &col) && line == 1);
 		Size t_uses = 0;
 		for (Size i = 0; i < p.recs.len; ++i) {
-			if (p.recs.data[i].name >= 0 && CAST(Size, p.recs.data[i].name) < p.names.len &&
-			    str_eq(p.names.data[p.recs.data[i].name], S("T"))) {
+			Rec *r = bag_at(&p.recs, i);
+			if (r->name >= 0 && CAST(Size, r->name) < p.names.len &&
+			    str_eq(*bag_at(&p.names, CAST(Size, r->name)), S("T"))) {
 				t_uses++;
-				CHECK(p.recs.data[i].attr == PA_USE);
+				CHECK(r->attr == PA_USE);
 			}
 		}
 		CHECK(t_uses == 2); // the two uses; the parameter itself is not walked

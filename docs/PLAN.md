@@ -305,10 +305,10 @@ exercise the real pthreads in `posix-test`, and race-check the whole suite
 under ThreadSanitizer (`posix-test-tsan`).
 
 Accepted limit: the slice floor is a floor only — a source needing more than
-128 MiB of arena (about 26 MB at the measured density of ~5.1× source size;
-sqlite3.c peaks at 46.8 MiB) will `oom()`-die under parallelism where serial
-succeeds. `DEXTER_NTHREADS=1` is the workaround; shrinking parse arena use is
-an open question below.
+128 MiB of arena (about 44 MB at the measured density of ~3.0× source size;
+sqlite3.c peaks at ~27.7 MiB) will
+`oom()`-die under parallelism where serial succeeds. `DEXTER_NTHREADS=1` is
+the workaround; shrinking parse arena use is an open question below.
 
 ## Build & language loading (decided)
 
@@ -451,9 +451,10 @@ session yet.
 - **C++ specifics:** `--at` narrowing to a class scope for methods (method
   bodies are scoped to the method name today) and parsing `.h` files as C++
   when they contain C++ rather than always as C.
-- **Arena usage on large files:** parse allocations peak at ~5.1× source size
-  (sqlite3.c: 46.8 MiB of worker arena for 9.6 MB of source) after the
-  last-scope memo and survivor-dup removal (-31% peak, segment
-  byte-identical), which is what forces the threading slice floor. The
-  baseline breakdown and the deferred segmented design are in
+- **Arena usage on large files:** parse allocations peak at
+  ~3.0× source size (sqlite3.c: ~27.7 MiB of worker arena for 9.6 MB of source)
+  after the last-scope memo, survivor-dup removal
+  and segmented bags (segment byte-identical), which is what forces the
+  threading slice floor. The baseline breakdown and the applied segmented
+  design are in
   [parse-memory-footprint-reduction.md](parse-memory-footprint-reduction.md).

@@ -39,8 +39,8 @@ static const struct { Str lib; Str symbol; } LANG_LIBS[LANG_COUNT] = {
 typedef struct {
 	Arena  *a;
 	Str     src;
-	StrVec  names; // one entry per record while building, deduped at the end
-	RecVec  recs;
+	NameBag names; // one entry per record while building, deduped at the end
+	RecBag  recs;
 	// the walk emits one scope's records contiguously, so the last pushed
 	// scope stands for the run; {NULL, 0} never equals a non-empty scope
 	Str     last_scope;
@@ -316,19 +316,21 @@ emit_named(ParseCtx *c, Str name, TSNode colnode, u8 kind, u8 attr, Str scope)
 	}
 	TSPoint p = ts_node_start_point(colnode);
 	i32 idx = CAST(i32, c->names.len);
-	*vec_push(&c->names, c->a) = name;
+	NameEnt ne = { name.s, CAST(u32, name.len), CAST(u32, idx) };
+	*bag_push(&c->names, c->a) = ne;
 	i32 sidx = -1;
 	if (scope.s != NULL && scope.len > 0) {
 		if (str_eq(scope, c->last_scope)) {
 			sidx = c->last_scope_idx;
 		} else {
 			sidx = CAST(i32, c->names.len);
-			*vec_push(&c->names, c->a) = scope;
+			NameEnt se = { scope.s, CAST(u32, scope.len), CAST(u32, sidx) };
+			*bag_push(&c->names, c->a) = se;
 			c->last_scope = scope;
 			c->last_scope_idx = sidx;
 		}
 	}
-	Rec *r = vec_push(&c->recs, c->a);
+	Rec *r = bag_push(&c->recs, c->a);
 	r->name = idx;
 	r->scope = sidx;
 	r->line = CAST(u32, p.row + 1); // tree-sitter points are 0-based
@@ -649,9 +651,12 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 }
 
 // the record's name index is the name-table offset only after segment_write
-// remaps it, so names come out sorted and unique here. names slice the source
-// and must be consumed before its arena is rewound; the sole consumer,
-// segment_write, runs in this same per-file pass
+// remaps it, so names come out sorted and unique here. sorting the building
+// bag by text destroys the raw order the records index into, so each entry
+// carries its raw slot (`orig`) and the walk below records raw -> unique in
+// a bag of i32 while collecting the survivors into the finished StrBag.
+// names slice the source and must be consumed before its arena is rewound;
+// the sole consumer, segment_write, runs in this same per-file pass
 static Parsed
 parsed_finish(ParseCtx *c)
 {
@@ -660,23 +665,39 @@ parsed_finish(ParseCtx *c)
 	if (n == 0) {
 		return ret;
 	}
-	Str *uniq = arena_array(c->a, Str, n);
+	sort_nameent(&c->names);
+	I32Bag perm = {0};
 	for (Size i = 0; i < n; ++i) {
-		uniq[i] = c->names.data[i];
+		*bag_push(&perm, c->a) = 0;
 	}
-	Size nu = strs_sortuniq(uniq, n);
+	StrBag uniq = {0};
+	Str prev = {0};
+	bool have_prev = false;
+	Size u = 0;
+	for (Size i = 0; i < n; ++i) {
+		NameEnt e = *bag_at(&c->names, i);
+		Str text = { e.s, e.len };
+		if (!have_prev || !str_eq(text, prev)) {
+			Str *slot = bag_push(&uniq, c->a);
+			*slot = text;
+			prev = text;
+			have_prev = true;
+			++u;
+		}
+		i32 *dst = bag_at(&perm, e.orig);
+		*dst = CAST(i32, u - 1);
+	}
 	for (Size i = 0; i < c->recs.len; ++i) {
-		Rec *r = &c->recs.data[i];
+		Rec *r = bag_at(&c->recs, i);
 		ASSERT(r->name >= 0 && CAST(Size, r->name) < n);
-		r->name = CAST(i32, strs_bsearch(uniq, nu, c->names.data[r->name]));
-		ASSERT(r->name >= 0);
+		i32 rank = *bag_at(&perm, CAST(Size, r->name));
+		r->name = rank;
 		if (r->scope >= 0) {
 			ASSERT(CAST(Size, r->scope) < n);
-			r->scope = CAST(i32, strs_bsearch(uniq, nu, c->names.data[r->scope]));
-			ASSERT(r->scope >= 0);
+			r->scope = *bag_at(&perm, CAST(Size, r->scope));
 		}
 	}
-	ret.names = (StrVec){ uniq, nu, n }; // len = unique count, cap = allocation size
+	ret.names = uniq; // len = unique count
 	ret.recs = c->recs;
 	return ret;
 }
