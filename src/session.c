@@ -29,8 +29,6 @@ typedef struct {
 	bool   overflow;
 } ClassRes;
 
-typedef struct { Size idx; OsStat old; } StatSave;
-
 static void
 session_warn_watch(Session *s, AppCtx *ctx, OsError e)
 {
@@ -42,37 +40,6 @@ session_warn_watch(Session *s, AppCtx *ctx, OsError e)
 	out_strv(ctx->err, S("dexter: session: directory watches unavailable ("), e.text,
 		S("); falling back to stat refresh\n"));
 	out_flush(ctx->err);
-}
-
-static Size
-table_find(Session *s, Str rel)
-{
-	return strs_bsearch(s->tab.files.data, s->tab.files.len, rel);
-}
-
-// `rel` must already be perm-owned and absent from the table
-static void
-table_insert(Session *s, Str rel)
-{
-	filetab_grow(&s->tab, &s->perm, s->tab.files.len + 1);
-	Size pos = strs_lower_bound(s->tab.files.data, s->tab.files.len, rel);
-	for (Size i = s->tab.files.len; i > pos; --i) {
-		s->tab.files.data[i] = s->tab.files.data[i - 1];
-		s->tab.stats[i] = s->tab.stats[i - 1];
-	}
-	s->tab.files.data[pos] = rel;
-	s->tab.stats[pos] = (OsStat){0};
-	s->tab.files.len++;
-}
-
-static void
-table_remove(Session *s, Size idx)
-{
-	for (Size i = idx; i + 1 < s->tab.files.len; ++i) {
-		s->tab.files.data[i] = s->tab.files.data[i + 1];
-		s->tab.stats[i] = s->tab.stats[i + 1];
-	}
-	s->tab.files.len--;
 }
 
 // the walk skips dotted entries at every level; events under them (which
@@ -209,7 +176,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 				}
 				if (scanned) {
 					for (Size k = 0; k < found.len; ++k) {
-						if (table_find(s, found.data[k]) < 0) {
+						if (filetab_find(&s->tab, found.data[k]) < 0) {
 							*vec_push(&res->dirty, req) = found.data[k];
 						}
 					}
@@ -257,173 +224,6 @@ session_drain_classify(Session *s, Os *os, AppCtx *ctx, Arena *req)
 	return res;
 }
 
-// unlink rel's segment: 2 unlinked, 1 already missing (the entry may go
-// either way), 0 failed and logged (the segment survives, entry stays)
-static i32
-session_unlink_seg(Session *s, Os *os, Out *err, Str rel, Arena scratch)
-{
-	Arena tmp = scratch;
-	Str seg = segment_path(&tmp, s->seg_dir, rel);
-	OsError rm = sync_unlink_seg(os, seg, tmp);
-	if (err_ok(rm)) {
-		return 2;
-	}
-	if (rm.code == OS_ERR_MISSING) {
-		return 1;
-	}
-	out_strv(err, S("dexter: "), rel, S(": "), rm.text, S("\n"));
-	return 0;
-}
-
-// re-index just the dirty files (and drop the deleted ones) under the
-// caller's lock. new stats reach the retained table only for files the
-// workers actually indexed, so a failed file keeps its old stat and is
-// retried at the next event. returns true when anything was indexed or
-// removed (the highlight file is then regenerated whole)
-static bool
-session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del, Arena *req)
-{
-	Out *err = ctx->err;
-	bool changed = false;
-	dirty->len = strs_sortuniq(dirty->data, dirty->len);
-	del->len = strs_sortuniq(del->data, del->len);
-
-	// deletions first: a path in both sets ends as a fresh add
-	for (Size i = 0; i < del->len; ++i) {
-		Str rel = del->data[i];
-		i32 rm = session_unlink_seg(s, os, err, rel, *req);
-		if (rm == 0) {
-			continue; // the segment survives, so the table entry stays
-		}
-		if (rm == 2) {
-			changed = true;
-		}
-		Size idx = table_find(s, rel);
-		if (idx >= 0) {
-			table_remove(s, idx);
-		}
-	}
-
-	// pre-stat into a work temp array first, so no table index moves
-	// while the queue is being built: 0 ok, 1 missing, 2 skip
-	u8 *state = arena_array_zero(req, u8, dirty->len);
-	OsStat *fresh = arena_array_zero(req, OsStat, dirty->len);
-	for (Size i = 0; i < dirty->len; ++i) {
-		Str rel = dirty->data[i];
-		u8 lang = lang_of(rel);
-		if (lang != LANG_NONE && s->tab.langs[lang] == NULL) {
-			state[i] = 2; // no grammar: nothing to index until a full refresh loads it
-			continue;
-		}
-		Arena tmp = *req;
-		Str abs = path_join(&tmp, s->root, rel);
-		OsStat stt = os_stat(os, abs, 0, tmp);
-		if (!err_ok(stt.err)) {
-			if (stt.err.code == OS_ERR_MISSING) {
-				state[i] = 1;
-			} else {
-				out_strv(err, S("dexter: "), rel, S(": "), stt.err.text, S("\n"));
-				state[i] = 2;
-			}
-			continue;
-		}
-		if (stt.kind != OS_FILE) {
-			out_strv(err, S("dexter: "), rel, S(": not a regular file\n"));
-			state[i] = 2;
-			continue;
-		}
-		fresh[i] = stt;
-	}
-
-	// apply missing as deletes, insert newcomers, then queue by index
-	StatSave *saves = arena_array(req, StatSave, dirty->len);
-	Size *queue = arena_array(req, Size, dirty->len);
-	Size nq = 0;
-	for (Size i = 0; i < dirty->len; ++i) {
-		Str rel = dirty->data[i];
-		if (state[i] == 1) {
-			i32 rm = session_unlink_seg(s, os, err, rel, *req);
-			if (rm == 0) {
-				continue; // the segment survives, so the table entry stays
-			}
-			if (rm == 2) {
-				changed = true;
-			}
-			Size idx = table_find(s, rel);
-			if (idx >= 0) {
-				table_remove(s, idx);
-			}
-			continue;
-		}
-		if (state[i] != 0) {
-			continue;
-		}
-		if (table_find(s, rel) < 0) {
-			table_insert(s, str_dup(&s->perm, rel));
-		}
-		Size idx = table_find(s, rel);
-		ASSERT(idx >= 0);
-		saves[nq] = (StatSave){ .idx = idx, .old = s->tab.stats[idx] };
-		s->tab.stats[idx] = fresh[i];
-		queue[nq++] = idx;
-	}
-	FileOutcome *outcomes = arena_array_zero(req, FileOutcome, s->tab.files.len);
-	// OUT_PENDING is 0, so the zeroed array already reads as queued: only
-	// the dirty files below may pend, or every dirty refresh re-indexes
-	// the whole table (force=true skips the sync_current gate)
-	for (Size i = 0; i < s->tab.files.len; ++i) {
-		outcomes[i].code = OUT_SILENT;
-	}
-	for (Size q = 0; q < nq; ++q) {
-		outcomes[queue[q]].code = OUT_PENDING;
-		outcomes[queue[q]].keep = true;
-	}
-	SyncJob job = { .os = os, .files = &s->tab.files, .stats = s->tab.stats,
-		.outcomes = outcomes, .root = s->root, .seg_dir = s->seg_dir,
-		.langs = s->tab.langs, .force = true };
-	sync_run_queue(os, ctx, &job, *req, nq < 8);
-
-	// replay in name order (the dirty list was sorted, so queue indices
-	// ascend): restore the old stat of anything not indexed, and collect
-	// removals for after the loop so no queued index moves under us
-	Size *remove_at = arena_array(req, Size, nq);
-	Size nrem = 0;
-	for (Size q = 0; q < nq; ++q) {
-		Size idx = queue[q];
-		FileOutcome *oc = &outcomes[idx];
-		switch (oc->code) {
-		case OUT_INDEXED:
-			changed = true;
-			break;
-		case OUT_REMOVED:
-		case OUT_SILENT:
-			if (!oc->keep) {
-				remove_at[nrem++] = idx;
-			}
-			break;
-		case OUT_ERROR:
-			s->tab.stats[idx] = saves[q].old;
-			out_strv(err, S("dexter: "), s->tab.files.data[idx], S(": "), oc->err.text, S("\n"));
-			break;
-		default:
-			s->tab.stats[idx] = saves[q].old;
-			break;
-		}
-	}
-	for (Size r = nrem; r > 0; --r) {
-		table_remove(s, remove_at[r - 1]);
-		changed = true;
-	}
-	out_flush(err);
-	if (changed) {
-		OsError he = sync_maybe_highlight(os, s->index, s->seg_dir, err, *req);
-		if (!err_ok(he)) {
-			out_flush(err);
-		}
-	}
-	return changed;
-}
-
 static void
 session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del, Arena *req)
 {
@@ -434,7 +234,7 @@ session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del
 		out_flush(err);
 		return;
 	}
-	UNUSED(session_refresh_dirty(s, os, ctx, dirty, del, req));
+	UNUSED(sync_refresh_dirty(os, ctx, s->root, s->index, s->seg_dir, &s->tab, &s->perm, dirty, del, req, true));
 	Out log = out_silent(); // silent: fd 1 is the protocol stream
 	UNUSED(sync_finish(os, lock.fd, 0, &log, err));
 }

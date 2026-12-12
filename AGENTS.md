@@ -33,8 +33,8 @@ compiled alone. Start from the task, not the file name:
 | Index record, segment format | `src/segment.c` (`Rec`, `SEG_FORMAT`) |
 | Heap sort, sorted-`StrVec` search (`strs_lower_bound`, `strs_bsearch`, `strs_sortuniq`) | `src/sort.c` (`sort`, `sort_str`) |
 | Extraction, tree-sitter boundary, grammar/language loading | `src/parse.c` (`parse_source`, `parse_init_langs`, `EXTS`/`lang_of`) |
-| Discovery, `init`, refresh-before-query, locking, threads, highlight cache | `src/sync.c` (`sync_refresh`) |
-| Session loop, watch drain, dirty refresh, protocol framing | `src/session.c` (`cmd_session`) |
+| Discovery, `init`, refresh-before-query, dirty refresh, locking, threads, highlight cache | `src/sync.c` (`sync_refresh`, `sync_refresh_dirty`) |
+| Session loop, watch drain, protocol framing | `src/session.c` (`cmd_session`) |
 | `def` / `refs` / `callers` answers, `--at` resolution, hit ordering | `src/query.c` |
 | POSIX syscalls (`os_read`, inotify watches), `main`, the startup 1.5 GiB arena, `oom` | `src/main_posix.c` (includes `src/watcher_inotify.c`) — the only platform files |
 | Unit tests over a fake platform | `tests/test.c` + `tests/harness.c` |

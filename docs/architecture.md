@@ -28,10 +28,11 @@ includes it plus its own fake `os_*` and
 `utils.c` (`path_*`), `segment.c` (the `Rec` record, the on-disk format),
 `sort.c` (the heap sort and sorted-`StrVec` searches), `parse.c` (the
 tree-sitter boundary), `sync.c` (`init`,
-the refresh-before-query update, which also writes the highlight cache),
+the refresh-before-query update, which also writes the highlight cache, and
+the session's dirty refresh),
 `query.c` (the read path: `def`, `refs`, `callers`, `vim-highlight`, and the
 session's TSV answers — one-shot and session share `lookup_prepared`) and
-`session.c` (the session loop with its dirty refresh).
+`session.c` (the session loop).
 
 **The core never touches libc.** `src/dexter.c` includes only `<stdbool.h>`,
 `<stddef.h>` and `<stdint.h>`: no stdio, stdlib, string, errno or POSIX. All

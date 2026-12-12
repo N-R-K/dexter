@@ -1611,7 +1611,7 @@ test_session_stat_restore(Arena scratch)
 	a_ent->mtime_ns = 77777;
 	a_ent->fail_read = true;
 	Arena req = s.perm;
-	CHECK(!session_refresh_dirty(&s, &os, &ctx, &dirty, &del, &req));
+	CHECK(!sync_refresh_dirty(&os, &ctx, s.root, s.index, s.seg_dir, &s.tab, &s.perm, &dirty, &del, &req, true));
 	CHECK(s.tab.stats[0].mtime_ns == 12345 && s.tab.stats[0].size == 11);
 	Arena tmp = s.perm;
 	Str seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
@@ -1624,7 +1624,7 @@ test_session_stat_restore(Arena scratch)
 	// stat commits only now, and the segment holds beta
 	a_ent->fail_read = false;
 	req = s.perm;
-	CHECK(session_refresh_dirty(&s, &os, &ctx, &dirty, &del, &req));
+	CHECK(sync_refresh_dirty(&os, &ctx, s.root, s.index, s.seg_dir, &s.tab, &s.perm, &dirty, &del, &req, true));
 	CHECK(s.tab.stats[0].mtime_ns == 77777 && s.tab.stats[0].size == 11);
 	tmp = s.perm;
 	seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
