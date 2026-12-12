@@ -436,7 +436,9 @@ continues. `oom()` still exits the process — the client restarts the
 session, and temp-file-plus-rename segment writes keep the disk index
 consistent. Known limits: a directory that existed but held no sources and was no
 ancestor of one at startup is unwatched until a full refresh discovers
-files in it;
+files in it; a file created in such a directory during startup, after
+discovery, likewise waits for the next full refresh (the initial
+refresh reuses the watch-registration snapshot);
 edits arriving over filesystems without local events (a remote NFS
 mount) can be missed until `refresh` or an overflow; segments are read
 from disk per query (no RAM segment cache yet) and `highlight.vim` is

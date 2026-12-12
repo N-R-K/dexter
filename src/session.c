@@ -288,10 +288,10 @@ session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del
 }
 
 static int
-session_full_refresh(Session *s, Os *os, AppCtx *ctx, Arena scratch)
+session_full_refresh(Session *s, Os *os, AppCtx *ctx, DiscoverIn pre, Arena scratch)
 {
 	Out log = out_silent(); // refresh logging must never reach the protocol stream
-	return sync_update(os, ctx, s->root, s->index, &log, ctx->err, &s->perm, &s->tab, scratch);
+	return sync_update_disc(os, ctx, s->root, s->index, &log, ctx->err, &s->perm, &s->tab, pre, scratch);
 }
 
 // drain pending watch events and refresh what they prove changed.
@@ -310,7 +310,7 @@ session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 		cr = session_drain_classify(s, os, ctx, req);
 	}
 	if (force_full || !was_watching || cr.overflow) {
-		rc = session_full_refresh(s, os, ctx, *req);
+		rc = session_full_refresh(s, os, ctx, (DiscoverIn){0}, *req);
 	} else if (cr.dirty.len > 0 || cr.del.len > 0) {
 		session_locked_dirty(s, os, ctx, &cr.dirty, &cr.del, req);
 	}
@@ -510,7 +510,8 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		session_watch_files(s, os, ctx, &disc.files, (Str){0}, true, work0);
 	}
 
-	if (session_full_refresh(s, os, ctx, work0) != 0) {
+	DiscoverIn pre = { .disc = disc, .has_disc = true };
+	if (session_full_refresh(s, os, ctx, pre, work0) != 0) {
 		out_flush(err);
 		return 1;
 	}

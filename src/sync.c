@@ -12,6 +12,11 @@ typedef struct {
 } DiscoverRes;
 
 typedef struct {
+	DiscoverRes disc;
+	bool        has_disc; // false: the refresh discovers for itself
+} DiscoverIn;
+
+typedef struct {
 	OsError err;
 	bool    reset;
 } FormatRes;
@@ -991,7 +996,7 @@ sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index, Str seg_dir, FileTa
 }
 
 static int
-sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, Arena scratch)
+sync_refresh_disc(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, DiscoverIn pre, Arena scratch)
 {
 	// `keep` retains the file table in the caller's long-lived arena while
 	// `scratch` is the transient stream; the two must be disjoint ranges,
@@ -1008,7 +1013,10 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 	}
 	bool fmt_reset = fmt.reset;
 
-	DiscoverRes disc = sync_discover(os, &scratch, root);
+	// a pre-discovered list is borrowed from the caller's work arena:
+	// sorted in place below, and the retained branch dups inserts into
+	// `keep`, so nothing in `tab` points into it past this call
+	DiscoverRes disc = pre.has_disc ? pre.disc : sync_discover(os, &scratch, root);
 	if (!err_ok(disc.err)) {
 		out_strv(err, S("dexter: cannot list sources: "), disc.err.text, S("\n"));
 		return 1;
@@ -1216,6 +1224,12 @@ sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena
 }
 
 static int
+sync_refresh(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, Arena scratch)
+{
+	return sync_refresh_disc(os, ctx, root, index, out, err, keep, tab, (DiscoverIn){0}, scratch);
+}
+
+static int
 sync_finish(Os *os, iptr lock_fd, int status, Out *out, Out *err)
 {
 	OsError close_err = os_close(os, lock_fd);
@@ -1232,15 +1246,21 @@ sync_finish(Os *os, iptr lock_fd, int status, Out *out, Out *err)
 }
 
 static int
-sync_update(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, Arena scratch)
+sync_update_disc(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, DiscoverIn pre, Arena scratch)
 {
 	OsLock lock = sync_lock_index(os, index, err, scratch);
 	if (!err_ok(lock.err)) {
 		out_flush(err);
 		return 1;
 	}
-	int status = sync_refresh(os, ctx, root, index, out, err, keep, tab, scratch);
+	int status = sync_refresh_disc(os, ctx, root, index, out, err, keep, tab, pre, scratch);
 	return sync_finish(os, lock.fd, status, out, err);
+}
+
+static int
+sync_update(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, Arena *keep, FileTable *tab, Arena scratch)
+{
+	return sync_update_disc(os, ctx, root, index, out, err, keep, tab, (DiscoverIn){0}, scratch);
 }
 
 static int
