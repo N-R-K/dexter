@@ -7,7 +7,7 @@
 
 Sources and segments are read whole into the arena (`os_read_file`).
 Mapping files instead was considered so a source need not be copied
-into the arena (see [parse-memory-footprint-reduction.md](../parse-memory-footprint-reduction.md)).
+into the arena.
 
 ## Decision
 
@@ -39,5 +39,5 @@ Two reasons, either sufficient:
 
 - Reads stay whole-file through `os_read_file`/`os_pread`; no `os_*`
   mmap primitive, no signal-handler machinery, no safe-mmap wrappers.
-- The arena keeps holding source copies; that cost is accepted (see
-  the parse-memory doc for its size on the largest known file).
+- The arena keeps holding source copies; that cost is accepted
+  (9.6 MB on sqlite3.c, the largest known file).

@@ -455,6 +455,4 @@ session yet.
   ~3.0× source size (sqlite3.c: ~27.7 MiB of worker arena for 9.6 MB of source)
   after the last-scope memo, survivor-dup removal
   and segmented bags (segment byte-identical), which is what forces the
-  threading slice floor. The baseline breakdown and the applied segmented
-  design are in
-  [parse-memory-footprint-reduction.md](parse-memory-footprint-reduction.md).
+  threading slice floor.
