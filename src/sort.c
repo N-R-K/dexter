@@ -100,6 +100,7 @@ sort_parent(Size pos, Size item_size, Size lsbit)
 	return pos / 2;
 }
 
+// bottom-up heapsort, linux kernel inspired
 static void
 sort(void *v, Size n, int kind)
 {
