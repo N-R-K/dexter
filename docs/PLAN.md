@@ -6,7 +6,7 @@ Replace cscope + quickr_cscope + `.semHighlight.vim` for C navigation and
 highlight in Vim. Required operations: go-to-definition (`Ctrl+]`), all
 occurrences of a symbol (quickfix), callers of a function (quickfix), plus the
 macro/type/enum highlight keywords the old setup emitted. Constraints: C11 +
-NRK style, fast fresh indexing (multi-core once threading lands), fast Vim
+NRK style, fast fresh indexing (multi-core), fast Vim
 startup (lazy), small/simple Vim(9)script glue.
 
 ## Ground facts that shaped the design
@@ -305,10 +305,10 @@ exercise the real pthreads in `posix-test`, and race-check the whole suite
 under ThreadSanitizer (`posix-test-tsan`).
 
 Accepted limit: the slice floor is a floor only — a source needing more than
-128 MiB of arena (about 44 MB at the measured density of ~3.0× source size;
-sqlite3.c peaks at ~27.7 MiB) will
-`oom()`-die under parallelism where serial succeeds. `DEXTER_NTHREADS=1` is
-the workaround; shrinking parse arena use is an open question below.
+128 MiB of arena (about 44 MB at the measured density of ~3.0× source size
+after the last-scope memo, survivor-dup removal and segmented bags;
+sqlite3.c, at 9.6 MB of source, peaks at ~27.7 MiB) will `oom()`-die under
+parallelism where serial succeeds. `DEXTER_NTHREADS=1` is the workaround.
 
 ## Build & language loading (decided)
 
@@ -443,8 +443,8 @@ edits arriving over filesystems without local events (a remote NFS
 mount) can be missed until `refresh` or an overflow; segments are read
 from disk per query (no RAM segment cache yet) and `highlight.vim` is
 regenerated whole after any change, an O(all segments) cost accepted
-for v1. The Vim client is future work; nothing in `etc/vim/` uses the
-session yet.
+for v1. The Vim client in `etc/vim/` drives the session (see
+[vim-plugin.md](vim-plugin.md)).
 
 ## Open questions
 
@@ -453,11 +453,6 @@ session yet.
 - **C++ specifics:** `--at` narrowing to a class scope for methods (method
   bodies are scoped to the method name today) and parsing `.h` files as C++
   when they contain C++ rather than always as C.
-- **Arena usage on large files:** parse allocations peak at
-  ~3.0× source size (sqlite3.c: ~27.7 MiB of worker arena for 9.6 MB of source)
-  after the last-scope memo, survivor-dup removal
-  and segmented bags (segment byte-identical), which is what forces the
-  threading slice floor.
 - **Plugin/binary version handshake:** the session protocol in
   `src/session.c` carries no version, so pairing a `vim-vX.Y.Z`
   plugin with a different dexter build fails only as cryptic session
