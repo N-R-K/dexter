@@ -731,7 +731,6 @@ test_path(Arena *a)
 	check_str(path_canon(a, S("/a/../b"), S("c")), S("/b/c"));
 	check_str(path_canon(a, S("/a/b"), S("../../../../x")), S("/x"));
 	check_str(path_canon(a, S("/"), S("../..")), S("/"));
-	// path_rel_under: absent is `s == NULL`; root "/" is its own boundary
 	check_str(path_rel_under(S("/"), S("/a.c")), S("a.c"));
 	check_str(path_rel_under(S("/p"), S("/p/a.c")), S("a.c"));
 	check_str(path_rel_under(S("/p"), S("/p/sub/x.c")), S("sub/x.c"));
@@ -1539,13 +1538,10 @@ test_session_dirs(Arena scratch)
 		os.nwatch_removed - removed_mark, S("/p/sub2/deep")) >= 1);
 }
 
-// classify at the root "/" and under dotted components: a "/" root
-// relativises like any other, git mode trusts the listing for dotfiles,
-// and walk mode still skips them (direct classify calls, as above)
+// root "/" and dotfiles: git trusts listing, walk skips
 static void
 test_session_classify_paths(Arena scratch)
 {
-	// root "/": one file event yields exactly one dirty entry, "a.c"
 	{
 		Os os = {0};
 		Arena ea = scratch;
@@ -1564,9 +1560,7 @@ test_session_classify_paths(Arena scratch)
 		CHECK(res.del.len == 0 && !res.overflow);
 	}
 
-	// git mode: the canned listing tracks .config/x.c, so its edit and a
-	// created dotted dir both classify; walk mode skips both (the second
-	// half reuses the same block shape with the spawn knob absent)
+	// git tracks .config/x.c and new dotted dir; walk skips both
 	for (Size mode = 0; mode < 2; ++mode) {
 		bool git_mode = mode == 0;
 		Os os = {0};
@@ -1599,8 +1593,6 @@ test_session_classify_paths(Arena scratch)
 		if (git_mode && res.dirty.len == 1) {
 			CHECK(str_eq(res.dirty.data[0], S(".config/x.c")));
 		}
-		// a created dotted dir: in git mode the scan finds a file the
-		// table lacks; in walk mode the create is dropped at the gate
 		os.spawn_out = S(".newdir/y.c\n");
 		WatchEvent dev = { .path = S("/p/.newdir"), .flags = WATCH_CREATED | WATCH_ISDIR };
 		ClassRes dres = {0};

@@ -101,11 +101,6 @@ session_watch_dirs(Session *s, Os *os, AppCtx *ctx, StrVec *dirs, Arena scratch)
 	}
 }
 
-// watch `lo` (when `seed`) and every ancestor dir of `files` down to
-// `lo`: the one collect+sortuniq+watch sequence, shared by startup
-// registration and new-directory classification (`lo` itself covers
-// the root at startup and a source-less new dir; `scratch` is
-// discarded on return)
 static void
 session_watch_files(Session *s, Os *os, AppCtx *ctx, StrVec *files, Str lo, bool seed, Arena scratch)
 {
@@ -118,8 +113,6 @@ session_watch_files(Session *s, Os *os, AppCtx *ctx, StrVec *files, Str lo, bool
 	session_watch_dirs(s, os, ctx, &dirs, scratch);
 }
 
-// an event path against the root: `ok` false means outside it (a watched
-// dir moved away); the root itself is `is_root` with an empty rel
 static SessionRel
 session_rel(Str root, Str abs)
 {
@@ -135,11 +128,8 @@ session_rel(Str root, Str abs)
 	return r;
 }
 
-// a created/moved-to directory: watch it, scan it for source files the
-// table lacks (in a git repo the scan is a whole-repo listing diffed
-// against the table, so ignored files never sneak in), and watch every
-// dir on the way to a scanned source, parents first. `req` is the
-// caller's arena: the found strings the dirty set points into live there
+// `req` is the caller's arena (dirty strings point into it); git
+// scan is whole-repo diffed vs table, so ignored files stay out
 static void
 session_classify_new_dir(Session *s, Os *os, AppCtx *ctx, Str rel, Arena *req, ClassRes *res)
 {
@@ -261,14 +251,14 @@ session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del
 		return;
 	}
 	UNUSED(sync_refresh_dirty(os, ctx, s->root, s->index, s->seg_dir, &s->tab, &s->perm, dirty, del, req, true));
-	Out log = out_silent(); // silent: fd 1 is the protocol stream
+	Out log = out_silent();
 	UNUSED(sync_finish(os, lock.fd, 0, &log, err));
 }
 
 static int
 session_full_refresh(Session *s, Os *os, AppCtx *ctx, DiscoverIn pre, Arena scratch)
 {
-	Out log = out_silent(); // refresh logging must never reach the protocol stream
+	Out log = out_silent();
 	return sync_update_disc(os, ctx, s->root, s->index, &log, ctx->err, &s->perm, &s->tab, pre, scratch);
 }
 
@@ -282,9 +272,8 @@ session_apply(Session *s, Os *os, AppCtx *ctx, Arena *req, bool force_full)
 	bool was_watching = s->watching;
 	ClassRes cr = {0};
 	if (was_watching) {
-		// classification still matters in every branch: it registers
-		// watches for new directories (and drops dead ones); force-full
-		// below discards its dirty/del sets but keeps those side effects
+		// classification's watches survive: force-full below
+		// discards its dirty/del sets
 		cr = session_drain_classify(s, os, ctx, req);
 	}
 	if (force_full || !was_watching || cr.overflow) {

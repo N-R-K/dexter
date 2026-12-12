@@ -13,7 +13,7 @@ typedef struct {
 
 typedef struct {
 	DiscoverRes disc;
-	bool        has_disc; // false: the refresh discovers for itself
+	bool        has_disc;
 } DiscoverIn;
 
 typedef struct {
@@ -90,7 +90,10 @@ static Size    filetab_find(FileTable *tab, Str rel);
 static void    filetab_insert(FileTable *tab, Arena *perm, Str rel);
 static void    filetab_remove(FileTable *tab, Size idx);
 static bool    sync_delete_rel(Os *os, Str seg_dir, FileTable *tab, Out *err, Str rel, Arena scratch);
-static bool    sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index, Str seg_dir, FileTable *tab, Arena *perm, StrVec *dirty, StrVec *del, Arena *req, bool force);
+static bool    sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index,
+                                 Str seg_dir, FileTable *tab, Arena *perm,
+                                 StrVec *dirty, StrVec *del, Arena *req,
+                                 bool force);
 
 // worker slices below this lose more to oom() than parallelism buys:
 // sqlite3.c (9.6 MB source) peaks at 27.7 MiB of worker arena
@@ -212,7 +215,6 @@ sync_ensure(Os *os, Str index, Arena scratch)
 	return os_mkdir(os, seg_dir, scratch);
 }
 
-// lock only, logging a failure
 static OsLock
 sync_lock_file(Os *os, Str index, Out *err, Arena scratch)
 {
@@ -648,15 +650,12 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 	return (OsError){0};
 }
 
-// unlink a segment; never logs, each caller keeps its own error policy
 static OsError
 sync_unlink_seg(Os *os, Str seg_path, Arena scratch)
 {
 	return os_unlink(os, seg_path, scratch);
 }
 
-// regenerate highlight.vim, logging a failure; the returned error lets the
-// caller flush (session) or count it (sync_refresh) as it did inline before
 static OsError
 sync_maybe_highlight(Os *os, Str index, Str seg_dir, Out *err, Arena scratch)
 {
@@ -842,9 +841,8 @@ filetab_remove(FileTable *tab, Size idx)
 	tab->files.len--;
 }
 
-// unlink rel's segment and drop its table entry: true when a segment was
-// unlinked (the entry goes whether it was unlinked or already missing);
-// a failed unlink is logged and the entry stays
+// true only when unlinked; missing still drops entry,
+// failed unlink logs and keeps it
 static bool
 sync_delete_rel(Os *os, Str seg_dir, FileTable *tab, Out *err, Str rel, Arena scratch)
 {
@@ -869,7 +867,9 @@ sync_delete_rel(Os *os, Str seg_dir, FileTable *tab, Out *err, Str rel, Arena sc
 // removed (the highlight file is then regenerated whole). `force`
 // skips the workers' sync_current gate, re-indexing stat-unchanged files
 static bool
-sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index, Str seg_dir, FileTable *tab, Arena *perm, StrVec *dirty, StrVec *del, Arena *req, bool force)
+sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index, Str seg_dir,
+                   FileTable *tab, Arena *perm, StrVec *dirty, StrVec *del,
+                   Arena *req, bool force)
 {
 	Out *err = ctx->err;
 	bool changed = false;

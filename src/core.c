@@ -100,11 +100,7 @@ typedef struct {
 	bool err; // sticky: the first failed write turns every later one into a no-op (the session clears it per request)
 } Out;
 
-static Out
-out_silent(void)
-{
-	return (Out){ .fd = -2 };
-}
+static Out out_silent(void);
 
 // what the platform knows and the core needs; shiba's shape
 typedef struct {
@@ -519,6 +515,14 @@ str_to_cstr(Str s, Arena *a)
 }
 
 //// Out
+
+static Out
+out_silent(void)
+{
+	Out ret = { .fd = -2 };
+	ret.buf = ret.off = ret.end = (u8 *)"";
+	return ret;
+}
 
 static Out *
 out_create(Arena *a, Os *os, iptr fd, Size bufsize)

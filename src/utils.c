@@ -30,18 +30,18 @@ path_rel_under(Str root, Str abs)
 	if (abs.len <= skip) {
 		return (Str){0};
 	}
-	if (root.len > 1 && abs.s[root.len] != '/') {
+	Str after = str_shave(abs, root.len, STR_HEAD);
+	if (root.len > 1 && !str_match(after, S("/"), STR_HEAD)) {
 		return (Str){0};
 	}
 	Str rel = str_shave(abs, skip, STR_HEAD);
-	if (rel.s[0] == '/') {
+	if (str_match(rel, S("/"), STR_HEAD)) {
 		return (Str){0};
 	}
 	return rel;
 }
 
-// true when any component of `rel` starts with '.': the walk skips
-// dotted entries at every level
+// the walk skips dotted entries at every level
 static bool
 path_has_dot_component(Str rel)
 {
