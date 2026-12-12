@@ -428,10 +428,10 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 	bool have_rel = false;
 	if (cli.path.s != NULL && (attr_mask == Q_DEF || (cli.has_at && attr_mask != Q_CALL))) {
 		Str abs = path_canon(&scan, ctx->cwd, cli.path);
-		if (abs.s != NULL && str_match(abs, root, STR_HEAD)) {
-			Str rest = str_shave(abs, root.len, STR_HEAD);
-			if (rest.len > 1 && str_eq(str_grab(rest, 1, STR_HEAD), S("/"))) {
-				buf_rel = str_shave(rest, 1, STR_HEAD);
+		if (abs.s != NULL) {
+			Str rel = path_rel_under(root, abs);
+			if (rel.s != NULL) {
+				buf_rel = rel;
 				have_rel = true;
 			}
 		}

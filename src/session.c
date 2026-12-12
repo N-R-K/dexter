@@ -53,24 +53,6 @@ session_warn_watch(Session *s, AppCtx *ctx, OsError e)
 	out_flush(ctx->err);
 }
 
-// the walk skips dotted entries at every level; events under them (which
-// includes the index directory itself) are not source changes
-static bool
-has_dot_component(Str rel)
-{
-	Str rest = rel;
-	for (;;) {
-		StrPair pair = str_chop(rest, '/', 0x0);
-		if (str_match(pair.head, S("."), STR_HEAD)) {
-			return true;
-		}
-		if (!pair.found) {
-			return false;
-		}
-		rest = pair.tail;
-	}
-}
-
 // collect every ancestor dir of each file, down to `lo` inclusive: with
 // lo empty the climb runs to the root ("." normalized to the empty root
 // entry); with a subtree lo, dirs outside it push nothing. callers
@@ -147,13 +129,9 @@ session_rel(Str root, Str abs)
 		r.ok = true;
 		return r;
 	}
-	if (!str_match(abs, root, STR_HEAD)
-		|| abs.len <= root.len + 1
-		|| abs.s[root.len] != '/') {
-		return r;
-	}
-	r.rel = str_shave(abs, root.len + 1, STR_HEAD);
-	r.ok = true;
+	Str rel = path_rel_under(root, abs);
+	r.rel = rel;
+	r.ok = rel.s != NULL;
 	return r;
 }
 
@@ -233,7 +211,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 					}
 				}
 			} else if (ev->flags & (WATCH_CREATED | WATCH_MOVED_TO)) {
-				if (!is_root && !has_dot_component(rel)) {
+				if (!is_root && (s->tab.git || !path_has_dot_component(rel))) {
 					session_classify_new_dir(s, os, ctx, rel, req, res);
 				}
 			}
@@ -242,7 +220,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 		if (is_root || rel.len == 0) {
 			continue;
 		}
-		if (!is_source(rel) || has_dot_component(rel)) {
+		if (!is_source(rel) || (!s->tab.git && path_has_dot_component(rel))) {
 			continue;
 		}
 		if (ev->flags & (WATCH_DELETED | WATCH_MOVED_FROM)) {

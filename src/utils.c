@@ -13,6 +13,52 @@ path_is_under(Str s, Str pre)
 	return str_match(s, pre, STR_HEAD) && s.len > pre.len && s.s[pre.len] == '/';
 }
 
+// the slice of `abs` below `root` (a canonical absolute path), absent
+// (`s == NULL`) when `abs` is not strictly under `root` with a
+// non-empty remainder: root "/" is its own boundary, so only a longer
+// root consumes the slash after it; `abs == root`, `abs == root + "/"`
+// or a doubled separator after the root names nothing below it
+static Str
+path_rel_under(Str root, Str abs)
+{
+	ASSERT_VALID_STR(root);
+	ASSERT_VALID_STR(abs);
+	if (!str_match(abs, root, STR_HEAD)) {
+		return (Str){0};
+	}
+	Size skip = root.len + (root.len > 1);
+	if (abs.len <= skip) {
+		return (Str){0};
+	}
+	if (root.len > 1 && abs.s[root.len] != '/') {
+		return (Str){0};
+	}
+	Str rel = str_shave(abs, skip, STR_HEAD);
+	if (rel.s[0] == '/') {
+		return (Str){0};
+	}
+	return rel;
+}
+
+// true when any component of `rel` starts with '.': the walk skips
+// dotted entries at every level
+static bool
+path_has_dot_component(Str rel)
+{
+	ASSERT_VALID_STR(rel);
+	Str rest = rel;
+	for (;;) {
+		StrPair pair = str_chop(rest, '/', 0x0);
+		if (str_match(pair.head, S("."), STR_HEAD)) {
+			return true;
+		}
+		if (!pair.found) {
+			return false;
+		}
+		rest = pair.tail;
+	}
+}
+
 static Str
 path_join(Arena *a, Str dir, Str name)
 {

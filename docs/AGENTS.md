@@ -10,6 +10,7 @@ has one home here — this index points, it does not restate:
 | [PLAN.md](PLAN.md) | The design log: why the segment format, refresh model, extraction rules, threading and grammar loading are as they are — measurements, rejected alternatives, known limits, open questions | Changing a decided behaviour, or asking why something is shaped the way it is |
 | [adr/INDEX.md](adr/INDEX.md) | Architecture Decision Records: numbered permanent decisions (rejections and choices), one file each | Recording a decision, or checking why something is rejected |
 | [vim-plugin.md](vim-plugin.md) | The Vim plugin: `etc/vim/` glue, `'tagfunc'`/quickfix behaviour, the highlight cache, the Vim smoke test | The task touches `etc/vim/`, `tests/vim-smoke.*`, or `vim-highlight` from the Vim side |
+| [bugs.md](bugs.md) | Open bugs deferred for later: repro, root cause, fix sketch, test needed | Before fixing a known bug, or when checking a filed bug is still present |
 
 ## Keeping these docs true
 

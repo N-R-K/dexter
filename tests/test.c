@@ -46,6 +46,7 @@ struct Os {
 	bool       fail_cpp_grammar;
 	bool       null_grammar;
 	bool       watch_fail;
+	Str        spawn_out; // canned os_spawn stdout; absent (`s == NULL`) fails the spawn
 	FakeEnt    ents[64];
 	Size       nents;
 };
@@ -277,7 +278,10 @@ os_mkdir(Os *os, Str path, Arena scratch)
 static OsSpawn
 os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 {
-	UNUSED(os); UNUSED(a); UNUSED(argv); UNUSED(nargs);
+	UNUSED(a); UNUSED(argv); UNUSED(nargs);
+	if (os->spawn_out.s != NULL) {
+		return (OsSpawn){ .out = os->spawn_out, .status = 0 };
+	}
 	return (OsSpawn){ .err = err_fail(S("fake: not implemented")) };
 }
 
@@ -727,6 +731,16 @@ test_path(Arena *a)
 	check_str(path_canon(a, S("/a/../b"), S("c")), S("/b/c"));
 	check_str(path_canon(a, S("/a/b"), S("../../../../x")), S("/x"));
 	check_str(path_canon(a, S("/"), S("../..")), S("/"));
+	// path_rel_under: absent is `s == NULL`; root "/" is its own boundary
+	check_str(path_rel_under(S("/"), S("/a.c")), S("a.c"));
+	check_str(path_rel_under(S("/p"), S("/p/a.c")), S("a.c"));
+	check_str(path_rel_under(S("/p"), S("/p/sub/x.c")), S("sub/x.c"));
+	CHECK(path_rel_under(S("/"), S("/")).s == NULL);
+	CHECK(path_rel_under(S("/p"), S("/p")).s == NULL);
+	CHECK(path_rel_under(S("/p"), S("/p/")).s == NULL);
+	CHECK(path_rel_under(S("/"), S("//")).s == NULL);
+	CHECK(path_rel_under(S("/p"), S("/px.c")).s == NULL);
+	CHECK(path_rel_under(S("/p"), S("/q/a.c")).s == NULL);
 	// the walk joins into the arena and pops in place: nothing is left behind
 	u8 *before = a->beg;
 	Str canon = path_canon(a, S("/a/b/c"), S("../../d/e/../f"));
@@ -1525,6 +1539,79 @@ test_session_dirs(Arena scratch)
 		os.nwatch_removed - removed_mark, S("/p/sub2/deep")) >= 1);
 }
 
+// classify at the root "/" and under dotted components: a "/" root
+// relativises like any other, git mode trusts the listing for dotfiles,
+// and walk mode still skips them (direct classify calls, as above)
+static void
+test_session_classify_paths(Arena scratch)
+{
+	// root "/": one file event yields exactly one dirty entry, "a.c"
+	{
+		Os os = {0};
+		Arena ea = scratch;
+		Out *err = out_create(&ea, &os, 2, 4096);
+		Session s = {0};
+		s.perm = ea; // allocate only through the copy that lives in the struct
+		s.root = S("/");
+		s.watch = FAKE_WATCH;
+		s.watching = true;
+		AppCtx ctx = {0};
+		ctx.err = err;
+		WatchEvent ev = { .path = S("/a.c"), .flags = WATCH_CHANGED };
+		ClassRes res = {0};
+		session_classify_events(&s, &os, &ctx, &ev, 1, &s.perm, &res);
+		CHECK(res.dirty.len == 1 && str_eq(res.dirty.data[0], S("a.c")));
+		CHECK(res.del.len == 0 && !res.overflow);
+	}
+
+	// git mode: the canned listing tracks .config/x.c, so its edit and a
+	// created dotted dir both classify; walk mode skips both (the second
+	// half reuses the same block shape with the spawn knob absent)
+	for (Size mode = 0; mode < 2; ++mode) {
+		bool git_mode = mode == 0;
+		Os os = {0};
+		if (git_mode) {
+			os.spawn_out = S(".config/x.c\n");
+		}
+		fake_add(&os, S("/p"), S(""), OS_DIR);
+		fake_add(&os, S("/p/.config"), S(""), OS_DIR);
+		fake_add(&os, S("/p/.config/x.c"), S("int xsym;\n"), OS_FILE);
+		fake_add(&os, S("/p/.newdir"), S(""), OS_DIR);
+		fake_add(&os, S("/p/.newdir/y.c"), S("int ysym;\n"), OS_FILE);
+		Arena ta = scratch;
+		DiscoverRes disc = sync_discover(&os, &ta, S("/p"));
+		CHECK(disc.git == git_mode);
+		CHECK(disc.files.len == (git_mode ? 1 : 0));
+		Out *err = out_create(&ta, &os, 2, 4096);
+		Session s = {0};
+		s.perm = ta; // allocate only through the copy that lives in the struct
+		s.root = S("/p");
+		s.tab.files = disc.files;
+		s.tab.git = disc.git;
+		s.watch = FAKE_WATCH;
+		s.watching = true;
+		AppCtx ctx = {0};
+		ctx.err = err;
+		WatchEvent ev = { .path = S("/p/.config/x.c"), .flags = WATCH_CHANGED };
+		ClassRes res = {0};
+		session_classify_events(&s, &os, &ctx, &ev, 1, &s.perm, &res);
+		CHECK(res.dirty.len == (git_mode ? 1 : 0));
+		if (git_mode && res.dirty.len == 1) {
+			CHECK(str_eq(res.dirty.data[0], S(".config/x.c")));
+		}
+		// a created dotted dir: in git mode the scan finds a file the
+		// table lacks; in walk mode the create is dropped at the gate
+		os.spawn_out = S(".newdir/y.c\n");
+		WatchEvent dev = { .path = S("/p/.newdir"), .flags = WATCH_CREATED | WATCH_ISDIR };
+		ClassRes dres = {0};
+		session_classify_events(&s, &os, &ctx, &dev, 1, &s.perm, &dres);
+		CHECK(dres.dirty.len == (git_mode ? 1 : 0));
+		if (git_mode && dres.dirty.len == 1) {
+			CHECK(str_eq(dres.dirty.data[0], S(".newdir/y.c")));
+		}
+	}
+}
+
 // drain beyond one batch: leftover events are consumed by the loop within
 // the same apply, not left for a later request
 static void
@@ -1725,6 +1812,8 @@ main(void)
 	test_session(&a);
 	a = fresh_arena();
 	test_session_dirs(a);
+	a = fresh_arena();
+	test_session_classify_paths(a);
 	a = fresh_arena();
 	test_session_drain(a);
 	a = fresh_arena();
