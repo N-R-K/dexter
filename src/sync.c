@@ -77,7 +77,7 @@ static int lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli,
                            u8 attr_mask, int mode, Arena scratch);
 
 // worker slices below this lose more to oom() than parallelism buys:
-// sqlite3.c (9.8 MiB source) peaks at 71.7 MiB of worker arena
+// sqlite3.c (9.6 MB source) peaks at 46.8 MiB of worker arena
 enum { SYNC_MIN_SLICE = 128 << 20 };
 
 //// sync
@@ -581,9 +581,9 @@ sync_highlight(Os *os, Str hl_path, Str seg_dir, Arena scratch)
 		}
 	}
 
-	define.len = strs_sortuniq(define.data, define.len, NULL);
-	type.len = strs_sortuniq(type.data, type.len, NULL);
-	constant.len = strs_sortuniq(constant.data, constant.len, NULL);
+	define.len = strs_sortuniq(define.data, define.len);
+	type.len = strs_sortuniq(type.data, type.len);
+	constant.len = strs_sortuniq(constant.data, constant.len);
 
 	Str tmp_path = str_cat(&pool, hl_path, S(".tmp"));
 	OsFd fd = os_create(os, tmp_path, pool);

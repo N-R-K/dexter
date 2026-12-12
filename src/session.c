@@ -218,7 +218,7 @@ session_classify_events(Session *s, Os *os, AppCtx *ctx, WatchEvent *evs, Size n
 					// dir itself, so creates in subdirs would go unseen
 					StrVec dirs = {0};
 					session_collect_dirs(&dirs, req, &found, rel);
-					dirs.len = strs_sortuniq(dirs.data, dirs.len, NULL);
+					dirs.len = strs_sortuniq(dirs.data, dirs.len);
 					session_watch_dirs(s, os, ctx, &dirs, req);
 				}
 			}
@@ -285,8 +285,8 @@ session_refresh_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *de
 {
 	Out *err = ctx->err;
 	bool changed = false;
-	dirty->len = strs_sortuniq(dirty->data, dirty->len, NULL);
-	del->len = strs_sortuniq(del->data, del->len, NULL);
+	dirty->len = strs_sortuniq(dirty->data, dirty->len);
+	del->len = strs_sortuniq(del->data, del->len);
 
 	// deletions first: a path in both sets ends as a fresh add
 	for (Size i = 0; i < del->len; ++i) {
@@ -670,7 +670,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	StrVec dirs = {0};
 	*vec_push(&dirs, &work0) = (Str){0}; // the root itself
 	session_collect_dirs(&dirs, &work0, &disc.files, (Str){0});
-	dirs.len = strs_sortuniq(dirs.data, dirs.len, NULL);
+	dirs.len = strs_sortuniq(dirs.data, dirs.len);
 	OsWatcher w = os_watch_open(os, &s->perm);
 	if (!err_ok(w.err)) {
 		session_warn_watch(s, ctx, w.err);

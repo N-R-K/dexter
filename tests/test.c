@@ -751,20 +751,11 @@ test_sort(Arena *a)
 	check_str(s2[7], S("g"));
 
 	Str s3[] = { S("b"), S("a"), S("b"), S("a"), S("c") };
-	CHECK(strs_sortuniq(s3, ARRLEN(s3), NULL) == 3);
+	CHECK(strs_sortuniq(s3, ARRLEN(s3)) == 3);
 	CHECK(str_eq(s3[0], S("a")) && str_eq(s3[1], S("b")) && str_eq(s3[2], S("c")));
-	CHECK(strs_sortuniq(NULL, 0, NULL) == 0);
+	CHECK(strs_sortuniq(NULL, 0) == 0);
 	CHECK(strs_lower_bound(s3, 3, S("b")) == 1);
 	CHECK(strs_bsearch(s3, 3, S("b")) == 1 && strs_bsearch(s3, 3, S("z")) == (Size)-1);
-
-	Str s4[3];
-	s4[0] = str_dup(a, S("b"));
-	s4[1] = str_dup(a, S("a"));
-	s4[2] = str_dup(a, S("b"));
-	u8 *src_a = s4[1].s;
-	Size nu4 = strs_sortuniq(s4, ARRLEN(s4), a);
-	CHECK(nu4 == 2 && str_eq(s4[0], S("a")) && str_eq(s4[1], S("b")));
-	CHECK(s4[0].s != src_a); // survivors are arena copies, not the inputs
 
 	Rec r[] = {
 		{ 2, -1, 10, 1, 1, 0 },

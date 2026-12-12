@@ -187,10 +187,9 @@ strs_bsearch(Str *v, Size n, Str key)
 	return lo < n && str_eq(v[lo], key) ? lo : -1;
 }
 
-// sorts v[0..n), compacts duplicates; if a != NULL each survivor is
-// str_dup'd into a (which must outlive v); returns the new count
+// sorts v[0..n), compacts duplicates; returns the new count
 static Size
-strs_sortuniq(Str *v, Size n, Arena *a)
+strs_sortuniq(Str *v, Size n)
 {
 	sort_str(v, n);
 	Size u = 0;
@@ -198,11 +197,7 @@ strs_sortuniq(Str *v, Size n, Arena *a)
 		if (u > 0 && str_eq(v[i], v[u - 1])) {
 			continue;
 		}
-		Str surv = v[i];
-		if (a != NULL) {
-			surv = str_dup(a, surv);
-		}
-		v[u++] = surv;
+		v[u++] = v[i];
 	}
 	return u;
 }

@@ -41,6 +41,10 @@ typedef struct {
 	Str     src;
 	StrVec  names; // one entry per record while building, deduped at the end
 	RecVec  recs;
+	// the walk emits one scope's records contiguously, so the last pushed
+	// scope stands for the run; {NULL, 0} never equals a non-empty scope
+	Str     last_scope;
+	i32     last_scope_idx;
 } ParseCtx;
 
 typedef struct { u32 loaded; OsError err[LANG_COUNT]; } InitLangsRes;
@@ -315,8 +319,14 @@ emit_named(ParseCtx *c, Str name, TSNode colnode, u8 kind, u8 attr, Str scope)
 	*vec_push(&c->names, c->a) = name;
 	i32 sidx = -1;
 	if (scope.s != NULL && scope.len > 0) {
-		sidx = CAST(i32, c->names.len);
-		*vec_push(&c->names, c->a) = scope;
+		if (str_eq(scope, c->last_scope)) {
+			sidx = c->last_scope_idx;
+		} else {
+			sidx = CAST(i32, c->names.len);
+			*vec_push(&c->names, c->a) = scope;
+			c->last_scope = scope;
+			c->last_scope_idx = sidx;
+		}
 	}
 	Rec *r = vec_push(&c->recs, c->a);
 	r->name = idx;
@@ -639,7 +649,9 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 }
 
 // the record's name index is the name-table offset only after segment_write
-// remaps it, so names come out sorted, unique and arena-owned here
+// remaps it, so names come out sorted and unique here. names slice the source
+// and must be consumed before its arena is rewound; the sole consumer,
+// segment_write, runs in this same per-file pass
 static Parsed
 parsed_finish(ParseCtx *c)
 {
@@ -652,7 +664,7 @@ parsed_finish(ParseCtx *c)
 	for (Size i = 0; i < n; ++i) {
 		uniq[i] = c->names.data[i];
 	}
-	Size nu = strs_sortuniq(uniq, n, c->a);
+	Size nu = strs_sortuniq(uniq, n);
 	for (Size i = 0; i < c->recs.len; ++i) {
 		Rec *r = &c->recs.data[i];
 		ASSERT(r->name >= 0 && CAST(Size, r->name) < n);
