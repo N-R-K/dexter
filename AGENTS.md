@@ -94,3 +94,11 @@ change; move a meaning rather than copying it, and delete the stale line
 rather than caveating it. If a pointer or map row misled you, fix it before
 finishing. Done means every touched file, behaviour and command is
 accounted for above or in its owning doc.
+
+## ADRs
+
+When a change settles a permanent, hard-to-reverse decision a future
+reader would otherwise relitigate, offer an ADR ([docs/adr/INDEX.md](docs/adr/INDEX.md))
+and let the user accept or refuse it. Offer sparingly: an ADR is a
+permanent entry in the git repo. Keep it minimal and factual — status,
+context, decision, consequences; reasons, no advocacy.
