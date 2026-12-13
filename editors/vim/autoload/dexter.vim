@@ -16,7 +16,7 @@ endif
 export var options: dict<any> = {}
 
 export def OptionsSet(opts: dict<any>)
-  var valid_keys = ['enable_defaults', 'bind_tagfunc', 'highlight_keywords', 'def_open_qf', 'executable']
+  var valid_keys = ['enable_defaults', 'bind_tagfunc', 'highlight_keywords', 'multi_def_qflist', 'executable']
   for [k, v] in opts->items()
     if index(valid_keys, k) < 0
       echomsg 'dexter: unknown option ' .. k .. ' (valid: ' .. join(valid_keys, ', ') .. ')'
@@ -666,11 +666,11 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
     # its window changes window, which 'tagfunc' forbids (E1299 once it
     # returns), so the open waits for a 0ms timer and runs after the jump
     # has landed. taglist() and completion never reach here: their 'r'
-    # flag returned NoHit above. With def_open_qf off no window opens:
+    # flag returned NoHit above. With multi_def_qflist off no window opens:
     # the jump lands on the first definition and the filled list is
     # still there for :copen.
     SetQfList(hits, 'dexter def ' .. name)
-    if Enabled('def_open_qf')
+    if Enabled('multi_def_qflist')
       var win = win_getid()
       timer_start(0, (_) => OpenQf(win))
     endif

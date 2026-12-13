@@ -294,22 +294,22 @@ try
   assert_equal(5, col('.'), 'multi-def cursor back on the first column')
   win_gotoid(srcwin)
 
-  # with def_open_qf off the same jump still lands on the first def and
+  # with multi_def_qflist off the same jump still lands on the first def and
   # still fills the list, but no window opens on it -- :copen still
   # reaches it. Close the window the default-on jump left open and
   # empty the list first, so both absence and the populated coords
   # below are this jump's doing, not leftovers
   cclose
   setqflist([], 'r')
-  call g:DexterOptionsSet({'def_open_qf': v:false})
+  call g:DexterOptionsSet({'multi_def_qflist': v:false})
   execute 'DexterDef shared'
-  assert_equal(1, line('.'), 'def_open_qf off: multi-def jump lands on the first')
-  assert_equal(5, col('.'), 'def_open_qf off: multi-def first column')
+  assert_equal(1, line('.'), 'multi_def_qflist off: multi-def jump lands on the first')
+  assert_equal(5, col('.'), 'multi_def_qflist off: multi-def first column')
   sleep 10m
-  assert_equal(0, len(filter(getwininfo(), (_, w) => w.quickfix)), 'def_open_qf off: no quickfix window opened')
-  assert_equal(['b.c:1:5', 'b.c:5:9', 'b.c:11:9'], Coords(getqflist()), 'def_open_qf off: list still populated')
-  assert_equal('', &buftype, 'def_open_qf off: cursor back in the source window')
-  call g:DexterOptionsSet({'def_open_qf': v:null})
+  assert_equal(0, len(filter(getwininfo(), (_, w) => w.quickfix)), 'multi_def_qflist off: no quickfix window opened')
+  assert_equal(['b.c:1:5', 'b.c:5:9', 'b.c:11:9'], Coords(getqflist()), 'multi_def_qflist off: list still populated')
+  assert_equal('', &buftype, 'multi_def_qflist off: cursor back in the source window')
+  call g:DexterOptionsSet({'multi_def_qflist': v:null})
   win_gotoid(srcwin)
 
   # a name with no definition in the index -- a library prototype in a header
@@ -633,13 +633,13 @@ try
   messages clear
   call g:DexterOptionsSet({'bind_tagfunction': 0})
   assert_match('unknown option bind_tagfunction', execute('messages'), 'typo option key warned')
-  assert_match('valid: enable_defaults, bind_tagfunc, highlight_keywords, def_open_qf, executable', execute('messages'), 'unknown option message enumerates the valid keys')
+  assert_match('valid: enable_defaults, bind_tagfunc, highlight_keywords, multi_def_qflist, executable', execute('messages'), 'unknown option message enumerates the valid keys')
   execute 'edit ' .. fnameescape(toggle)
   assert_equal('dexter#Def', &l:tagfunc, 'typo option key does not veto tagfunc')
   bwipeout!
 
   # reset every key to unset (executable back to the real binary)
-  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null, 'highlight_keywords': v:null, 'def_open_qf': v:null, 'executable': $DEXTER_BIN})
+  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null, 'highlight_keywords': v:null, 'multi_def_qflist': v:null, 'executable': $DEXTER_BIN})
   win_gotoid(srcwin)
 
   # a path exercising uri_encode()/uri_decode() end to end: the directory name

@@ -37,7 +37,7 @@ doc exists): `:DexterDef`, `:DexterRefs`, `:DexterCallers` (optional NAME, else
 the word under the cursor) and `<Plug>(dexter-def)`, `<Plug>(dexter-refs)`,
 `<Plug>(dexter-callers)` wrapping them; `:DexterInit [DIR]` (no `<Plug>`
 mapping). Several definitions: land on the first, open the quickfix window on
-all unless `def_open_qf` is off (see "Misses" below for how, and its
+all unless `multi_def_qflist` is off (see "Misses" below for how, and its
 `timer_start(0)`).
 
 `:DexterInit` builds the index synchronously through a one-shot
@@ -62,7 +62,7 @@ call g:DexterOptionsSet({'bind_tagfunc': 0})
 | `enable_defaults` | master switch for the ambient features | on |
 | `bind_tagfunc` | set `'tagfunc'` for C/C++ and quickfix buffers (`Ctrl+]` rides it) | inherit |
 | `highlight_keywords` | ask for the highlight cache on `BufEnter` | inherit |
-| `def_open_qf` | open the quickfix window on a multi-definition jump | inherit |
+| `multi_def_qflist` | open the quickfix window on a multi-definition jump | inherit |
 | `executable` | the `dexter` binary to run | `'dexter'` |
 
 Values may be bool (`v:true`/`v:false`), number (`1`/`0`) or string (truthy
@@ -76,8 +76,8 @@ key wins, then the master, then on:
 | `0` | `true` | yes |
 | unset | `0` | no |
 
-`highlight_keywords` and `def_open_qf` follow the same rule: with
-`def_open_qf` false a multi-definition `Ctrl+]` jumps to the first
+`highlight_keywords` and `multi_def_qflist` follow the same rule: with
+`multi_def_qflist` false a multi-definition `Ctrl+]` jumps to the first
 definition without opening the list — `:copen` still reaches it. Calls
 merge into the store: a
 later call overwrites the keys it names and leaves the rest, and a key set to
@@ -215,7 +215,7 @@ Opening the quickfix window from inside `'tagfunc'` is forbidden (E1299 once
 it returns — the open changes window), so with several definitions the list
 is filled immediately and the window opens from a `timer_start(0, …)` after
 the jump lands, handing focus back to the window the jump landed in. With
-`def_open_qf` off that timer is never scheduled: the jump lands on the
+`multi_def_qflist` off that timer is never scheduled: the jump lands on the
 first definition, no window opens, and the filled list is still there for
 `:copen`. The refs/callers and multi-def lists alike are filled as a new
 quickfix-stack entry — the previous list is pushed, not replaced — so
@@ -327,7 +327,7 @@ not observed -- its keywords appearing on return to proj2), plus
 `:DexterInit` over
 fresh trees: the cwd default, an explicit DIR, already-initialized and the
 failure path, plus the option toggles: tagfunc/highlight vetoes, master-off
-with commands live, `def_open_qf` off (the multi-def jump lands on the
+with commands live, `multi_def_qflist` off (the multi-def jump lands on the
 first definition, no quickfix window opens, the list is still filled),
 bool/number/string forms, `v:null` revert, the silent
 no-`.dexter` guard (a counting shim proves nothing spawned), a
