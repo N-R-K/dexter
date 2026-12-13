@@ -36,6 +36,47 @@ def Cmd(): string
   return get(options, 'executable', 'dexter')
 enddef
 
+# Vim's URI codec needs patch 9.1.1669 while the plugin supports 9.0+; this
+# local codec matches the C side's pct_plain unreserved set
+def PctEncode(s: string): string
+  var out = ''
+  var i = 0
+  while i < len(s)
+    var b = char2nr(strpart(s, i, 1))
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+      || b == 45 || b == 95 || b == 46 || b == 126
+      out ..= nr2char(b)
+    else
+      out ..= printf('%%%02X', b)
+    endif
+    i += 1
+  endwhile
+  return out
+enddef
+
+def PctDecode(s: string): string
+  var out = ''
+  var i = 0
+  while i < len(s)
+    var hex2 = strpart(s, i + 1, 2)
+    if strpart(s, i, 1) == '%' && len(hex2) == 2 && hex2 =~# '^[0-9A-Fa-f][0-9A-Fa-f]$'
+      out ..= nr2char(str2nr(hex2, 16))
+      i += 3
+    else
+      out ..= strpart(s, i, 1)
+      i += 1
+    endif
+  endwhile
+  if &encoding == 'utf-8'
+    # nr2char(byte) is a codepoint, not a byte; latin1 folds it back to the byte
+    var fixed = iconv(out, 'utf-8', 'latin1')
+    if fixed != '' || out == ''
+      return fixed
+    endif
+  endif
+  return out
+enddef
+
 # one live session per project root, keyed by root: job, channel, key, the
 # greeted root, the in-flight reply state (awaiting, done, hits, replies),
 # and the drain state of a cancelled query (draining, its 60 s deadline,
@@ -136,7 +177,7 @@ def SessionLine(sess: dict<any>, line: string)
       DropSession(sess.key)
       return
     endif
-    var greeted = uri_decode(parts[3])
+    var greeted = PctDecode(parts[3])
     var incumbent: dict<any> = get(sessions, greeted, {})
     if !empty(incumbent) && !(incumbent is sess)
       # another session already serves this root (a different hint
@@ -189,14 +230,14 @@ def SessionLine(sess: dict<any>, line: string)
       echomsg 'dexter: ' .. strpart(line, 2)
     endif
   elseif sess.mode == 'highlight'
-    sess.hlpath = uri_decode(line)
+    sess.hlpath = PctDecode(line)
   else
     var parts = split(line, "\t", 1)
     if len(parts) != 3
       echomsg 'dexter: bad session reply: ' .. line
       sess.diag = true
     else
-      add(sess.hits, {filename: uri_decode(parts[0]), lnum: str2nr(parts[1]),
+      add(sess.hits, {filename: PctDecode(parts[0]), lnum: str2nr(parts[1]),
         col: str2nr(parts[2]), text: '', valid: 1})
     endif
   endif
@@ -372,7 +413,7 @@ def SessionQuery(verb: string, name: string, path: string, at: string): dict<any
     echomsg 'dexter: session busy'
     return miss
   endif
-  var req = verb .. "\t" .. uri_encode(name) .. "\t" .. uri_encode(path)
+  var req = verb .. "\t" .. PctEncode(name) .. "\t" .. PctEncode(path)
   if at != ''
     req ..= "\t" .. at
   endif

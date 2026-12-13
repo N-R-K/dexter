@@ -88,9 +88,25 @@ int outsym(int x)
 }
 EOF
 
+# sibling project whose path exercises the glue's percent codec: a space,
+# multi-byte UTF-8 and a literal %41 in the directory name
+mkdir -p "$tmp/pr ojé%41/src"
+cat >"$tmp/pr ojé%41/src/w.c" <<'EOF'
+int websym(int x)
+{
+	return x;
+}
+
+int useweb(void)
+{
+	return websym(1);
+}
+EOF
+
 # the index is local and built by an explicit init: no HOME/XDG injection, no
 # global cache, and nothing left for a query to index lazily
 "$bin" init "$proj" >/dev/null
+"$bin" init "$tmp/pr ojé%41" >/dev/null
 
 # a shim that delays only the session subcommand, so the smoke can pin the
 # 256 ms cancel, the busy fail-fast and the drain recovery headlessly

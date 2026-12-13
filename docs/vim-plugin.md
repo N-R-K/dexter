@@ -133,7 +133,8 @@ source edit needs no save hook here.
 
 The wire is one line each way (`src/session.c` is the server): after the
 greeting, the request is `verb TAB pct(name) [TAB pct(path) [TAB LINE:COL]]`,
-fields percent-encoded with the same unreserved set as Vim's `uri_encode()`,
+fields percent-encoded by the glue's own `PctEncode`/`PctDecode` (the C
+side's unreserved set, `pct_plain` in src/core.c),
 positional so an `--at` with no path rides an empty field; `def`/`refs` from
 the cursor pass the byte `LINE:COL`, a name typed by hand, a quickfix-window
 query and `callers` stay name-wide. `highlight` is the one fieldless verb:
@@ -260,6 +261,9 @@ rule is stated under "Misses" above, where it bites):
   filled by hand instead (see "How the glue calls the CLI").
 - A `'tagfunc'` entry's `cmd` may be any Ex command; returning `v:null`
   falls back to the standard `'tags'` lookup.
+- Vim's `uri_encode()`/`uri_decode()` exist only from patch 9.1.1669 (E117
+  on 9.1.1652, unknown function in BufEnter Highlight), so the glue carries
+  its own percent codec.
 
 ## Pitfalls, Vim-local
 
@@ -280,8 +284,10 @@ fail-fast and drain recovery behind a delaying shim, plus `:DexterInit` over
 fresh trees: the cwd default, an explicit DIR, already-initialized and the
 failure path, plus the option toggles: tagfunc/highlight vetoes, master-off
 with commands live, bool/number/string forms, `v:null` revert, the silent
-no-`.dexter` guard (a counting shim proves nothing spawned), and a second
-headless run proving `User DexterSetup` fires at plugin load). Without `vim`
+no-`.dexter` guard (a counting shim proves nothing spawned), a
+percent-coded path round-trip (space, UTF-8 and a literal `%41` in the
+directory name), and a second headless run proving `User DexterSetup`
+fires at plugin load). Without `vim`
 it prints one note and
 exits 0. `etc/vim.sh FILE` runs the same glue by hand on a real file with
 this checkout's own `./dexter` (building it if needed) and the old cscope

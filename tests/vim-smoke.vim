@@ -497,6 +497,26 @@ try
   # reset every key to unset (executable back to the real binary)
   call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null, 'highlight_keywords': v:null, 'executable': $DEXTER_BIN})
   win_gotoid(srcwin)
+
+  # a path exercising the glue's percent codec end to end: the directory name
+  # carries a space, multi-byte UTF-8 and a literal %41, so the request path,
+  # the greeted root, the hit filenames and the highlight path all round-trip
+  var weird = fnamemodify($DEXTER_PROJ, ':h') .. '/pr ojé%41'
+  execute 'edit ' .. fnameescape(weird .. '/src/w.c')
+  assert_true(get(b:, 'dexter_hl_mtime', -1) > 0, 'highlight in percent-coded path')
+  call setqflist([], 'r')
+  var weirddeadline = reltimefloat(reltime()) + 20.0
+  while reltimefloat(reltime()) < weirddeadline && len(getqflist()) != 2
+    dexter#Refs('websym')
+    if len(getqflist()) == 2
+      break
+    endif
+    sleep 100m
+  endwhile
+  assert_equal(2, len(getqflist()), 'refs in percent-coded path')
+  assert_equal(['w.c:1:5', 'w.c:8:9'], Coords(getqflist()), 'percent-coded path hits')
+  assert_equal(weird .. '/src/w.c', fnamemodify(bufname(getqflist()[0].bufnr), ':p'),
+    'decoded hit path')
 catch
   v:errors->add('exception: ' .. v:exception .. ' @ ' .. v:throwpoint)
 endtry
