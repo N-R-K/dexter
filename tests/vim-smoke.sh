@@ -88,7 +88,7 @@ int outsym(int x)
 }
 EOF
 
-# sibling project whose path exercises the glue's percent codec: a space,
+# sibling project whose path exercises uri_encode()/uri_decode(): a space,
 # multi-byte UTF-8 and a literal %41 in the directory name
 mkdir -p "$tmp/pr ojé%41/src"
 cat >"$tmp/pr ojé%41/src/w.c" <<'EOF'

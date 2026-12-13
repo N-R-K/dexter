@@ -388,11 +388,10 @@ first. The `highlight` reply is one `<enc-path>` line naming
 `ROOT/.dexter/highlight.vim`, then the terminator. Nothing but protocol bytes may reach fd 1 —
 refresh logging uses a silent sink, diagnostics go to stderr. String
 fields are percent-encoded (unreserved `[0-9A-Za-z-_.~]` pass through,
-every other byte is `%HH` uppercase): the set is `pct_plain` in src/core.c,
-which the Vim client implements locally because `uri_encode()`/`uri_decode()`
-need Vim 9.1.1669+, and it makes tabs and
-newlines inside a path unrepresentable as framing. Fixed positional
-fields (empty = absent, trailing empties omittable) are the v1 shape;
+every other byte is `%HH` uppercase): the set is exactly what a Vim client's
+`uri_encode()` produces (`pct_plain` in src/core.c), and it makes tabs and
+newlines inside a path unrepresentable as framing. Fixed positional fields
+(empty = absent, trailing empties omittable) are the v1 shape;
 **key=value fields are a possible later change** if the field set grows.
 Hit text is not sent (the client never needed it, and dropping it drops
 the per-hit source-file read `query_seg` does for the CLI). Lines are

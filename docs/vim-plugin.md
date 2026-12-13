@@ -8,7 +8,7 @@ glue is shaped around, and the Vim tests — so core work need not load it.
 No user-facing Vim help ships yet; one will be written later, from the
 surface below, and this file will then point at it rather than grow into it.
 
-Requires Vim 9.0+, a `dexter` binary on `$PATH` (or the `executable` option —
+Requires Vim 9.2+, a `dexter` binary on `$PATH` (or the `executable` option —
 see "Configuration" below), and one `dexter init` per project. A query in an
 uninitialized project fails (a
 `def` miss then falls back as below); the fix is `dexter init` there, not a
@@ -133,8 +133,7 @@ source edit needs no save hook here.
 
 The wire is one line each way (`src/session.c` is the server): after the
 greeting, the request is `verb TAB pct(name) [TAB pct(path) [TAB LINE:COL]]`,
-fields percent-encoded by the glue's own `PctEncode`/`PctDecode` (the C
-side's unreserved set, `pct_plain` in src/core.c),
+fields percent-encoded (`pct_plain` in src/core.c),
 positional so an `--at` with no path rides an empty field; `def`/`refs` from
 the cursor pass the byte `LINE:COL`, a name typed by hand, a quickfix-window
 query and `callers` stay name-wide. `highlight` is the one fieldless verb:
@@ -261,9 +260,9 @@ rule is stated under "Misses" above, where it bites):
   filled by hand instead (see "How the glue calls the CLI").
 - A `'tagfunc'` entry's `cmd` may be any Ex command; returning `v:null`
   falls back to the standard `'tags'` lookup.
-- Vim's `uri_encode()`/`uri_decode()` exist only from patch 9.1.1669 (E117
-  on 9.1.1652, unknown function in BufEnter Highlight), so the glue carries
-  its own percent codec.
+- The Vim 9.2 floor: `uri_encode()`/`uri_decode()` need patch 9.1.1669, and
+  on 9.1.1652 `'tagfunc'` execution of a `call cursor(...)` cmd dies with
+  E488 trailing `;"<TAB>d`; 9.2 is the tested floor.
 
 ## Pitfalls, Vim-local
 

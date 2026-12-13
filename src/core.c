@@ -603,9 +603,9 @@ out_i64(Out *out, i64 n)
 }
 
 // percent codec: unreserved bytes pass through, every other byte is %HH
-// with uppercase hex. this is the session protocol's string encoding; the
-// Vim client implements the same set locally, so tabs, newlines and `%`
-// itself can never break a line's framing
+// with uppercase hex. this is the session protocol's string encoding;
+// the set matches the URI encoding the Vim client uses, so tabs, newlines
+// and `%` itself can never break a line's framing
 static bool
 pct_plain(u8 ch)
 {

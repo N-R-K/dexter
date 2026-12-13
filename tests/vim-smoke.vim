@@ -498,7 +498,7 @@ try
   call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null, 'highlight_keywords': v:null, 'executable': $DEXTER_BIN})
   win_gotoid(srcwin)
 
-  # a path exercising the glue's percent codec end to end: the directory name
+  # a path exercising uri_encode()/uri_decode() end to end: the directory name
   # carries a space, multi-byte UTF-8 and a literal %41, so the request path,
   # the greeted root, the hit filenames and the highlight path all round-trip
   var weird = fnamemodify($DEXTER_PROJ, ':h') .. '/pr ojé%41'
