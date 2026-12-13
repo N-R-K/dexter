@@ -1,6 +1,6 @@
 # dexter Vim plugin
 
-The glue in `etc/vim/` drives the dexter CLI from Vim: `Ctrl+]` to a
+The glue in `editors/vim/` drives the dexter CLI from Vim: `Ctrl+]` to a
 definition, occurrences and callers in the quickfix list, and macro/type/enum
 highlighting. This file is the one home for everything Vim-side — how the
 glue calls the CLI, the highlight-cache contract, the Vim behaviours the
@@ -23,7 +23,7 @@ macro/type/enum highlighting is sourced on `BufEnter`. The commands and
 `:DexterDef` and `<Plug>(dexter-def)` work through `'tagfunc'`, so a
 `bind_tagfunc` veto leaves them on stock tags behaviour, while
 `:DexterRefs`, `:DexterCallers` and `:DexterInit` stay live regardless. The
-surface, from `etc/vim/plugin/dexter.vim` (its source of truth until a user
+surface, from `editors/vim/plugin/dexter.vim` (its source of truth until a user
 doc exists): `:DexterDef`, `:DexterRefs`, `:DexterCallers` (optional NAME, else
 the word under the cursor) and `<Plug>(dexter-def)`, `<Plug>(dexter-refs)`,
 `<Plug>(dexter-callers)` wrapping them; `:DexterInit [DIR]` (no `<Plug>`
@@ -102,9 +102,9 @@ Migration: `g:dexter_cmd` is removed with no alias; use
 
 ## How the glue calls the CLI
 
-`etc/vim/plugin/dexter.vim` is commands, `<Plug>` mappings and autocmds only,
+`editors/vim/plugin/dexter.vim` is commands, `<Plug>` mappings and autocmds only,
 so loading it costs nothing; every function lives in
-`etc/vim/autoload/dexter.vim`, loaded on first use. When `bind_tagfunc` is
+`editors/vim/autoload/dexter.vim`, loaded on first use. When `bind_tagfunc` is
 effective the plugin sets `'tagfunc'` for C/C++ and quickfix filetypes; when
 `highlight_keywords` is effective it sources highlight keywords on `BufEnter`,
 but only for a file with a `.dexter` above it (`Highlight()` checks both, and

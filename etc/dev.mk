@@ -48,7 +48,7 @@ smoke: dexter-debug
 	*) echo "FAIL smoke: no usage text on stderr"; exit 1;; \
 	esac
 
-# the glue in etc/vim is Vim9script, so its check is a headless Vim rather than
+# the glue in editors/vim is Vim9script, so its check is a headless Vim rather than
 # a compiler; without vim on the box the script prints its one note and exits 0
 vim-test: dexter-debug
 	@./tests/vim-smoke.sh ./dexter-debug

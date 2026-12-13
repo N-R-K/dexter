@@ -451,7 +451,7 @@ edits arriving over filesystems without local events (a remote NFS
 mount) can be missed until `refresh` or an overflow; segments are read
 from disk per query (no RAM segment cache yet) and `highlight.vim` is
 regenerated whole after any change, an O(all segments) cost accepted
-for v1. The Vim client in `etc/vim/` drives the session (see
+for v1. The Vim client in `editors/vim/` drives the session (see
 [vim-plugin.md](vim-plugin.md)).
 
 ## Open questions

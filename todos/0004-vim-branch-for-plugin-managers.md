@@ -6,12 +6,12 @@ Goal: a `vim` branch on the same remote whose root is only the plugin
 tree, so plugin managers could clone a clean branch directly —
 assumed forms `{'branch': 'vim'}`, pinned `vim-vX.Y.Z`, unverified
 against a live manager (see Unknowns) — instead of cloning the
-full-source repo and loading `etc/vim/` via a runtimepath option.
+full-source repo and loading `editors/vim/` via a runtimepath option.
 That runtimepath form works in plain Vim today (`tests/vim-smoke.sh`
-loads `etc/vim/` that way); this branch is for the clean clone only.
+loads `editors/vim/` that way); this branch is for the clean clone only.
 
-Where: plugin source is `etc/vim/plugin/dexter.vim` and
-`etc/vim/autoload/dexter.vim`; install requirements and the plugin
+Where: plugin source is `editors/vim/plugin/dexter.vim` and
+`editors/vim/autoload/dexter.vim`; install requirements and the plugin
 surface are owned by `docs/vim-plugin.md`; the version coupling is the
 session protocol in `src/session.c` (`cmd_session`) and
 `vim-highlight` (`cmd_vim_highlight` in `src/query.c`) reaching
@@ -29,17 +29,17 @@ Approach, decided at filing: orphan branch with incremental commits,
 fast-forward pushes only (not `git subtree split`).
 
 - First tagged release: create the orphan `vim` branch. Root commit
-  holds `plugin/` and `autoload/` copied from that tag's `etc/vim/`,
+  holds `plugin/` and `autoload/` copied from that tag's `editors/vim/`,
   `UNLICENSE` from the repo root at that tag, and a branch-only README
   (its source of truth lives on the `vim` branch, not the
   full-source branch).
 - Each later tagged release: one commit on `vim` copying the new
-  `etc/vim/` tree, the commit message citing the source tag (e.g.
+  `editors/vim/` tree, the commit message citing the source tag (e.g.
   `vim: sync plugin from vX.Y.Z`). Update `UNLICENSE`/README in the
   same commit only when they change. Tag the commit `vim-vX.Y.Z`:
   the `vX.Y.Z` tag points at the full-source commit, not at this
   branch's commit, so the duplicate namespace is needed for pinning.
-- If `etc/vim/` is unchanged since the previous release: no empty
+- If `editors/vim/` is unchanged since the previous release: no empty
   commit; `vim-vX.Y.Z` tags the existing branch tip.
 - Never force-push. Existing manager clones must update by
   fast-forward.
@@ -53,13 +53,13 @@ handshake) is an open question in `docs/PLAN.md`, not part of this
 ticket.
 
 Verification needed, per release: the branch's `plugin/` and
-`autoload/` trees diff empty against the source tag's `etc/vim/`,
+`autoload/` trees diff empty against the source tag's `editors/vim/`,
 and the branch's `UNLICENSE` diffs empty against the tag's repo-root
 `UNLICENSE`, before pushing (the orphan copy is manual; these are
 its completeness checks), and the push is fast-forward. At first
 creation only, confirm a fresh clone of `vim` loads as a
 plugin-manager runtimepath root; whether `tests/vim-smoke.sh` can
-target a branch root is unknown — today it targets `etc/vim/` on
+target a branch root is unknown — today it targets `editors/vim/` on
 the full-source branch. The source tag itself passing the test
 suites is the release checklist's concern, not this ticket's.
 

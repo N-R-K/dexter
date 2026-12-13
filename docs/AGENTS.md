@@ -9,7 +9,7 @@ has one home here — this index points, it does not restate:
 | [architecture.md](architecture.md) | Current architecture: the unity build, the startup handoff, the `os_*` seam contracts, what is deferred, the test suites | Touching the platform seam, startup, module split, or adding an `os_*` primitive |
 | [PLAN.md](PLAN.md) | The design log: why the segment format, refresh model, extraction rules, threading and grammar loading are as they are — measurements, rejected alternatives, known limits, open questions | Changing a decided behaviour, or asking why something is shaped the way it is |
 | [adr/INDEX.md](adr/INDEX.md) | Architecture Decision Records: numbered permanent decisions (rejections and choices), one file each | Recording a decision, or checking why something is rejected |
-| [vim-plugin.md](vim-plugin.md) | The Vim plugin: `etc/vim/` glue, `'tagfunc'`/quickfix behaviour, the highlight cache, the Vim smoke test | The task touches `etc/vim/`, `tests/vim-smoke.*`, or `vim-highlight` from the Vim side |
+| [vim-plugin.md](vim-plugin.md) | The Vim plugin: `editors/vim/` glue, `'tagfunc'`/quickfix behaviour, the highlight cache, the Vim smoke test | The task touches `editors/vim/`, `tests/vim-smoke.*`, or `vim-highlight` from the Vim side |
 
 ## Keeping these docs true
 

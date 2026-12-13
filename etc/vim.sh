@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run Vim with the plugin from etc/vim on the runtimepath and the executable
+# Run Vim with the plugin from editors/vim on the runtimepath and the executable
 # option at this checkout's own ./dexter, so the glue can be tried on a real file without
 # installing either: `etc/vim.sh src/query.c`. Arguments pass through, and
 # 'loadplugins' plus filetype detection are forced so the plugin also works
@@ -25,7 +25,7 @@ make -s -C "$root" dexter
 
 cbs=$(printf '\034')
 
-exec vim --cmd "set runtimepath^=$here/vim" \
+exec vim --cmd "set runtimepath^=$root/editors/vim" \
 	--cmd "call dexter#OptionsSet({'executable': '$root/dexter'})" \
 	--cmd 'set loadplugins | filetype on' \
 	-c 'nnoremap <silent> <c-\>s <Plug>(dexter-refs)|nnoremap <silent> <c-\>c <Plug>(dexter-callers)' \

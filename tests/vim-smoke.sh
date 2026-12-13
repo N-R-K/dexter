@@ -1,5 +1,5 @@
 #!/bin/sh
-# Headless Vim check of the glue in etc/vim: 'tagfunc' navigation, the quickfix
+# Headless Vim check of the glue in editors/vim: 'tagfunc' navigation, the quickfix
 # queries, the highlight list, and the automatic refresh behind every query. The
 # fixture is a local `.dexter` that `dexter init` built once, up front. Vim is no
 # dependency of the core, so a missing vim or binary is a skip with one note, not
@@ -124,13 +124,13 @@ chmod +x "$tmp/dexter-count"
 # -u NONE leaves 'loadplugins' off, so ask for the plugin on the runtimepath;
 # the test then talks to the plugin as any other user's Vim would
 DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_BADVER=$tmp/dexter-badver DEXTER_COUNT_SHIM=$tmp/dexter-count DEXTER_PROJ=$proj \
-	vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/etc/vim" --cmd 'set loadplugins' \
+	vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/editors/vim" --cmd 'set loadplugins' \
 		-S "$here/vim-smoke.vim"
 
 # User DexterSetup fires at the end of plugin load, before the first file:
 # defined in --cmd (before plugins source), its veto leaves the opened
 # file's 'tagfunc' unset. This is the auto-loaded install's config path.
-vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/etc/vim" --cmd 'set loadplugins' \
+vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/editors/vim" --cmd 'set loadplugins' \
 	--cmd "autocmd User DexterSetup call g:DexterOptionsSet({'bind_tagfunc': 0})" \
 	"$proj/src/toggle.c" \
 	-c "call writefile([&l:tagfunc], '$tmp/user-setup.out')" -c 'qall!'

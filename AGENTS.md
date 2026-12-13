@@ -12,7 +12,7 @@ is the index that owns the fuller trigger table when editing docs:
   (unity build, `os_*` contracts, deferred work, test suites).
 - Changing a decided behaviour, or asking why: [docs/PLAN.md](docs/PLAN.md)
   (segment format, extraction limits, threading, rejected alternatives).
-- Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (`etc/vim/` glue,
+- Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (`editors/vim/` glue,
   highlight cache, smoke test) — disclosed, never loaded for core work.
 
 Style: C11 / NRK conventions. Load the nrk-style skill for any new code, and
@@ -39,7 +39,7 @@ compiled alone. Start from the task, not the file name:
 | POSIX syscalls (`os_read`, inotify watches), `main`, the startup 1.5 GiB arena, `oom` | `src/main_posix.c` (includes `src/watcher_inotify.c`) — the only platform files |
 | Unit tests over a fake platform | `tests/test.c` + `tests/harness.c` |
 | Real POSIX seam and end-to-end CLI behaviour | `tests/posix-test.c` |
-| Vim commands, mappings, highlight sourcing | `etc/vim/` — read [docs/vim-plugin.md](docs/vim-plugin.md) first |
+| Vim commands, mappings, highlight sourcing | `editors/vim/` — read [docs/vim-plugin.md](docs/vim-plugin.md) first |
 
 ## Build and test
 
