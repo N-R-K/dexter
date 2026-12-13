@@ -26,7 +26,8 @@ binary. The Makefile target is the recipe of record.
 
 Nothing is mapped by default. Two ambient behaviours are **on by default** and
 can be vetoed (see "Configuration"): `Ctrl+]` rides `'tagfunc'`, and
-macro/type/enum highlighting is sourced on `BufEnter`. The commands and
+macro/type/enum highlighting is asked for on `BufEnter` and sourced
+when the reply lands. The commands and
 `<Plug>` mappings below are always registered, whatever the options — but
 `:DexterDef` and `<Plug>(dexter-def)` work through `'tagfunc'`, so a
 `bind_tagfunc` veto leaves them on stock tags behaviour, while
@@ -59,7 +60,7 @@ call g:DexterOptionsSet({'bind_tagfunc': 0})
 | --- | --- | --- |
 | `enable_defaults` | master switch for the two ambient features | on |
 | `bind_tagfunc` | set `'tagfunc'` for C/C++ and quickfix buffers (`Ctrl+]` rides it) | inherit |
-| `highlight_keywords` | source the highlight cache on `BufEnter` | inherit |
+| `highlight_keywords` | ask for the highlight cache on `BufEnter` | inherit |
 | `executable` | the `dexter` binary to run | `'dexter'` |
 
 Values may be bool (`v:true`/`v:false`), number (`1`/`0`) or string (truthy
@@ -117,8 +118,9 @@ Migration: `g:dexter_cmd` is removed with no alias; use
 so loading it costs nothing; every function lives in
 `editors/vim/autoload/dexter.vim`, loaded on first use. When `bind_tagfunc` is
 effective the plugin sets `'tagfunc'` for C/C++ and quickfix filetypes; when
-`highlight_keywords` is effective it sources highlight keywords on `BufEnter`,
-but only for a file with a `.dexter` above it (`Highlight()` checks both, and
+`highlight_keywords` is effective it asks for highlight keywords on
+`BufEnter` and sources them on completion, but only for a file with a
+`.dexter` above it (`Highlight()` checks both, and
 `BufReadPost` forgets `b:dexter_hl_mtime` the same way so a reload
 re-sources them).
 
@@ -174,10 +176,14 @@ Hit text is filled on the Vim side: a loaded buffer answers from
 is `readfile()`d once per distinct file per query. Filling stops at the
 256 ms budget; hits past it keep empty text (their coordinates are still
 correct). `:DexterInit` is the one remaining one-shot call (`init` via
-`systemlist()`); `Highlight()` rides the session's `highlight` verb like a
-query, with one exception to the budget above: a session's first reply —
-which pays the startup refresh — waits without bound, as the old one-shot
-`vim-highlight` did on `BufEnter`.
+`systemlist()`); `Highlight()` also rides the session's `highlight` verb,
+but completion-driven rather than polled: `BufEnter` sends the verb and
+returns, and the cache sources when the reply lands if that buffer is still
+current (and still in the reply's project), otherwise on its next
+`BufEnter`. A query issued while a highlight is in flight therefore misses
+as busy; on a cold session it may race the startup-refresh highlight and
+miss where `BufEnter` once blocked until warm (cold-start budgeting is
+ticket 0007's question, not this mechanism's).
 
 ### Misses and the `tagfunc` fallback
 
@@ -231,10 +237,19 @@ omitted and no names at all makes a zero-byte file:
 
 The glue clears those groups before each source, so a renamed name stops
 matching, and links with `hi def link` so Vim's own keywords survive. It
-sources the cache on `BufEnter` for C/C++ buffers only, only when
-`highlight_keywords` is effective and the file is in a dexter project (a
-`.dexter` above it), and only when `getftime()` differs from
-`b:dexter_hl_mtime`. A veto or a file with no `.dexter` above it spawns
+asks on `BufEnter` and sources the cache on completion, for C/C++ buffers
+only, only when `highlight_keywords` is effective and the file is in a
+dexter project (a `.dexter` above it), and only when `getftime()` differs
+from `b:dexter_hl_mtime`. The completion sources only if the buffer that
+asked is still current and still in the cache's project; otherwise the
+next `BufEnter` of that buffer re-asks. Repeated `BufEnter`s while one
+highlight is in flight coalesce onto the latest buffer (one verb on the
+wire), and a `BufEnter` during a query or a drain is remembered and sent
+when that same session's reply terminator lands -- the query's, or the
+drained reply's -- freeing it for the retry. A highlight in flight,
+coalesced or remembered is lost if the session dies or the drain
+deadline kills it before that terminator lands; the next `BufEnter`
+re-asks on the respawned session. A veto or a file with no `.dexter` above it spawns
 nothing and is silent; in a project with no cache yet the spawn creates it,
 and a miss there is likewise silent.
 
@@ -255,10 +270,14 @@ rule is stated under "Misses" above, where it bites):
 - The session channel runs newline mode (`out_mode: 'nl'`) with stderr
   merged into it (`err_io: 'out'`): `out_cb` receives one line at a time,
   whatever its source, and no `ch_read*` call is ever made — replies are
-  assembled in the session dict by the callback itself. Waiting is a poll:
-  `Await` sleeps 5 ms at a time and checks `job_status()` (never a closed
-  channel) and the budget between slices. Timers and callbacks fire while
-  Vim waits, `:sleep` included.
+  assembled in the session dict by the callback itself. Query waiting is a
+  poll: `Await` sleeps 5 ms at a time and checks `job_status()` (never a
+  closed channel) and the budget between slices; highlight does not poll,
+  its reply is completion-driven in the callback. Timers and callbacks fire
+  while Vim waits, `:sleep` included, and a `timer_start(0)` scheduled from
+  a callback runs after it returns — the deferred highlight apply, like
+  `OpenQf`'s quickfix open, relies on that to run `:syntax` outside
+  `BufEnter`.
 - A per-list `'quickfixtextfunc'` exists, but the snippet form
   `setqflist(items, 'r', {'quickfixtextfunc': ...})` errors E475 on Vim 9.2
   and rendering happens at draw time, unobservable headless; hit text is
@@ -284,7 +303,15 @@ glue in a headless Vim over a fixture project that ran `dexter init` once,
 pinning the behaviours above (`systemlist()` merging stderr, `tagfunc` `cmd`
 coordinates, the miss/error shape, plus the session transport: warm answers,
 an external edit, both hit-text paths, and the slow-session cancel, busy
-fail-fast and drain recovery behind a delaying shim, plus `:DexterInit` over
+fail-fast and drain recovery behind a delaying shim, plus the async
+highlight pins behind the same shim (`BufEnter` returns before the delayed
+reply, the cache then lands with no further `BufEnter`, repeated
+`BufEnter`s during the spawn delay coalesce onto the latest buffer, and
+a late reply for one project leaves both the buffer switched to and the
+proj2 buffer without `dexter_hl_mtime` at the bounded-poll deadline --
+the 1 s shim against a 10 s deadline makes the reply's landing inferred,
+not observed -- its keywords appearing on return to proj2), plus
+`:DexterInit` over
 fresh trees: the cwd default, an explicit DIR, already-initialized and the
 failure path, plus the option toggles: tagfunc/highlight vetoes, master-off
 with commands live, bool/number/string forms, `v:null` revert, the silent

@@ -118,6 +118,16 @@ def StopDrainTimer(sess: dict<any>)
   endif
 enddef
 
+def StopHlTimer(sess: dict<any>)
+  if sess.hl_timer != 0
+    try
+      timer_stop(sess.hl_timer)
+    catch
+    endtry
+    sess.hl_timer = 0
+  endif
+enddef
+
 # one protocol line, delivered by the nl-mode channel callback whenever Vim
 # pumps the channel, stderr merged into the same stream (err_io out). The
 # order matters: diagnostics and the greeting are recognised even while a
@@ -152,8 +162,20 @@ def SessionLine(sess: dict<any>, line: string)
     if !empty(incumbent) && !(incumbent is sess)
       # another session already serves this root (a different hint
       # spelling spawned this one): alias our hint to it and kill the
-      # newcomer, so the next lookup by hint finds the incumbent
+      # newcomer, so the next lookup by hint finds the incumbent. A
+      # highlight sent or remembered on the newcomer before its greeting
+      # landed dies with it: move it into the incumbent's empty slots
+      # (the remembered case only when the incumbent is free to retry it
+      # now; the sent case rides the same slot so RetryHighlight sends
+      # it there) and retry there, before the kill below
       sessions[sess.key] = incumbent
+      if incumbent.hl_buf == 0
+        incumbent.hl_buf = sess.hl_buf
+      endif
+      if incumbent.hl_want_buf == 0 && !incumbent.awaiting && !incumbent.draining
+        incumbent.hl_want_buf = sess.hl_want_buf != 0 ? sess.hl_want_buf : sess.hl_buf
+      endif
+      RetryHighlight(incumbent)
       sess.done = true
       sess.awaiting = false
       try
@@ -173,6 +195,7 @@ def SessionLine(sess: dict<any>, line: string)
       sess.draining = false
       sess.drain_deadline = 0.0
       StopDrainTimer(sess)
+      RetryHighlight(sess)
     endif
     return
   endif
@@ -187,6 +210,14 @@ def SessionLine(sess: dict<any>, line: string)
     sess.replies += 1
     sess.done = true
     sess.awaiting = false
+    if sess.mode == 'highlight'
+      sess.mode = ''
+      StopHlTimer(sess)
+      var hlbuf = sess.hl_buf
+      var hlpath = sess.hlpath
+      sess.hl_timer = timer_start(0, (_) => ApplyHighlight(sess, hlbuf, hlpath))
+    endif
+    RetryHighlight(sess)
   elseif line == ".\terror"
     sess.replies += 1
     if !sess.diag && sess.mode != 'highlight'
@@ -194,6 +225,10 @@ def SessionLine(sess: dict<any>, line: string)
     endif
     sess.done = true
     sess.awaiting = false
+    if sess.mode == 'highlight'
+      sess.mode = ''
+    endif
+    RetryHighlight(sess)
   elseif strpart(line, 0, 2) == "!\t"
     sess.diag = true
     if sess.mode != 'highlight'
@@ -219,6 +254,7 @@ def DropSession(root: string)
     return
   endif
   StopDrainTimer(sess)
+  StopHlTimer(sess)
   for k in keys(sessions)
     if sessions[k] is sess
       remove(sessions, k)
@@ -246,7 +282,8 @@ def EnsureSession(rootkey: string, path: string): dict<any>
   var newsess: dict<any> = {job: null, ch: null, key: rootkey,
     awaiting: false, done: false, ok: false, diag: false,
     mode: '', hlpath: '', hits: [], replies: 0,
-    draining: false, drain_deadline: 0.0, drain_timer: 0}
+    draining: false, drain_deadline: 0.0, drain_timer: 0,
+    hl_buf: 0, hl_want_buf: 0, hl_timer: 0}
   var job: any = null
   try
     job = job_start([Cmd(), 'session', '--path', path], {in_mode: 'raw',
@@ -317,9 +354,9 @@ def DrainTick(sess: dict<any>)
 enddef
 
 # poll for the awaited reply: SessionLine fills the session as lines arrive
-# while Vim pumps the channel during the short sleeps. A budget of 0 waits
-# without bound (Highlight's first reply, which pays the startup refresh);
-# past a positive budget the query cancels and the session drains instead
+# while Vim pumps the channel during the short sleeps. Queries only poll
+# here; highlight is completion-driven in SessionLine, so BufEnter never
+# waits. Past the budget the query cancels and the session drains instead
 def Await(sess: dict<any>, started: list<number>, budget: float, loud: bool): bool
   while !sess.done
     if budget > 0 && reltimefloat(reltime(started)) >= budget
@@ -429,6 +466,9 @@ export def StopAll()
   endfor
   for sess in uniq
     StopDrainTimer(sess)
+    StopHlTimer(sess)
+    sess.hl_buf = 0
+    sess.hl_want_buf = 0
     try
       if sess.ch != null
         ch_sendraw(sess.ch, "quit\n")
@@ -443,10 +483,79 @@ export def StopAll()
   sessions = {}
 enddef
 
+# send one highlight request for buf: SessionLine defers the source to
+# ApplyHighlight when the reply lands, so BufEnter never waits on it; a
+# send supersedes any highlight remembered while the session was busy.
+# keep_done: a retry send from a reply terminator preserves done/ok, so a
+# polling Await still reads the answered query; a fresh send resets them
+def SendHighlight(sess: dict<any>, buf: number, keep_done: bool)
+  sess.mode = 'highlight'
+  sess.hlpath = ''
+  if !keep_done
+    sess.done = false
+    sess.ok = false
+    sess.diag = false
+  endif
+  sess.hl_buf = buf
+  sess.hl_want_buf = 0
+  sess.awaiting = true
+  try
+    ch_sendraw(sess.ch, "highlight\n")
+  catch
+    sess.awaiting = false
+    sess.hl_buf = 0
+    DropSession(sess.key)
+  endtry
+enddef
+
+# source the cache a highlight reply named, deferred out of the channel
+# callback by a 0ms timer: buf/file are snapshotted at .ok time (the
+# session fields may have moved on by fire time), and it sources only into
+# the buffer that asked, while it is still current and still in that
+# cache's project, so a late reply can never source one project's keywords
+# into another's buffer
+def ApplyHighlight(sess: dict<any>, buf: number, file: string)
+  sess.hl_timer = 0
+  if buf == 0 || !bufexists(buf) || bufnr('%') != buf
+    return
+  endif
+  var ftime = getftime(file)
+  if file == '' || ftime < 0 || get(b:, 'dexter_hl_mtime', -1) == ftime
+    return
+  endif
+  var root = RootFor(expand('%:p'))
+  if root == '' || file !=# root .. '/.dexter/highlight.vim'
+    return
+  endif
+  # clear first so a name that left the index stops matching; link to the C
+  # groups rather than writing to them, which also holds Vim's own keywords
+  silent! syntax clear dexterDefine dexterType dexterConstant
+  hi def link dexterDefine cDefine
+  hi def link dexterType cType
+  hi def link dexterConstant Constant
+  execute 'source ' .. fnameescape(file)
+  b:dexter_hl_mtime = ftime
+enddef
+
+# a highlight asked for while the session was busy (a query in flight, or
+# draining): send it now that the session is free, unless its buffer went away
+def RetryHighlight(sess: dict<any>)
+  if sess.hl_want_buf == 0 || sess.awaiting || sess.draining
+    return
+  endif
+  var buf = sess.hl_want_buf
+  sess.hl_want_buf = 0
+  if bufexists(buf)
+    SendHighlight(sess, buf, true)
+  endif
+enddef
+
 # macros, types and enum constants, from the file the query refreshes; source
-# only when the cached file changed. A miss is silent: no index yet means the
-# user has not run `dexter init`. Vetoed (highlight_keywords off) or outside a
-# dexter project (no .dexter above the file) is silent too, and spawns nothing.
+# only when the cached file changed, once the reply lands in the buffer that
+# asked (ApplyHighlight). Sends and returns: BufEnter never waits on the
+# reply. A miss is silent: no index yet means the user has not run
+# `dexter init`. Vetoed (highlight_keywords off) or outside a dexter project
+# (no .dexter above the file) is silent too, and spawns nothing.
 export def Highlight()
   if !Enabled('highlight_keywords')
     return
@@ -466,42 +575,20 @@ export def Highlight()
   if empty(sess)
     return
   endif
-  if sess.draining || sess.awaiting
+  if sess.draining
+    sess.hl_want_buf = bufnr('%')
     return
   endif
-  sess.mode = 'highlight'
-  sess.hlpath = ''
-  sess.done = false
-  sess.ok = false
-  sess.diag = false
-  sess.awaiting = true
-  var started = reltime()
-  try
-    ch_sendraw(sess.ch, "highlight\n")
-  catch
-    sess.awaiting = false
-    DropSession(sess.key)
-    return
-  endtry
-  var budget = sess.replies == 0 ? 0.0 : 0.256
-  if !Await(sess, started, budget, false)
-    sess.mode = ''
+  if sess.awaiting
+    if sess.mode == 'highlight'
+      # one highlight already in flight: the latest buffer wins, no queue
+      sess.hl_buf = bufnr('%')
+    else
+      sess.hl_want_buf = bufnr('%')
+    endif
     return
   endif
-  sess.mode = ''
-  var file = sess.hlpath
-  var ftime = getftime(file)
-  if file == '' || ftime < 0 || get(b:, 'dexter_hl_mtime', -1) == ftime
-    return
-  endif
-  # clear first so a name that left the index stops matching; link to the C
-  # groups rather than writing to them, which also holds Vim's own keywords
-  silent! syntax clear dexterDefine dexterType dexterConstant
-  hi def link dexterDefine cDefine
-  hi def link dexterType cType
-  hi def link dexterConstant Constant
-  execute 'source ' .. fnameescape(file)
-  b:dexter_hl_mtime = ftime
+  SendHighlight(sess, bufnr('%'), false)
 enddef
 
 # :DexterDef goes through 'tagfunc' as Ctrl+] does, so Vim opens the file the

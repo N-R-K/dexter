@@ -10,6 +10,18 @@ def Coords(entries: list<dict<any>>): list<string>
   return out
 enddef
 
+# highlight now lands on the session reply, not inside BufEnter: forget
+# this buffer's cached mtime, then pump the channel (:sleep does) until
+# the sourced cache sets it again -- waiting on != -1 alone would pass
+# instantly for a buffer sourced earlier, highlight still in flight
+def WaitHlMtime()
+  unlet! b:dexter_hl_mtime
+  var deadline = reltimefloat(reltime()) + 10.0
+  while reltimefloat(reltime()) < deadline && get(b:, 'dexter_hl_mtime', -1) == -1
+    sleep 5m
+  endwhile
+enddef
+
 filetype on
 syntax on
 call g:DexterOptionsSet({'executable': $DEXTER_BIN})
@@ -41,6 +53,7 @@ try
   endwhile
   assert_equal(4, len(getqflist()), 'session warm')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # a query refreshes the index before it answers: the tag lands on the
   # definition, from the index init built
@@ -84,10 +97,11 @@ try
   setlocal tags&
 
   # the cached highlight list: macros, types and enum constants. A reload is a
-  # fresh syntax and BufEnter sources the list, so this checks the plugin's
-  # wiring, not just the function.
+  # fresh syntax and BufEnter asks, the reply sources the list, so this checks
+  # the plugin's wiring, not just the function.
   assert_true(len(glob(index .. '/highlight.vim', false, true)) > 0, 'highlight cache written')
   edit!
+  WaitHlMtime()
   assert_equal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'macro use highlight')
   assert_equal('dexterType', synIDattr(synID(23, 13, 1), 'name'), 'type highlight')
   assert_equal('dexterConstant', synIDattr(synID(24, 14, 1), 'name'), 'enum highlight')
@@ -96,6 +110,20 @@ try
   var hl_mtime = get(b:, 'dexter_hl_mtime', -1)
   execute 'syntax keyword dexterType StaleName'
   dexter#Highlight()
+  # poll instead of a fixed sleep: repeated Refs until a 4-hit answer
+  # proves the session free (the highlight reply landed and its gated
+  # apply ran); clearing the list first so a busy miss, which keeps the
+  # previous list, cannot pass for the answer
+  call setqflist([], 'r')
+  var gatedeadline = reltimefloat(reltime()) + 20.0
+  while reltimefloat(reltime()) < gatedeadline && len(getqflist()) != 4
+    dexter#Refs('alpha')
+    if len(getqflist()) == 4
+      break
+    endif
+    sleep 100m
+  endwhile
+  win_gotoid(srcwin)
   assert_equal(hl_mtime, get(b:, 'dexter_hl_mtime', -1), 'highlight mtime gate')
   assert_equal('dexterType', synIDattr(synID(26, 5, 1), 'name'), 'gate skipped the source')
 
@@ -103,6 +131,7 @@ try
   # any other that left the index stop matching
   unlet b:dexter_hl_mtime
   dexter#Highlight()
+  WaitHlMtime()
   assert_notequal('dexterType', synIDattr(synID(26, 5, 1), 'name'), 'stale keyword cleared')
 
   # refs: the prototype, the definition and the two call sites
@@ -115,6 +144,7 @@ try
   assert_equal($DEXTER_PROJ .. '/src/a.c', bufname(qf[0].bufnr), 'absolute filename')
   assert_equal('quickfix', &buftype, 'quickfix window open')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # an unsaved edit shows in the text: the loaded-buffer path, not the disk
   setline(1, 'int alpha(int x); /* unsaved */')
@@ -122,6 +152,7 @@ try
   assert_equal('int alpha(int x); /* unsaved */', getqflist()[0].text,
     'hit text shows unsaved edits')
   win_gotoid(srcwin)
+  WaitHlMtime()
   setline(1, 'int alpha(int x);')
 
   # the commands, and the word under the cursor as the name
@@ -129,6 +160,7 @@ try
   execute 'DexterRefs'
   assert_equal(['a.c:18:12'], Coords(getqflist()), 'DexterRefs with the word under the cursor')
   win_gotoid(srcwin)
+  WaitHlMtime()
   cursor(1, 1)
   execute 'DexterDef alpha'
   assert_equal(3, line('.'), 'DexterDef definition line')
@@ -143,11 +175,13 @@ try
   execute "normal \<Plug>(dexter-refs)"
   assert_equal(4, len(getqflist()), '<Plug>(dexter-refs)')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # a name that occurs once
   dexter#Refs('lonely')
   assert_equal(['a.c:18:12'], Coords(getqflist()), 'single occurrence')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # callers: the call sites only, no definition. An empty name is the word
   # under the cursor, which `alpha` is at line 3 column 5
@@ -156,6 +190,7 @@ try
   assert_equal(2, len(getqflist()), 'call hits')
   assert_equal(['a.c:10:9', 'a.c:15:9'], Coords(getqflist()), 'call coords')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # the same asked from inside the quickfix window, where the cursor comes to
   # rest on the entry's file name and not on the listed line: the entry answers
@@ -170,6 +205,7 @@ try
   assert_equal(3, line('.'), 'DexterDef from the quickfix window')
   assert_equal('a.c', fnamemodify(expand('%'), ':t'), 'DexterDef opened the file')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # no hits: the previous quickfix list stays
   var before = getqflist()
@@ -189,12 +225,14 @@ try
     Coords(getqflist()), 'refreshed ref coords')
   assert_true(getfsize(seg) > size, 'index rebuilt by the query')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # and the highlight list refreshes the same way, through the function BufEnter
   # calls: the new macro reaches the syntax without any sync
   append(line('$'), ['#define FRESH 3', 'int fresh_use = FRESH;'])
   write
   edit!
+  WaitHlMtime()
   assert_equal('dexterDefine', synIDattr(synID(33, 17, 1), 'name'), 'highlight refreshed')
 
   # an edit made outside Vim is picked up by the next query too: the session
@@ -213,6 +251,7 @@ try
   # a local resolved from the cursor: Ctrl+] on the use in sf lands on sf's
   # definition, not the global's or sg's, and refs lists only sf's hits
   execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/b.c')
+  WaitHlMtime()
   cursor(6, 12)  # on `shared` in sf
   execute "normal \<C-]>"
   assert_equal(5, line('.'), 'Ctrl+] on a local use: local definition line')
@@ -221,6 +260,7 @@ try
   execute 'DexterRefs'
   assert_equal(['b.c:5:9', 'b.c:6:12'], Coords(getqflist()), 'DexterRefs on a local use')
   win_gotoid(srcwin)
+  WaitHlMtime()
 
   # a name with several definitions, asked name-wide: the jump lands on
   # the first, and the quickfix window opens on all of them too. The open
@@ -247,6 +287,7 @@ try
     $DEXTER_PROJ .. '/src/c.c')
   execute 'set path+=' .. fnameescape(sysinc)
   execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/c.c')
+  WaitHlMtime()
   cursor(4, 9)  # on `fakefn`
   execute "normal \<C-]>"
   assert_equal('fake.h', fnamemodify(expand('%'), ':t'), 'include fallback file')
@@ -260,6 +301,7 @@ try
   writefile(['/* beside copy */', 'int fakefn(int x);'], $DEXTER_PROJ .. '/src/fake.h')
   execute 'set path+=' .. fnameescape(sysinc)
   execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/c.c')
+  WaitHlMtime()
   cursor(4, 9)  # on `fakefn`
   execute "normal \<C-]>"
   assert_equal($DEXTER_PROJ .. '/src/fake.h', expand('%:p'), 'beside copy wins')
@@ -276,6 +318,7 @@ try
     $DEXTER_PROJ .. '/src/d.c')
   execute 'set path+=' .. fnameescape(sysinc)
   execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/d.c')
+  WaitHlMtime()
   cursor(4, 9)  # on `deepword`
   execute "normal \<C-]>"
   assert_equal(sysinc .. '/nested.h', expand('%:p'), 'nested include file')
@@ -369,13 +412,62 @@ try
   writefile(['int zeta2(void)', '{', "\treturn 2;", '}', '',
     'int use2(void)', '{', "\treturn zeta2();", '}', '',
     'int omega(void)', '{', "\treturn 2;", '}', '',
-    'int use3(void)', '{', "\treturn omega();", '}'], proj2 .. '/src/z.c')
+    'int use3(void)', '{', "\treturn omega();", '}', '',
+    '#define PROJ2HL 1', 'int hluse = PROJ2HL;'], proj2 .. '/src/z.c')
   writefile(['int other2;'], proj2 .. '/src/other.c')
   systemlist([$DEXTER_BIN, 'init', proj2])
   assert_equal(0, v:shell_error, 'proj2 init')
   call g:DexterOptionsSet({'executable': $DEXTER_SHIM})
-  # highlight off for this section: its first reply waits without bound and
-  # would warm the shimmed session on BufEnter, so no query would cancel
+  # async highlight, behind the same 1 s spawn shim: BufEnter sends and
+  # returns (the reply cannot land while the spawn still sleeps), then the
+  # cache sources on completion with no further BufEnter
+  execute 'edit! ' .. fnameescape(proj2 .. '/src/z.c')
+  assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'async highlight: BufEnter did not wait')
+  WaitHlMtime()
+  assert_true(get(b:, 'dexter_hl_mtime', -1) != -1, 'async highlight lands without another BufEnter')
+  assert_equal('dexterDefine', synIDattr(synID(22, 13, 1), 'name'), 'async highlight keyword resolves')
+
+  # cross-project safety: switch away before the delayed reply lands, and
+  # it must not source proj2's keywords into the buffer landed in (nor, on
+  # drop, into proj2's own buffer while it is not current)
+  dexter#StopAll()
+  execute 'edit! ' .. fnameescape(proj2 .. '/src/z.c')
+  assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'async highlight: prompt return after respawn')
+  var zbuf = bufnr('%')
+  var hlx = fnamemodify($DEXTER_PROJ, ':h') .. '/outside/hlx.c'
+  writefile(['int hluse = PROJ2HL;'], hlx)
+  execute 'edit ' .. fnameescape(hlx)
+  # bounded poll, not a fixed sleep: the shim delays the session 1 s, far
+  # inside this 10 s deadline, so the reply landing is inferred, never
+  # directly observed -- what the asserts below pin is the end state (the
+  # loop breaks early only if proj2's buffer unexpectedly gains the mtime)
+  var hlxdeadline = reltimefloat(reltime()) + 10.0
+  while reltimefloat(reltime()) < hlxdeadline && getbufvar(zbuf, 'dexter_hl_mtime', -1) == -1
+    sleep 100m
+  endwhile
+  assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'late reply not sourced into the wrong buffer')
+  assert_equal(-1, getbufvar(zbuf, 'dexter_hl_mtime', -1), 'late reply dropped, not applied to proj2')
+  assert_notequal('dexterDefine', synIDattr(synID(1, 13, 1), 'name'), 'proj2 keyword unresolved in wrong buffer')
+  execute 'edit ' .. fnameescape(proj2 .. '/src/z.c')
+  WaitHlMtime()
+  assert_equal('dexterDefine', synIDattr(synID(22, 13, 1), 'name'), 'proj2 keywords appear on return')
+
+  # coalescing: two BufEnters during the spawn delay send one highlight,
+  # applied to the latest buffer only, never the superseded one
+  dexter#StopAll()
+  execute 'edit! ' .. fnameescape(proj2 .. '/src/z.c')
+  zbuf = bufnr('%')
+  execute 'edit ' .. fnameescape(proj2 .. '/src/other.c')
+  var otherbuf = bufnr('%')
+  WaitHlMtime()
+  assert_true(getbufvar(otherbuf, 'dexter_hl_mtime', -1) != -1,
+    'coalesced highlight lands on the latest buffer')
+  assert_equal(-1, getbufvar(zbuf, 'dexter_hl_mtime', -1),
+    'coalesced highlight not applied to the superseded buffer')
+
+  dexter#StopAll()
+  # highlight off for this section: an in-flight highlight would make the
+  # first Refs below busy-miss instead of cancel-miss, changing what it pins
   call g:DexterOptionsSet({'highlight_keywords': 0})
   execute 'edit ' .. fnameescape(proj2 .. '/src/z.c')
   messages clear
@@ -417,7 +509,11 @@ try
   savecwd = getcwd()
   execute 'cd ' .. fnameescape($DEXTER_PROJ)
   execute 'edit ./src/a.c'
-  dexter#Refs('alpha')
+  var dotdeadline = reltimefloat(reltime()) + 20.0
+  while reltimefloat(reltime()) < dotdeadline && len(getqflist()) != 6
+    dexter#Refs('alpha')
+    sleep 100m
+  endwhile
   assert_equal(6, len(getqflist()), 'refs via ./ path')
   execute 'cd ' .. fnameescape(savecwd)
   win_gotoid(srcwin)
@@ -431,6 +527,7 @@ try
   call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': 0, 'highlight_keywords': v:null})
   execute 'edit ' .. fnameescape(toggle)
   assert_equal('', &l:tagfunc, 'bind_tagfunc 0 vetoes tagfunc')
+  WaitHlMtime()
   assert_true(get(b:, 'dexter_hl_mtime', -1) != -1, 'highlight on by default')
   bwipeout!
 
@@ -513,6 +610,7 @@ try
   # the greeted root, the hit filenames and the highlight path all round-trip
   var weird = fnamemodify($DEXTER_PROJ, ':h') .. '/pr ojé%41'
   execute 'edit ' .. fnameescape(weird .. '/src/w.c')
+  WaitHlMtime()
   assert_true(get(b:, 'dexter_hl_mtime', -1) > 0, 'highlight in percent-coded path')
   call setqflist([], 'r')
   var weirddeadline = reltimefloat(reltime()) + 20.0
