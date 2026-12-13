@@ -362,22 +362,30 @@ grammar's `parser.c`, not by changing code.
 
 A one-shot query pays, per invocation: process spawn, `git ls-files`,
 grammar reload, a full stat pass over the tree, and whole-segment reads to
-validate the cache. `dexter session [ROOT]` removes that per-query O(repo)
-filesystem work. It serves one already-initialized root over stdin/stdout
-(no `init` or `vim-highlight` inside; the one-shot CLI is unchanged and
-shares the core, segment format, lock and on-disk index):
+validate the cache. `dexter session [--path PATH] [ROOT]` removes that
+per-query O(repo) filesystem work. It serves one already-initialized root
+over stdin/stdout (no `init` inside; the one-shot CLI is unchanged and
+shares the core, segment format, lock and on-disk index). `--path` and a
+positional ROOT are mutually exclusive: with `--path` the root is
+re-resolved from the file, exactly as a one-shot query resolves it:
 
 ```
-def     <name>  <path>  <at>        at = LINE:COL or empty; fields TAB-separated
-refs    <name>  <path>  <at>
-callers <name>  <path>
+def       <name>  <path>  <at>      at = LINE:COL or empty; fields TAB-separated
+refs      <name>  <path>  <at>
+callers   <name>  <path>
+highlight                           refresh like a query, then reply with the highlight-cache path
 refresh                           force a full stat refresh now
 quit                              exit 0 (EOF also exits 0)
 ```
 
-Responses stream hit lines `<enc-path>\t<line>\t<col>`, then a terminator
-line `.\tok` (or `.\terror`); a request that fails before any hit sends
-`!\t<static clause>` first. Nothing but protocol bytes may reach fd 1 —
+The first line out is a greeting, `.\thello\t1\t<enc-root>`, sent before the
+initial refresh: protocol version 1, with the root as resolved, so a client
+spawning by `--path` learns the canonical root and a mismatched plugin can
+refuse the pairing instead of failing cryptically. Responses then stream
+hit lines `<enc-path>\t<line>\t<col>`, then a terminator line `.\tok` (or
+`.\terror`); a request that fails before any hit sends `!\t<static clause>`
+first. The `highlight` reply is one `<enc-path>` line naming
+`ROOT/.dexter/highlight.vim`, then the terminator. Nothing but protocol bytes may reach fd 1 —
 refresh logging uses a silent sink, diagnostics go to stderr. String
 fields are percent-encoded (unreserved `[0-9A-Za-z-_.~]` pass through,
 every other byte is `%HH` uppercase): the set is exactly what a Vim
@@ -453,9 +461,4 @@ for v1. The Vim client in `etc/vim/` drives the session (see
 - **C++ specifics:** `--at` narrowing to a class scope for methods (method
   bodies are scoped to the method name today) and parsing `.h` files as C++
   when they contain C++ rather than always as C.
-- **Plugin/binary version handshake:** the session protocol in
-  `src/session.c` carries no version, so pairing a `vim-vX.Y.Z`
-  plugin with a different dexter build fails only as cryptic session
-  errors. Investigate versioning the protocol and surfacing a
-  mismatch in `etc/vim/`; until then the pairing is to be
-  documented on the future `vim` branch.
+

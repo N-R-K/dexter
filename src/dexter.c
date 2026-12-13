@@ -55,7 +55,7 @@ static const Str CLI_USAGE = S(
 	"\n"
 	"commands:\n"
 	"  init [ROOT]                          initialize ROOT's local index\n"
-	"  session [ROOT]                       long-lived server over stdin/stdout\n"
+	"  session [--path PATH] [ROOT]         long-lived server over stdin/stdout\n"
 	"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
 	"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
 	"  callers [--path PATH] NAME           list every caller of NAME\n"
@@ -96,7 +96,7 @@ dexter_run(Os *os, AppCtx *ctx)
 	OptCtx o = { .args = ctx->args + 1, .nargs = ctx->nargs - 1 };
 	while (opt_next(&o)) {
 		Str arg = {0};
-		if (id != CMD_INIT && id != CMD_SESSION && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
+		if (id != CMD_INIT && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
 			cli.path = arg;
 		}
 		if ((id == CMD_DEF || id == CMD_REFS) && opt(&o, 0, S("at")) &&
@@ -128,6 +128,11 @@ dexter_run(Os *os, AppCtx *ctx)
 	} else if (id == CMD_INIT || id == CMD_SESSION) {
 		if (o.nargs > 1) {
 			out_strv(err, S("dexter: "), cmd, S(" accepts at most one ROOT\n"));
+			out_flush(err);
+			return 2;
+		}
+		if (id == CMD_SESSION && cli.path.s != NULL && o.nargs == 1) {
+			out_strv(err, S("dexter: "), cmd, S(" accepts --path or ROOT, not both\n"));
 			out_flush(err);
 			return 2;
 		}

@@ -374,6 +374,9 @@ try
   systemlist([$DEXTER_BIN, 'init', proj2])
   assert_equal(0, v:shell_error, 'proj2 init')
   call g:DexterOptionsSet({'executable': $DEXTER_SHIM})
+  # highlight off for this section: its first reply waits without bound and
+  # would warm the shimmed session on BufEnter, so no query would cancel
+  call g:DexterOptionsSet({'highlight_keywords': 0})
   execute 'edit ' .. fnameescape(proj2 .. '/src/z.c')
   messages clear
   dexter#Refs('zeta2')
@@ -395,7 +398,28 @@ try
   dexter#Refs('zeta2')
   assert_equal(['z.c:1:5', 'z.c:8:9'], Coords(getqflist()), 'coords with the hit file unloaded')
   assert_equal('int zeta2(void)', getqflist()[0].text, 'hit text from disk')
+  call g:DexterOptionsSet({'executable': $DEXTER_BIN, 'highlight_keywords': v:null})
+  win_gotoid(srcwin)
+
+  # a binary speaking the wrong protocol version: the greeting mismatch
+  # kills the session and the query misses, with one clear message. All
+  # live sessions are stopped first, or the cached real one would answer.
+  dexter#StopAll()
+  call g:DexterOptionsSet({'executable': $DEXTER_BADVER})
+  messages clear
+  dexter#Refs('alpha')
+  assert_match('protocol mismatch', execute('messages'), 'version mismatch reported')
   call g:DexterOptionsSet({'executable': $DEXTER_BIN})
+  win_gotoid(srcwin)
+
+  # a './' spelling of the project path: the hint root can differ in
+  # spelling from the greeted root, and queries must still answer
+  savecwd = getcwd()
+  execute 'cd ' .. fnameescape($DEXTER_PROJ)
+  execute 'edit ./src/a.c'
+  dexter#Refs('alpha')
+  assert_equal(6, len(getqflist()), 'refs via ./ path')
+  execute 'cd ' .. fnameescape(savecwd)
   win_gotoid(srcwin)
 
   # option toggles: each case sets its keys explicitly (v:null clears the

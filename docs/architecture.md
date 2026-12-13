@@ -6,8 +6,10 @@ parses each with tree-sitter, and writes one index segment per file beneath
 above `--path` (default cwd), refresh that index, and print the records whose
 attribute the command selects: definitions, every occurrence, or call sites.
 `dexter vim-highlight [--path PATH]` prints the path of the cached highlight
-file. `dexter session [ROOT]` is the long-lived form of the three queries:
-it serves one already-initialized root over stdin/stdout and refreshes only
+file. `dexter session [--path PATH] [ROOT]` is the long-lived form of the
+three queries (plus `highlight`, which answers with the highlight-cache
+path): it greets with its protocol version and the resolved root, then
+serves one already-initialized root over stdin/stdout and refreshes only
 what its directory watches report changed, instead of paying a full stat
 pass per query (the protocol and the lifetime rules are in
 [PLAN.md](PLAN.md#session-built)). The Vim glue that consumes these commands lives in `etc/vim/` and is

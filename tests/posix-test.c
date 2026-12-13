@@ -1307,9 +1307,15 @@ test_session_e2e(Os *os)
 	close(outpipe[1]);
 
 	u8 buf[8192];
+	int n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	CHECK(n > 0);
+	if (n > 0) {
+		Str greet = { buf, CAST(Size, n) };
+		CHECK(str_match(greet, S(".\thello\t1\t"), STR_HEAD));
+	}
 	Str req1 = S("def\talpha\t\t\n");
 	ASSERT(write(inpipe[1], req1.s, CAST(size_t, req1.len)) == CAST(ssize_t, req1.len));
-	int n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	n = session_reply(outpipe[0], buf, SIZEOF(buf));
 	CHECK(n > 0);
 	if (n > 0) {
 		Str r1 = { buf, CAST(Size, n) };

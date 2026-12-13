@@ -2,7 +2,7 @@ vim9script
 # dexter: the navigation glue. Nothing here is loaded until a command, a <Plug>
 # mapping or 'tagfunc' calls it, so Vim's startup pays nothing for it. Queries
 # go to a long-lived `dexter session` per project root (SessionQuery below);
-# only the highlight lookup and :DexterInit stay one-shot commands.
+# only :DexterInit stays a one-shot command.
 
 # the options store: empty means unset, and a key is present only when set,
 # so Enabled() can fall back to enable_defaults for absent keys (tri-state
@@ -36,9 +36,10 @@ def Cmd(): string
   return get(options, 'executable', 'dexter')
 enddef
 
-# one live session per project root, keyed by root: job, channel, the raw
-# stdout carryover (buf) and stderr carryover (errbuf), and the drain state
-# of a cancelled query (draining, its 60 s deadline, its timer)
+# one live session per project root, keyed by root: job, channel, key, the
+# greeted root, the in-flight reply state (awaiting, done, hits, replies),
+# and the drain state of a cancelled query (draining, its 60 s deadline,
+# its timer)
 var sessions: dict<dict<any>> = {}
 
 # the file a query belongs to: the current buffer, or the quickfix entry under
@@ -59,17 +60,6 @@ def At(): string
   return line('.') .. ':' .. col('.')
 enddef
 
-# build a command. The buffer's file rides along as --path, so dexter finds the
-# nearest `.dexter` above it whatever Vim's cwd is. Only Highlight still runs
-# a one-shot command, so only it uses this.
-def Argv(args: list<string>, path: string): list<string>
-  var cmd = [Cmd(), args[0]]
-  if path != ''
-    cmd += ['--path', path]
-  endif
-  return cmd + args[1 :]
-enddef
-
 # the name a query runs on when none is given: the word under the cursor, or in
 # the quickfix window the name of the entry under it, since the cursor there
 # rests on the entry's file name and not on the listed line. The recorded column
@@ -81,24 +71,6 @@ def Word(): string
     return matchstr(strpart(entries[i].text, entries[i].col - 1), '^\k\+')
   endif
   return expand('<cword>')
-enddef
-
-# run dexter one-shot; return stdout and the exit status. Highlight only: it
-# refreshes the index itself before answering, so no save hook is needed here.
-def Run(args: list<string>, path: string): dict<any>
-  if !executable(Cmd())
-    echomsg 'dexter: not found (executable option)'
-    return {out: [], status: 127}
-  endif
-  if path == ''
-    echomsg 'dexter: no file to find the index from'
-    return {out: [], status: 127}
-  endif
-  var out: any = systemlist(Argv(args, path))
-  if empty(out)  # silence is an empty string here, not an empty list
-    out = []
-  endif
-  return {out: out, status: v:shell_error}
 enddef
 
 # the project root a file belongs to: nearest ancestor of the file's directory
@@ -125,48 +97,108 @@ def RootFor(path: string): string
   return ''
 enddef
 
-# session stderr, line buffered like stdout: startup failures and watch
-# degradation warnings are visible as they arrive, not at the next query
-def SessionErr(sess: dict<any>, msg: string)
-  sess.errbuf ..= msg
-  while stridx(sess.errbuf, "\n") >= 0
-    var nl = stridx(sess.errbuf, "\n")
-    if nl > 0
-      var text = strpart(sess.errbuf, 0, nl)
-      echomsg strpart(text, 0, 8) == 'dexter: ' ? text : 'dexter: ' .. text
-    endif
-    sess.errbuf = strpart(sess.errbuf, nl + 1)
-  endwhile
+def StopDrainTimer(sess: dict<any>)
+  if sess.drain_timer != 0
+    try
+      timer_stop(sess.drain_timer)
+    catch
+    endtry
+    sess.drain_timer = 0
+  endif
 enddef
 
-# channel output arrives here whenever Vim pumps the channel - during the
-# short read slices of a query and while idle alike. While a session drains
-# the reply is consumed and discarded line by line, so the stream is framed
-# again before it serves; the drain timer only watches the deadline
-def DrainConsume(sess: dict<any>)
-  while stridx(sess.buf, "\n") >= 0
-    var nl = stridx(sess.buf, "\n")
-    var line = strpart(sess.buf, 0, nl)
-    sess.buf = strpart(sess.buf, nl + 1)
-    if line == ".\tok" || line == ".\terror"
+# one protocol line, delivered by the nl-mode channel callback whenever Vim
+# pumps the channel, stderr merged into the same stream (err_io out). The
+# order matters: diagnostics and the greeting are recognised even while a
+# reply drains, so a greeting that lands mid-drain still rekeys the session
+def SessionLine(sess: dict<any>, line: string)
+  if strpart(line, 0, 8) == 'dexter: '
+    if sess.awaiting
+      sess.diag = true
+    endif
+    if sess.mode != 'highlight'
+      echomsg line
+    endif
+    return
+  endif
+  if strpart(line, 0, 8) == ".\thello\t"
+    var parts = split(line, "\t", 1)
+    if len(parts) != 4 || parts[2] != '1'
+      echomsg 'dexter: session protocol mismatch'
+      sess.done = true
+      sess.awaiting = false
       sess.draining = false
-      sess.drain_deadline = 0.0
-      if sess.drain_timer != 0
-        try
-          timer_stop(sess.drain_timer)
-        catch
-        endtry
-        sess.drain_timer = 0
-      endif
+      StopDrainTimer(sess)
+      try
+        job_stop(sess.job, 'kill')
+      catch
+      endtry
+      DropSession(sess.key)
       return
     endif
-  endwhile
-enddef
-
-def SessionOut(sess: dict<any>, msg: string)
-  sess.buf ..= msg
+    var greeted = uri_decode(parts[3])
+    var incumbent: dict<any> = get(sessions, greeted, {})
+    if !empty(incumbent) && !(incumbent is sess)
+      # another session already serves this root (a different hint
+      # spelling spawned this one): alias our hint to it and kill the
+      # newcomer, so the next lookup by hint finds the incumbent
+      sessions[sess.key] = incumbent
+      sess.done = true
+      sess.awaiting = false
+      try
+        job_stop(sess.job, 'kill')
+      catch
+      endtry
+      return
+    endif
+    # keep the hint key as an alias: lookups use RootFor hints, whose
+    # spelling can differ from the greeted root ('./' components)
+    sessions[greeted] = sess
+    return
+  endif
   if sess.draining
-    DrainConsume(sess)
+    if line == ".\tok" || line == ".\terror"
+      sess.replies += 1
+      sess.draining = false
+      sess.drain_deadline = 0.0
+      StopDrainTimer(sess)
+    endif
+    return
+  endif
+  if !sess.awaiting
+    if strpart(line, 0, 2) == "!\t"
+      echomsg 'dexter: ' .. strpart(line, 2)
+    endif
+    return
+  endif
+  if line == ".\tok"
+    sess.ok = true
+    sess.replies += 1
+    sess.done = true
+    sess.awaiting = false
+  elseif line == ".\terror"
+    sess.replies += 1
+    if !sess.diag && sess.mode != 'highlight'
+      echomsg 'dexter: session error'
+    endif
+    sess.done = true
+    sess.awaiting = false
+  elseif strpart(line, 0, 2) == "!\t"
+    sess.diag = true
+    if sess.mode != 'highlight'
+      echomsg 'dexter: ' .. strpart(line, 2)
+    endif
+  elseif sess.mode == 'highlight'
+    sess.hlpath = uri_decode(line)
+  else
+    var parts = split(line, "\t", 1)
+    if len(parts) != 3
+      echomsg 'dexter: bad session reply: ' .. line
+      sess.diag = true
+    else
+      add(sess.hits, {filename: uri_decode(parts[0]), lnum: str2nr(parts[1]),
+        col: str2nr(parts[2]), text: '', valid: 1})
+    endif
   endif
 enddef
 
@@ -175,46 +207,47 @@ def DropSession(root: string)
   if empty(sess)
     return
   endif
-  if sess.drain_timer != 0
-    try
-      timer_stop(sess.drain_timer)
-    catch
-    endtry
-    sess.drain_timer = 0
-  endif
-  remove(sessions, root)
+  StopDrainTimer(sess)
+  for k in keys(sessions)
+    if sessions[k] is sess
+      remove(sessions, k)
+    endif
+  endfor
 enddef
 
-# the live session for root, spawned lazily on its first query: the root is
-# fixed for the process's life (`dexter session ROOT`). A dead job is dropped
-# and respawned once here; a spawn failure echomsg's and returns an empty
-# dict, which the caller reads as a miss
-def EnsureSession(root: string): dict<any>
-  var sess: dict<any> = get(sessions, root, {})
+# the live session for rootkey, spawned lazily on its first use: the file
+# rides along as --path and the server re-resolves the root from it, so the
+# greeting may rekey the dict entry to the greeted root. A dead job is
+# dropped and respawned once here; a spawn failure echomsg's and returns an
+# empty dict, which the caller reads as a miss
+def EnsureSession(rootkey: string, path: string): dict<any>
+  var sess: dict<any> = get(sessions, rootkey, {})
   if !empty(sess) && job_status(sess.job) == 'run'
     return sess
   endif
   if !empty(sess)
-    DropSession(root)
+    DropSession(rootkey)
   endif
   if !executable(Cmd())
     echomsg 'dexter: not found (executable option)'
     return {}
   endif
-  var newsess: dict<any> = {job: null, ch: null, buf: '', errbuf: '',
+  var newsess: dict<any> = {job: null, ch: null, key: rootkey,
+    awaiting: false, done: false, ok: false, diag: false,
+    mode: '', hlpath: '', hits: [], replies: 0,
     draining: false, drain_deadline: 0.0, drain_timer: 0}
   var job: any = null
   try
-    job = job_start([Cmd(), 'session', root], {in_mode: 'raw', out_mode: 'raw',
-      err_mode: 'raw', err_cb: (ch, msg) => SessionErr(newsess, msg),
-      out_cb: (ch, msg) => SessionOut(newsess, msg)})
+    job = job_start([Cmd(), 'session', '--path', path], {in_mode: 'raw',
+      out_mode: 'nl', err_io: 'out',
+      out_cb: (ch, msg) => SessionLine(newsess, msg)})
   catch
     echomsg 'dexter: cannot start session: ' .. v:exception
     return {}
   endtry
   newsess.job = job
   newsess.ch = job_getchannel(job)
-  sessions[root] = newsess
+  sessions[rootkey] = newsess
   return newsess
 enddef
 
@@ -251,26 +284,16 @@ def FillText(hits: list<dict<any>>, started: list<number>)
   endfor
 enddef
 
-# the drain timer: the reply itself is consumed by SessionOut as it arrives;
+# the drain timer: the reply itself is consumed by SessionLine as it arrives;
 # this only enforces the bound - past the 60 s deadline, or on a dead job,
 # the session is killed and dropped, and the next query respawns it
-def DrainTick(root: string)
-  var sess: dict<any> = get(sessions, root, {})
-  if empty(sess)
-    return
-  endif
+def DrainTick(sess: dict<any>)
   if !sess.draining
-    if sess.drain_timer != 0
-      try
-        timer_stop(sess.drain_timer)
-      catch
-      endtry
-      sess.drain_timer = 0
-    endif
+    StopDrainTimer(sess)
     return
   endif
   if job_status(sess.job) != 'run'
-    DropSession(root)
+    DropSession(sess.key)
     return
   endif
   if reltimefloat(reltime()) > sess.drain_deadline
@@ -278,8 +301,39 @@ def DrainTick(root: string)
       job_stop(sess.job, 'kill')
     catch
     endtry
-    DropSession(root)
+    DropSession(sess.key)
   endif
+enddef
+
+# poll for the awaited reply: SessionLine fills the session as lines arrive
+# while Vim pumps the channel during the short sleeps. A budget of 0 waits
+# without bound (Highlight's first reply, which pays the startup refresh);
+# past a positive budget the query cancels and the session drains instead
+def Await(sess: dict<any>, started: list<number>, budget: float, loud: bool): bool
+  while !sess.done
+    if budget > 0 && reltimefloat(reltime(started)) >= budget
+      if loud
+        echomsg 'dexter: session slow, query cancelled'
+      endif
+      sess.awaiting = false
+      sess.draining = true
+      sess.drain_deadline = reltimefloat(reltime()) + 60.0
+      if sess.drain_timer == 0
+        sess.drain_timer = timer_start(50, (_) => DrainTick(sess), {repeat: -1})
+      endif
+      return false
+    endif
+    if job_status(sess.job) != 'run'
+      if loud
+        echomsg 'dexter: session died'
+      endif
+      sess.awaiting = false
+      DropSession(sess.key)
+      return false
+    endif
+    sleep 5m
+  endwhile
+  return sess.ok
 enddef
 
 # one query over the session serving path's project. The request is one line:
@@ -310,8 +364,12 @@ def SessionQuery(verb: string, name: string, path: string, at: string): dict<any
     echomsg 'dexter: session busy'
     return miss
   endif
-  var sess = EnsureSession(root)
+  var sess = EnsureSession(root, path)
   if empty(sess)
+    return miss
+  endif
+  if sess.awaiting
+    echomsg 'dexter: session busy'
     return miss
   endif
   var req = verb .. "\t" .. uri_encode(name) .. "\t" .. uri_encode(path)
@@ -319,86 +377,47 @@ def SessionQuery(verb: string, name: string, path: string, at: string): dict<any
     req ..= "\t" .. at
   endif
   req ..= "\n"
+  sess.hits = []
+  sess.done = false
+  sess.ok = false
+  sess.diag = false
+  sess.mode = 'query'
+  sess.hlpath = ''
+  sess.awaiting = true
+  var started = reltime()
   try
     ch_sendraw(sess.ch, req)
   catch
     echomsg 'dexter: session died'
-    DropSession(root)
+    sess.awaiting = false
+    DropSession(sess.key)
     return miss
   endtry
-  var hits: list<dict<any>> = []
-  var diag = false
-  var started = reltime()
-  while true
-    while stridx(sess.buf, "\n") >= 0
-      var nl = stridx(sess.buf, "\n")
-      var line = strpart(sess.buf, 0, nl)
-      sess.buf = strpart(sess.buf, nl + 1)
-      if line == ".\tok"
-        FillText(hits, started)
-        return {hits: hits, ok: true}
-      elseif line == ".\terror"
-        if !diag
-          echomsg 'dexter: session error'
-        endif
-        return miss
-      elseif strpart(line, 0, 2) == "!\t"
-        diag = true
-        echomsg 'dexter: ' .. strpart(line, 2)
-      else
-        var parts = split(line, "\t", 1)
-        if len(parts) != 3
-          echomsg 'dexter: bad session reply: ' .. line
-          diag = true
-        else
-          hits->add({filename: uri_decode(parts[0]), lnum: str2nr(parts[1]),
-            col: str2nr(parts[2]), text: '', valid: 1})
-        endif
-      endif
-    endwhile
-    var elapsed = reltimefloat(reltime(started)) * 1000.0
-    if elapsed >= 256.0
-      echomsg 'dexter: session slow, query cancelled'
-      sess.draining = true
-      sess.drain_deadline = reltimefloat(reltime()) + 60.0
-      if sess.drain_timer == 0
-        sess.drain_timer = timer_start(50, (_) => DrainTick(root), {repeat: -1})
-      endif
-      return miss
-    endif
-    # never read a closed channel: ch_readraw on one blocks past its timeout
-    if job_status(sess.job) != 'run'
-      echomsg 'dexter: session died'
-      DropSession(root)
-      return miss
-    endif
-    # short slices: arriving chunks land in buf through the channel callback
-    # while Vim pumps it during the wait, so a budget-long read would only
-    # wait out its timeout after the reply already arrived
-    var tmo = float2nr(ceil(256.0 - elapsed))
-    if tmo > 16
-      tmo = 16
-    endif
-    var chunk = ch_readraw(sess.ch, {timeout: tmo})
-    if chunk != ''
-      sess.buf ..= chunk
-    endif
-  endwhile
-  return miss
+  if !Await(sess, started, 0.256, true)
+    return miss
+  endif
+  FillText(sess.hits, started)
+  return {hits: sess.hits, ok: true}
 enddef
 
 # Vim is leaving: stop the drain timers, tell every session to quit, and kill
 # as the no-wait fallback - the process is going away regardless
 export def StopAll()
+  var uniq: list<dict<any>> = []
   for root in keys(sessions)
     var sess = sessions[root]
-    if sess.drain_timer != 0
-      try
-        timer_stop(sess.drain_timer)
-      catch
-      endtry
-      sess.drain_timer = 0
+    var seen = false
+    for u in uniq
+      if u is sess
+        seen = true
+      endif
+    endfor
+    if !seen
+      uniq->add(sess)
     endif
+  endfor
+  for sess in uniq
+    StopDrainTimer(sess)
     try
       if sess.ch != null
         ch_sendraw(sess.ch, "quit\n")
@@ -409,8 +428,8 @@ export def StopAll()
       job_stop(sess.job, 'kill')
     catch
     endtry
-    remove(sessions, root)
   endfor
+  sessions = {}
 enddef
 
 # macros, types and enum constants, from the file the query refreshes; source
@@ -422,19 +441,46 @@ export def Highlight()
     return
   endif
   var path = expand('%:p')
-  if path == '' || !executable(Cmd()) || !exists('g:syntax_on')
+  if path == '' || !exists('g:syntax_on')
     return
   endif
-  if RootFor(path) == ''
+  if !executable(Cmd())
     return
   endif
-  var r = Run(['vim-highlight'], path)
-  if r.status != 0 || empty(r.out)
+  var root = RootFor(path)
+  if root == ''
     return
   endif
-  var file = r.out[0]
+  var sess = EnsureSession(root, path)
+  if empty(sess)
+    return
+  endif
+  if sess.draining || sess.awaiting
+    return
+  endif
+  sess.mode = 'highlight'
+  sess.hlpath = ''
+  sess.done = false
+  sess.ok = false
+  sess.diag = false
+  sess.awaiting = true
+  var started = reltime()
+  try
+    ch_sendraw(sess.ch, "highlight\n")
+  catch
+    sess.awaiting = false
+    DropSession(sess.key)
+    return
+  endtry
+  var budget = sess.replies == 0 ? 0.0 : 0.256
+  if !Await(sess, started, budget, false)
+    sess.mode = ''
+    return
+  endif
+  sess.mode = ''
+  var file = sess.hlpath
   var ftime = getftime(file)
-  if ftime < 0 || get(b:, 'dexter_hl_mtime', -1) == ftime
+  if file == '' || ftime < 0 || get(b:, 'dexter_hl_mtime', -1) == ftime
     return
   endif
   # clear first so a name that left the index stops matching; link to the C
@@ -617,6 +663,6 @@ export def Init(dir: string)
   if status != 0
     return
   endif
-  EnsureSession(root)
+  EnsureSession(root, root)
   Highlight()
 enddef

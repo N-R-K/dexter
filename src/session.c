@@ -3,7 +3,7 @@
 // protocol lines are at most this many bytes including the newline;
 // string fields ride percent-encoded (see core.c), so a tab inside a
 // field can never split it and a newline can never end one early
-enum { SESSION_LINE_MAX = 8192 };
+enum { SESSION_LINE_MAX = 8192, SESSION_PROTOCOL_VERSION = 1 };
 
 // everything retained across requests lives in the perm arena: the
 // protocol input buffer, the file table, and the watch backend's state.
@@ -416,13 +416,27 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	Out *err = ctx->err;
 	Arena a = ctx->work;
 
-	PathRes root = sync_init_root(os, &a, ctx, cli.root);
-	if (root.path.s == NULL) {
-		out_strv(err, S("dexter: cannot start session: "), root.err.text, S("\n"));
-		out_flush(err);
-		return 1;
+	Str root_path;
+	Str index;
+	if (cli.path.s != NULL) {
+		IndexRes found = sync_find(os, &a, ctx, cli.path);
+		if (found.root.s == NULL) {
+			out_strv(err, S("dexter: cannot start session: "), found.err.text, S("\n"));
+			out_flush(err);
+			return 1;
+		}
+		root_path = found.root;
+		index = found.index;
+	} else {
+		PathRes root = sync_init_root(os, &a, ctx, cli.root);
+		if (root.path.s == NULL) {
+			out_strv(err, S("dexter: cannot start session: "), root.err.text, S("\n"));
+			out_flush(err);
+			return 1;
+		}
+		root_path = root.path;
+		index = path_join(&a, root_path, S(".dexter"));
 	}
-	Str index = path_join(&a, root.path, S(".dexter"));
 	OsStat marker = os_stat(os, index, 0, a);
 	if (!err_ok(marker.err) || marker.kind != OS_DIR) {
 		out_strv(err, S("dexter: no index at "), index, S(" (run dexter init)\n"));
@@ -453,11 +467,21 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	Session *s = arena_item(&perm, Session);
 	*s = (Session){0};
 	s->perm = perm;
-	s->root = str_dup(&s->perm, root.path);
+	s->root = str_dup(&s->perm, root_path);
 	s->index = str_dup(&s->perm, index);
 	s->seg_dir = path_join(&s->perm, s->index, S("seg"));
 	s->inbuf = arena_array(&s->perm, u8, SESSION_LINE_MAX);
 	Arena work0 = ctx->work;
+
+	out_str(out, S(".\thello\t"));
+	out_i64(out, SESSION_PROTOCOL_VERSION);
+	out_str(out, S("\t"));
+	out_str_pct(out, s->root);
+	out_str(out, S("\n"));
+	out_flush(out);
+	if (out->err) {
+		return 1;
+	}
 
 	// register a watch on the root and every directory holding sources,
 	// plus each ancestor of one up to the root (an unwatched intermediate
@@ -518,6 +542,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 			break;
 		}
 		bool is_refresh = str_eq(verb, S("refresh"));
+		bool is_highlight = str_eq(verb, S("highlight"));
 		u8 mask = 0;
 		bool is_query = true;
 		if (str_eq(verb, S("def"))) {
@@ -529,13 +554,13 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		} else {
 			is_query = false;
 		}
-		if (!is_refresh && !is_query) {
+		if (!is_refresh && !is_highlight && !is_query) {
 			if (session_reply_flush(out, S("unknown request"))) {
 				return 1;
 			}
 			continue;
 		}
-		if (is_refresh && nf != 1) {
+		if ((is_refresh || is_highlight) && nf != 1) {
 			if (session_reply_flush(out, S("bad request"))) {
 				return 1;
 			}
@@ -577,6 +602,15 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 				session_reply_error(out, S("refresh failed"));
 			} else {
 				out_str(out, S(".\tok\n"));
+			}
+		} else if (is_highlight) {
+			if (refresh != 0) {
+				session_reply_error(out, S("refresh failed"));
+			} else {
+				Arena hlscratch = req;
+				Str hlpath = path_join(&hlscratch, s->index, S("highlight.vim"));
+				out_str_pct(out, hlpath);
+				out_str(out, S("\n.\tok\n"));
 			}
 		} else if (refresh != 0) {
 			session_reply_error(out, S("refresh failed"));

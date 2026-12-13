@@ -621,7 +621,7 @@ test_usage(Arena *a)
 		"\n"
 		"commands:\n"
 		"  init [ROOT]                          initialize ROOT's local index\n"
-		"  session [ROOT]                       long-lived server over stdin/stdout\n"
+		"  session [--path PATH] [ROOT]         long-lived server over stdin/stdout\n"
 		"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
 		"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
 		"  callers [--path PATH] NAME           list every caller of NAME\n"
@@ -653,10 +653,10 @@ test_cli_errors(Arena scratch)
 		(Str[]){ S("refs"), S("--at"), S("1:2:3"), S("foo") },
 		(Str[]){ S("def"), S("--at"), S("1:"), S("foo") },
 		(Str[]){ S("session"), S("one"), S("two") },
-		(Str[]){ S("session"), S("--path"), S("/tmp") },
 		(Str[]){ S("session"), S("--at"), S("1:1") },
+		(Str[]){ S("session"), S("--path"), S("/tmp"), S("/p") },
 	};
-	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 3 };
+	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 4 };
 	for (Size i = 0; i < ARRLEN(cases); ++i) {
 		os.captured = 0;
 		ctx.args = cases[i];
@@ -1315,6 +1315,22 @@ session_run_feed(Os *os, Arena base)
 	return status;
 }
 
+static int
+session_run_feed_path(Os *os, Arena base)
+{
+	AppCtx ctx = {0};
+	ctx.mem = base;
+	ctx.cwd = S("/p");
+	ctx.ncpu = 1;
+	Str args[] = { S("session"), S("--path"), S("/p/a.c") };
+	ctx.args = args;
+	ctx.nargs = 3;
+	os->captured1 = 0;
+	int status = dexter_run(os, &ctx);
+	fake_perm_front = ctx.perm.beg;
+	return status;
+}
+
 static Str
 captured1(Os *os)
 {
@@ -1353,12 +1369,14 @@ test_session(Arena *a)
 	// protocol basics over one scripted stdin: hits are TSV with no text
 	// field, framing ends each reply, a bad request errors and the loop
 	// continues, and quit ends the session (the last def is never read)
-	fake_feed(&os, S("def\talpha\t\t\nrefs\talpha\t\t\nbogus\ndef\t%zz\t\t\ndef\t\nquit\textra\nrefresh\textra\nquit\ndef\talpha\t\t\n"));
+	fake_feed(&os, S("def\talpha\t\t\nrefs\talpha\t\t\nbogus\ndef\t%zz\t\t\ndef\t\nquit\textra\nrefresh\textra\nhighlight\textra\nquit\ndef\talpha\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
 	check_str(captured1(&os), S(
+		".\thello\t1\t%2Fp\n"
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
 		"!\tunknown request\n.\terror\n"
+		"!\tbad request\n.\terror\n"
 		"!\tbad request\n.\terror\n"
 		"!\tbad request\n.\terror\n"
 		"!\tbad request\n.\terror\n"
@@ -1380,7 +1398,7 @@ test_session(Arena *a)
 	os.stat_calls = 0;
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
-	check_str(captured1(&os), S(".\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n"));
 	Size stats_plain = os.stat_calls;
 
 	// with the event queued the same query finds beta, at the cost of
@@ -1389,7 +1407,7 @@ test_session(Arena *a)
 	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 	CHECK(os.stat_calls > stats_plain);
 	CHECK(os.stat_calls - stats_plain < 4);
 
@@ -1397,12 +1415,12 @@ test_session(Arena *a)
 	// ordering, and the hit path comes back encoded
 	fake_feed(&os, S("def\tgamma\t%2Fp%2Fsp%20ace.c\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fsp%20ace.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fsp%20ace.c\t1\t5\n.\tok\n"));
 
 	// an unterminated final line at EOF is still answered, then exit 0
 	fake_feed(&os, S("def\tbeta\t\t"));
 	CHECK(session_run_feed(&os, *a) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 
 	// identical requests must not grow the retained arena: the perm
 	// front after one request equals the front after two hundred
@@ -1414,7 +1432,7 @@ test_session(Arena *a)
 	}
 	CHECK(session_run_feed(&os, *a) == 0);
 	CHECK(fake_perm_front == front1);
-	CHECK(captured1(&os).len == 200 * 20);
+	CHECK(captured1(&os).len == 15 + 200 * 20);
 
 	// an overlong line errors and is drained to its newline, so the next
 	// request is answered normally
@@ -1428,8 +1446,16 @@ test_session(Arena *a)
 	fake_feed(&os, (Str){ big + 8000, 1000 });
 	fake_feed(&os, S("\ndef\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
-	CHECK(str_match(captured1(&os), S("!\trequest line too long\n.\terror\n"), STR_HEAD));
+	CHECK(str_match(captured1(&os), S(".\thello\t1\t%2Fp\n!\trequest line too long\n.\terror\n"), STR_HEAD));
 	CHECK(str_index_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"), 0x0) >= 0);
+
+	// spawned by --path (the root re-resolved from the file), the
+	// highlight verb answers with the cached file's path
+	fake_feed(&os, S("highlight\nquit\n"));
+	CHECK(session_run_feed_path(&os, *a) == 0);
+	check_str(captured1(&os), S(
+		".\thello\t1\t%2Fp\n"
+		"%2Fp%2F.dexter%2Fhighlight.vim\n.\tok\n"));
 }
 
 static Size
@@ -1468,7 +1494,7 @@ test_session_dirs(Arena scratch)
 	fake_watch_push(&os, S("/p/newdir"), WATCH_CREATED | WATCH_ISDIR);
 	fake_feed(&os, S("def\txsym\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fnewdir%2Finner%2Fx.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fnewdir%2Finner%2Fx.c\t1\t5\n.\tok\n"));
 	CHECK(fake_count(os.watch_dirs + watches_mark,
 		os.nwatch_dirs - watches_mark, S("/p/newdir/inner")) >= 1);
 	CHECK(fake_count(os.watch_dirs + watches_mark,
@@ -1507,7 +1533,7 @@ test_session_dirs(Arena scratch)
 	fake_watch_push(&os, S("/p"), WATCH_DELETED | WATCH_ISDIR);
 	fake_feed(&os, S("def\tbravo\t\t\ndef\tbsym\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fb.c\t1\t5\n.\tok\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fb.c\t1\t5\n.\tok\n.\tok\n"));
 	Str warn = { os.capture + captured_mark, os.captured - captured_mark };
 	CHECK(str_index_str(warn, S("root directory removed"), 0x0) >= 0);
 	CHECK(fake_count(os.watch_removed + removed_mark,
@@ -1529,7 +1555,7 @@ test_session_dirs(Arena scratch)
 	fake_watch_push(&os, S("/p/sub2"), WATCH_MOVED_TO | WATCH_ISDIR);
 	fake_feed(&os, S("def\tcsym\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fsub2%2Fdeep%2Fc.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fsub2%2Fdeep%2Fc.c\t1\t5\n.\tok\n"));
 	CHECK(fake_count(os.watch_dirs + adds_mark,
 		os.nwatch_dirs - adds_mark, S("/p/sub2/deep")) >= 1);
 	CHECK(fake_count(os.watch_removed + removed_mark,
@@ -1544,7 +1570,7 @@ test_session_dirs(Arena scratch)
 	fake_watch_push(&os, S("/p/sub2/deep"), WATCH_DELETED | WATCH_ISDIR);
 	fake_feed(&os, S("def\tcsym\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S(".\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n"));
 	CHECK(fake_count(os.watch_removed + removed_mark,
 		os.nwatch_removed - removed_mark, S("/p/sub2/deep")) >= 1);
 }
@@ -1639,7 +1665,7 @@ test_session_drain(Arena scratch)
 	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 	CHECK(os.qlen == 0);
 
 	// a dirty refresh re-indexes only its dirty files: another same-size
@@ -1650,7 +1676,7 @@ test_session_drain(Arena scratch)
 	fake_watch_push(&os, S("/p/b.c"), WATCH_CHANGED);
 	fake_feed(&os, S("def\tdeli\t\t\ndef\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S(".\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 }
 
 // a worker error must not commit the fresh stat: the file keeps its old
@@ -1731,7 +1757,7 @@ test_session_stat_restore(Arena scratch)
 	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
 	fake_feed(&os, S("def\tdelta\t\t\ndef\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S(".\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 
 	// clearing the failure and sending refresh retries the file: the
 	// stat has moved (a real write advances mtime), so the full refresh
@@ -1740,7 +1766,7 @@ test_session_stat_restore(Arena scratch)
 	a_ent->mtime_ns = 99999;
 	fake_feed(&os, S("refresh\ndef\tdelta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S(".\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 }
 
 // a dirty refresh that cannot prepare/lock the index must fail the
@@ -1764,7 +1790,7 @@ test_session_lock_fail(Arena scratch)
 	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S("!\trefresh failed\n.\terror\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n!\trefresh failed\n.\terror\n"));
 
 	// clearing the failure and re-queueing the event (the failed
 	// attempt consumed it) indexes beta at the next startup drain
@@ -1772,7 +1798,7 @@ test_session_lock_fail(Arena scratch)
 	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
-	check_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 }
 
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to

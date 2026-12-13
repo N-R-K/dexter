@@ -103,6 +103,15 @@ exec "$DEXTER_BIN" "$@"
 EOF
 chmod +x "$tmp/dexter-shim"
 
+# a shim speaking protocol version 99, so the smoke can pin the greeting
+# mismatch path: one clear message, session killed, query misses
+cat >"$tmp/dexter-badver" <<'EOF'
+#!/bin/sh
+printf '.\thello\t99\t/tmp\n'
+exec sleep 5
+EOF
+chmod +x "$tmp/dexter-badver"
+
 # a shim that logs every invocation, so the no-.dexter case can prove the
 # highlight lookup spawned nothing (a silent failure would pass without it)
 cat >"$tmp/dexter-count" <<EOF
@@ -114,7 +123,7 @@ chmod +x "$tmp/dexter-count"
 
 # -u NONE leaves 'loadplugins' off, so ask for the plugin on the runtimepath;
 # the test then talks to the plugin as any other user's Vim would
-DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_COUNT_SHIM=$tmp/dexter-count DEXTER_PROJ=$proj \
+DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_BADVER=$tmp/dexter-badver DEXTER_COUNT_SHIM=$tmp/dexter-count DEXTER_PROJ=$proj \
 	vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/etc/vim" --cmd 'set loadplugins' \
 		-S "$here/vim-smoke.vim"
 

@@ -111,27 +111,34 @@ but only for a file with a `.dexter` above it (`Highlight()` checks both, and
 `BufReadPost` forgets `b:dexter_hl_mtime` the same way so a reload
 re-sources them).
 
-Every query goes to a long-lived `dexter session ROOT` process over a raw
-channel, one per project root, spawned lazily on that root's first query and
-respawned when dead (`VimLeavePre` tells them all to quit). The root is the
-nearest ancestor of the buffer's file holding a `.dexter` directory — the
-glue's mirror of dexter's own `--path` walk-up, whatever Vim's cwd is — and
-it is fixed at spawn. No ancestor means no spawn: an echomsg points at
-`dexter init` and the query misses. The session refreshes before it answers
-(watch events drained, else a stat walk), so a source edit needs no save
-hook here.
+Every query goes to a long-lived `dexter session --path PATH` process over
+a newline-mode channel (`out_mode: 'nl'`, stderr merged in via
+`err_io: 'out'`), one per project root, spawned lazily on that root's first
+use and respawned when dead (`VimLeavePre` tells them all to quit). The
+glue's root hint is the nearest ancestor of the buffer's file holding a
+`.dexter` directory — its mirror of dexter's own `--path` walk-up, whatever
+Vim's cwd is — and indexes the session dict until the greeting lands: the
+server greets with `.\thello\t1\tpct(root)` as its first line, the glue
+checks the protocol version against its own and rekeys the session to the
+greeted root, the root C resolved from `--path`. No ancestor means no
+spawn: an echomsg points at `dexter init` and the query misses. The session
+refreshes before it answers (watch events drained, else a stat walk), so a
+source edit needs no save hook here.
 
-The wire is one line each way (`src/session.c` is the server): the request
-is `verb TAB pct(name) [TAB pct(path) [TAB LINE:COL]]`, fields
-percent-encoded with the same unreserved set as Vim's `uri_encode()`,
+The wire is one line each way (`src/session.c` is the server): after the
+greeting, the request is `verb TAB pct(name) [TAB pct(path) [TAB LINE:COL]]`,
+fields percent-encoded with the same unreserved set as Vim's `uri_encode()`,
 positional so an `--at` with no path rides an empty field; `def`/`refs` from
 the cursor pass the byte `LINE:COL`, a name typed by hand, a quickfix-window
-query and `callers` stay name-wide. The reply carries no source text: hit
-lines of `pct(abs-path) TAB line TAB col` then a `.` terminator (`ok` or
-`error`); a whole-error reply is one `!` diagnostic line plus the error
-terminator, and a damaged scan ends in a bare error terminator after partial
-hits, which the glue discards. Diagnostics echomsg as they arrive, and the
-session's own stderr does too.
+query and `callers` stay name-wide. `highlight` is the one fieldless verb:
+it refreshes like a query and replies with one `pct(highlight-cache-path)`
+line. The reply carries no source text: hit lines of
+`pct(abs-path) TAB line TAB col` then a `.` terminator (`ok` or `error`); a
+whole-error reply is one `!` diagnostic line plus the error terminator, and
+a damaged scan ends in a bare error terminator after partial hits, which the
+glue discards. Diagnostics echomsg as they arrive, and the session's own
+stderr does too (it rides the same merged stream, recognised by its
+`dexter: ` prefix).
 
 In the quickfix window there is no buffer file and the cursor rests on the
 entry's file name. The commands (`:DexterDef`/`Refs`/`Callers` with no NAME)
@@ -155,8 +162,11 @@ Hit text is filled on the Vim side: a loaded buffer answers from
 `getbufline()` (the in-memory copy, unsaved edits included), any other file
 is `readfile()`d once per distinct file per query. Filling stops at the
 256 ms budget; hits past it keep empty text (their coordinates are still
-correct). `Highlight()` and `:DexterInit` are the two
-remaining one-shot calls (`vim-highlight` and `init` via `systemlist()`).
+correct). `:DexterInit` is the one remaining one-shot call (`init` via
+`systemlist()`); `Highlight()` rides the session's `highlight` verb like a
+query, with one exception to the budget above: a session's first reply —
+which pays the startup refresh — waits without bound, as the old one-shot
+`vim-highlight` did on `BufEnter`.
 
 ### Misses and the `tagfunc` fallback
 
@@ -189,8 +199,10 @@ the jump lands, handing focus back to the window the jump landed in.
 `dexter vim-highlight [--path PATH]` takes no NAME: it refreshes the index
 like every query (the refresh in `src/sync.c` is the only writer) and prints
 the absolute path of `ROOT/.dexter/highlight.vim`. An absent marker or a
-failed refresh exits 1 before the path is printed. The glue fetches it with
-that one-shot command, not over the session. The file is rewritten
+failed refresh exits 1 before the path is printed. The glue no longer runs
+that one-shot: it asks the session's `highlight` verb instead, which
+refreshes the same way and replies with the same path percent-encoded. The
+file is rewritten
 atomically (temp + rename) only when a segment was indexed or removed, the
 format was reset, or it is missing; an unchanged refresh leaves its mtime
 alone so Vim sees no change. Another project's query never touches it, and
@@ -225,16 +237,17 @@ Probed once, relied on ever since. If the smoke suite contradicts one, the
 fact went stale — fix the list here in the same change (the E1299 window
 rule is stated under "Misses" above, where it bites):
 
-- `systemlist()` (the `vim-highlight` and `init` one-shots) takes no `cwd`, merges stderr
+- `systemlist()` (the `init` one-shot) takes no `cwd`, merges stderr
   into stdout, runs a List argument as argv with no shell, reports status in
   `v:shell_error`, and returns `''` rather than `[]` when the command prints
   nothing.
-- Channel output that arrives outside a blocking `ch_readraw()` is delivered
-  to `out_cb` only; a later `ch_readraw()` — timeout 0 included — does not
-  retrieve it, and `ch_readraw()` on a closed channel blocks past its
-  timeout. Hence `out_cb` appends to the session buffer and queries read in
-  short slices, with `job_status()` checked before every read. Timers and
-  callbacks fire while Vim waits, `:sleep` included.
+- The session channel runs newline mode (`out_mode: 'nl'`) with stderr
+  merged into it (`err_io: 'out'`): `out_cb` receives one line at a time,
+  whatever its source, and no `ch_read*` call is ever made — replies are
+  assembled in the session dict by the callback itself. Waiting is a poll:
+  `Await` sleeps 5 ms at a time and checks `job_status()` (never a closed
+  channel) and the budget between slices. Timers and callbacks fire while
+  Vim waits, `:sleep` included.
 - A per-list `'quickfixtextfunc'` exists, but the snippet form
   `setqflist(items, 'r', {'quickfixtextfunc': ...})` errors E475 on Vim 9.2
   and rendering happens at draw time, unobservable headless; hit text is
