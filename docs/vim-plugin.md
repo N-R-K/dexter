@@ -14,6 +14,12 @@ uninitialized project fails (a
 `def` miss then falls back as below); the fix is `dexter init` there, not a
 Vim-side index.
 
+Install the plugin with `make install-vim VIM_INSTALL_DIR="$HOME/.config/vim/pack/dexter/start/dexter"`:
+it copies `editors/vim/{plugin,autoload}/dexter.vim` into that package dir,
+creating the `plugin/` and `autoload/` subdirs, and refuses to run while
+`VIM_INSTALL_DIR` is unset. Plain `make install` installs only the `dexter`
+binary. The Makefile target is the recipe of record.
+
 ## Surface, in brief
 
 Nothing is mapped by default. Two ambient behaviours are **on by default** and
