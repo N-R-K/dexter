@@ -16,7 +16,7 @@ endif
 export var options: dict<any> = {}
 
 export def OptionsSet(opts: dict<any>)
-  var valid_keys = ['enable_defaults', 'bind_tagfunc', 'highlight_keywords', 'executable']
+  var valid_keys = ['enable_defaults', 'bind_tagfunc', 'highlight_keywords', 'def_open_qf', 'executable']
   for [k, v] in opts->items()
     if index(valid_keys, k) < 0
       echomsg 'dexter: unknown option ' .. k .. ' (valid: ' .. join(valid_keys, ', ') .. ')'
@@ -613,6 +613,15 @@ def NoHit(): any
 enddef
 
 
+# fill the quickfix list as a new stack entry, so the previous list stays
+# reachable with :colder/:cnewer: an omitted action pushes it, while one
+# explicit-'r' call carrying items+title would replace it in place; the
+# 'r' relabel after the no-action fill touches only the new entry
+def SetQfList(items: list<dict<any>>, title: string)
+  setqflist(items)
+  setqflist([], 'r', {title: title})
+enddef
+
 # open the quickfix window, then hand the focus back to the window the
 # jump landed in: 'copen' leaves the cursor in the quickfix window, and
 # the definition just jumped to is where the cursor belongs
@@ -657,10 +666,14 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
     # its window changes window, which 'tagfunc' forbids (E1299 once it
     # returns), so the open waits for a 0ms timer and runs after the jump
     # has landed. taglist() and completion never reach here: their 'r'
-    # flag returned NoHit above.
-    setqflist([], 'r', {items: hits, title: 'dexter def ' .. name})
-    var win = win_getid()
-    timer_start(0, (_) => OpenQf(win))
+    # flag returned NoHit above. With def_open_qf off no window opens:
+    # the jump lands on the first definition and the filled list is
+    # still there for :copen.
+    SetQfList(hits, 'dexter def ' .. name)
+    if Enabled('def_open_qf')
+      var win = win_getid()
+      timer_start(0, (_) => OpenQf(win))
+    endif
   endif
   if empty(items)
     # the fallback is `[` Ctrl-I itself, run as :ijump so the name is the
@@ -722,7 +735,7 @@ def Qf(cmd: string, name: string)
     echomsg 'dexter: no hits for ' .. n
     return
   endif
-  setqflist([], 'r', {items: hits, title: 'dexter ' .. cmd .. ' ' .. n})
+  SetQfList(hits, 'dexter ' .. cmd .. ' ' .. n)
   copen
   echomsg 'dexter: ' .. len(hits) .. ' hits for ' .. n
 enddef
