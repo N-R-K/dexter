@@ -4,8 +4,36 @@ vim9script
 # go to a long-lived `dexter session` per project root (SessionQuery below);
 # only the highlight lookup and :DexterInit stay one-shot commands.
 
+# the options store: empty means unset, and a key is present only when set,
+# so Enabled() can fall back to enable_defaults for absent keys (tri-state
+# inherit) -- never materialize defaults here
+export var options: dict<any> = {}
+
+export def OptionsSet(opts: dict<any>)
+  for [k, v] in opts->items()
+    if v == null
+      if has_key(options, k)
+        remove(options, k)
+      endif
+    else
+      options[k] = v
+    endif
+  endfor
+enddef
+
+export def Enabled(feature: string): bool
+  var v: any = get(options, feature, get(options, 'enable_defaults', true))
+  if type(v) == v:t_bool
+    return v
+  endif
+  if type(v) == v:t_string
+    return v != '' && v != '0'
+  endif
+  return v != 0
+enddef
+
 def Cmd(): string
-  return get(g:, 'dexter_cmd', 'dexter')
+  return get(options, 'executable', 'dexter')
 enddef
 
 # one live session per project root, keyed by root: job, channel, the raw
@@ -59,7 +87,7 @@ enddef
 # refreshes the index itself before answering, so no save hook is needed here.
 def Run(args: list<string>, path: string): dict<any>
   if !executable(Cmd())
-    echomsg 'dexter: not found (g:dexter_cmd)'
+    echomsg 'dexter: not found (executable option)'
     return {out: [], status: 127}
   endif
   if path == ''
@@ -170,7 +198,7 @@ def EnsureSession(root: string): dict<any>
     DropSession(root)
   endif
   if !executable(Cmd())
-    echomsg 'dexter: not found (g:dexter_cmd)'
+    echomsg 'dexter: not found (executable option)'
     return {}
   endif
   var newsess: dict<any> = {job: null, ch: null, buf: '', errbuf: '',
@@ -387,10 +415,17 @@ enddef
 
 # macros, types and enum constants, from the file the query refreshes; source
 # only when the cached file changed. A miss is silent: no index yet means the
-# user has not run `dexter init`.
+# user has not run `dexter init`. Vetoed (highlight_keywords off) or outside a
+# dexter project (no .dexter above the file) is silent too, and spawns nothing.
 export def Highlight()
+  if !Enabled('highlight_keywords')
+    return
+  endif
   var path = expand('%:p')
   if path == '' || !executable(Cmd()) || !exists('g:syntax_on')
+    return
+  endif
+  if RootFor(path) == ''
     return
   endif
   var r = Run(['vim-highlight'], path)
@@ -571,7 +606,7 @@ export def Init(dir: string)
     root = root[: len(root) - 2]
   endif
   if !executable(Cmd())
-    echomsg 'dexter: not found (g:dexter_cmd)'
+    echomsg 'dexter: not found (executable option)'
     return
   endif
   var out = systemlist([Cmd(), 'init', root])

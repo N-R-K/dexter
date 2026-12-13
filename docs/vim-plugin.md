@@ -8,21 +8,27 @@ glue is shaped around, and the Vim tests — so core work need not load it.
 No user-facing Vim help ships yet; one will be written later, from the
 surface below, and this file will then point at it rather than grow into it.
 
-Requires Vim 9.0+, a `dexter` binary on `$PATH` (or `g:dexter_cmd`), and one
-`dexter init` per project. A query in an uninitialized project fails (a
+Requires Vim 9.0+, a `dexter` binary on `$PATH` (or the `executable` option —
+see "Configuration" below), and one `dexter init` per project. A query in an
+uninitialized project fails (a
 `def` miss then falls back as below); the fix is `dexter init` there, not a
 Vim-side index.
 
 ## Surface, in brief
 
-Nothing is mapped by default; `Ctrl+]` rides `'tagfunc'`. The surface, from
-`etc/vim/plugin/dexter.vim` (its source of truth until a user doc exists):
-`:DexterDef`, `:DexterRefs`, `:DexterCallers` (optional NAME, else the word
-under the cursor) and `<Plug>(dexter-def)`, `<Plug>(dexter-refs)`,
+Nothing is mapped by default. Two ambient behaviours are **on by default** and
+can be vetoed (see "Configuration"): `Ctrl+]` rides `'tagfunc'`, and
+macro/type/enum highlighting is sourced on `BufEnter`. The commands and
+`<Plug>` mappings below are always registered, whatever the options — but
+`:DexterDef` and `<Plug>(dexter-def)` work through `'tagfunc'`, so a
+`bind_tagfunc` veto leaves them on stock tags behaviour, while
+`:DexterRefs`, `:DexterCallers` and `:DexterInit` stay live regardless. The
+surface, from `etc/vim/plugin/dexter.vim` (its source of truth until a user
+doc exists): `:DexterDef`, `:DexterRefs`, `:DexterCallers` (optional NAME, else
+the word under the cursor) and `<Plug>(dexter-def)`, `<Plug>(dexter-refs)`,
 `<Plug>(dexter-callers)` wrapping them; `:DexterInit [DIR]` (no `<Plug>`
-mapping); `g:dexter_cmd` (default `'dexter'`)
-names the binary. Several definitions: land on the first, open the quickfix
-window on all (see "Misses" below for how, and its `timer_start(0)`).
+mapping). Several definitions: land on the first, open the quickfix window on
+all (see "Misses" below for how, and its `timer_start(0)`).
 
 `:DexterInit` builds the index synchronously through a one-shot
 `dexter init DIR`: DIR defaults to Vim's cwd, **not** the edited file's
@@ -32,13 +38,77 @@ output is reported as messages; on success the root's session is warmed
 and `Highlight()` re-run for the current buffer, on failure nothing else
 happens. It is the command the no-index hint names (`(run :DexterInit)`).
 
+### Configuration
+
+Options are set by merging a dict, never by materializing defaults — an unset
+key stays unset, which is what makes the tri-state rule below work:
+
+```vim
+call g:DexterOptionsSet({'bind_tagfunc': 0})
+```
+
+| Key | Meaning | Unset |
+| --- | --- | --- |
+| `enable_defaults` | master switch for the two ambient features | on |
+| `bind_tagfunc` | set `'tagfunc'` for C/C++ and quickfix buffers (`Ctrl+]` rides it) | inherit |
+| `highlight_keywords` | source the highlight cache on `BufEnter` | inherit |
+| `executable` | the `dexter` binary to run | `'dexter'` |
+
+Values may be bool (`v:true`/`v:false`), number (`1`/`0`) or string (truthy
+unless `''` or `'0'`). The feature keys inherit tri-state style — a specific
+key wins, then the master, then on:
+
+| `enable_defaults` | `bind_tagfunc` | `'tagfunc'` bound |
+| --- | --- | --- |
+| unset | unset | yes |
+| `0` | unset | no |
+| `0` | `true` | yes |
+| unset | `0` | no |
+
+`highlight_keywords` follows the same rule. Calls merge into the store: a
+later call overwrites the keys it names and leaves the rest, and a key set to
+`v:null` is deleted — reverted to inherit/default — rather than set to null.
+
+`g:DexterOptionsSet` is callable once the plugin is loaded (after
+`:packadd`, or from a plugin manager's post-load hook); the first call loads
+the autoload, so it costs nothing before that. For installs that load the
+plugin automatically, define a `User` autocmd first — the plugin fires it, if
+one exists, at the end of `plugin/dexter.vim`:
+
+```vim
+augroup dexter-setup
+  autocmd!
+  autocmd User DexterSetup call g:DexterOptionsSet({'bind_tagfunc': 0})
+augroup END
+```
+
+`dexter#OptionsSet({...})` is the same setter spelled through the autoload
+directly, for a vimrc that sets options before any packadd.
+
+Worked examples: only tagfunc off (stock `Ctrl+]`, highlighting on) —
+`{'bind_tagfunc': 0}`; all ambient behaviour off (`:DexterRefs`,
+`:DexterCallers` and `:DexterInit` live; `:DexterDef` rides `'tagfunc'`, so
+it goes with it) — `{'enable_defaults': 0}`; a binary not on `$PATH` —
+`{'executable': '/path/to/dexter'}`.
+
+Two mid-session edges: turning `bind_tagfunc` off does not unset `'tagfunc'`
+in already-open buffers (the `FileType` autocmd has already fired; only a
+re-trigger — reopen, `:setfiletype` — re-reads it), and turning
+`highlight_keywords` off does not remove already-sourced keywords (they stay
+until the buffer is reloaded).
+
+Migration: `g:dexter_cmd` is removed with no alias; use
+`g:DexterOptionsSet({'executable': ...})`.
+
 ## How the glue calls the CLI
 
 `etc/vim/plugin/dexter.vim` is commands, `<Plug>` mappings and autocmds only,
 so loading it costs nothing; every function lives in
-`etc/vim/autoload/dexter.vim`, loaded on first use. The plugin sets
-`'tagfunc'` for C/C++ and quickfix filetypes and sources highlight keywords
-on `BufEnter` (`BufReadPost` forgets `b:dexter_hl_mtime` so a reload
+`etc/vim/autoload/dexter.vim`, loaded on first use. When `bind_tagfunc` is
+effective the plugin sets `'tagfunc'` for C/C++ and quickfix filetypes; when
+`highlight_keywords` is effective it sources highlight keywords on `BufEnter`,
+but only for a file with a `.dexter` above it (`Highlight()` checks both, and
+`BufReadPost` forgets `b:dexter_hl_mtime` the same way so a reload
 re-sources them).
 
 Every query goes to a long-lived `dexter session ROOT` process over a raw
@@ -138,8 +208,12 @@ omitted and no names at all makes a zero-byte file:
 
 The glue clears those groups before each source, so a renamed name stops
 matching, and links with `hi def link` so Vim's own keywords survive. It
-sources the cache on `BufEnter` for C/C++ buffers only, and only when
-`getftime()` differs from `b:dexter_hl_mtime`; a miss is silent.
+sources the cache on `BufEnter` for C/C++ buffers only, only when
+`highlight_keywords` is effective and the file is in a dexter project (a
+`.dexter` above it), and only when `getftime()` differs from
+`b:dexter_hl_mtime`. A veto or a file with no `.dexter` above it spawns
+nothing and is silent; in a project with no cache yet the spawn creates it,
+and a miss there is likewise silent.
 
 Treat `highlight.vim` as trusted code: the plugin `:source`s a user-owned
 cache with no validation, so a tampered file runs Vimscript. `:sandbox
@@ -185,7 +259,11 @@ coordinates, the miss/error shape, plus the session transport: warm answers,
 an external edit, both hit-text paths, and the slow-session cancel, busy
 fail-fast and drain recovery behind a delaying shim, plus `:DexterInit` over
 fresh trees: the cwd default, an explicit DIR, already-initialized and the
-failure path). Without `vim` it prints one note and
+failure path, plus the option toggles: tagfunc/highlight vetoes, master-off
+with commands live, bool/number/string forms, `v:null` revert, the silent
+no-`.dexter` guard (a counting shim proves nothing spawned), and a second
+headless run proving `User DexterSetup` fires at plugin load). Without `vim`
+it prints one note and
 exits 0. `etc/vim.sh FILE` runs the same glue by hand on a real file with
 this checkout's own `./dexter` (building it if needed) and the old cscope
 setup's two keys.

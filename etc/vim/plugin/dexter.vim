@@ -7,9 +7,12 @@ if exists('g:loaded_dexter')
 endif
 g:loaded_dexter = 1
 
-if !exists('g:dexter_cmd')
-  g:dexter_cmd = 'dexter'
-endif
+# options go through g:DexterOptionsSet() below; see docs/vim-plugin.md
+
+# calling it loads the autoload on first use
+def g:DexterOptionsSet(opts: dict<any>)
+  dexter#OptionsSet(opts)
+enddef
 
 command! -nargs=? DexterDef dexter#DefCmd(<q-args>)
 command! -nargs=? DexterRefs dexter#Refs(<q-args>)
@@ -24,16 +27,23 @@ augroup dexter
   autocmd!
   # a reload rebuilds the syntax, so forget the mtime and let BufEnter source
   # the keywords again
-  autocmd BufReadPost *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx unlet! b:dexter_hl_mtime
+  autocmd BufReadPost *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx if dexter#Enabled('highlight_keywords') | unlet! b:dexter_hl_mtime | endif
   # source the cached macro/type/enum keywords when a C/C++ buffer is entered:
-  # the query refreshes them itself, and the miss is silent until `dexter init`
+  # the query refreshes them itself, and the miss is silent until `dexter init`;
+  # the highlight_keywords gate and the .dexter guard live in Highlight()
   autocmd BufEnter *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx dexter#Highlight()
   # the string form resolves the autoload function on first use
-  autocmd FileType c,cpp setlocal tagfunc=dexter#Def
+  autocmd FileType c,cpp if dexter#Enabled('bind_tagfunc') | setlocal tagfunc=dexter#Def | endif
   # the quickfix window has no file of its own: its entries name theirs, so a
   # definition can be asked for from the list as well as from a source buffer
-  autocmd FileType qf setlocal tagfunc=dexter#Def
+  autocmd FileType qf if dexter#Enabled('bind_tagfunc') | setlocal tagfunc=dexter#Def | endif
   # tell every live session to quit on exit; StopAll also kills as the
   # no-wait fallback, since Vim is leaving regardless
   autocmd VimLeavePre * dexter#StopAll()
 augroup END
+
+# let auto-loaded installs (e.g. packadd from a plugin manager) set options
+# once the plugin is in: fire only if a User DexterSetup autocmd exists
+if exists('#User#DexterSetup')
+  doautocmd User DexterSetup
+endif

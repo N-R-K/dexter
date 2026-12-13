@@ -1,6 +1,6 @@
 #!/bin/sh
-# Run Vim with the plugin from etc/vim on the runtimepath and g:dexter_cmd at
-# this checkout's own ./dexter, so the glue can be tried on a real file without
+# Run Vim with the plugin from etc/vim on the runtimepath and the executable
+# option at this checkout's own ./dexter, so the glue can be tried on a real file without
 # installing either: `etc/vim.sh src/query.c`. Arguments pass through, and
 # 'loadplugins' plus filetype detection are forced so the plugin also works
 # when the wrapper is handed -u NONE.
@@ -12,9 +12,11 @@
 # send: it sends the raw byte, which does not reach the notation's mapping, so
 # both forms are mapped.
 #
-# The mappings come after the vimrc, with -c: Vim lists a mapping made in --cmd
-# but never fires it in a terminal, so --cmd carries only what the plugin needs
-# before it loads. -c also lets <Leader> follow a 'mapleader' set by the vimrc.
+# The executable is set in --cmd, right after the runtimepath: the first
+# file's BufEnter fires before any -c runs, so a -c setter would be too late
+# for it. The mappings come after the vimrc, with -c: Vim lists a mapping made
+# in --cmd but never fires it in a terminal, and -c lets <Leader> follow a
+# 'mapleader' set by the vimrc.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,7 +26,7 @@ make -s -C "$root" dexter
 cbs=$(printf '\034')
 
 exec vim --cmd "set runtimepath^=$here/vim" \
-	--cmd "let g:dexter_cmd='$root/dexter'" \
+	--cmd "call dexter#OptionsSet({'executable': '$root/dexter'})" \
 	--cmd 'set loadplugins | filetype on' \
 	-c 'nnoremap <silent> <c-\>s <Plug>(dexter-refs)|nnoremap <silent> <c-\>c <Plug>(dexter-callers)' \
 	-c "nnoremap <silent> ${cbs}s <Plug>(dexter-refs)|nnoremap <silent> ${cbs}c <Plug>(dexter-callers)" \

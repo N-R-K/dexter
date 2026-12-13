@@ -12,13 +12,13 @@ enddef
 
 filetype on
 syntax on
-g:dexter_cmd = $DEXTER_BIN
+call g:DexterOptionsSet({'executable': $DEXTER_BIN})
 var index = $DEXTER_PROJ .. '/.dexter'
 
 try
   # the fixture ran `dexter init` before Vim: the index is local and complete,
   # with no root file and nothing else written
-  assert_equal(2, len(glob(index .. '/seg/*.seg', false, true)), 'init built the segments')
+  assert_equal(3, len(glob(index .. '/seg/*.seg', false, true)), 'init built the segments')
   assert_true(filereadable(index .. '/format'), 'format marker')
   assert_true(!filereadable(index .. '/root'), 'no root file')
   var seg = glob(index .. '/seg/*.seg', false, true)[0]
@@ -373,7 +373,7 @@ try
   writefile(['int other2;'], proj2 .. '/src/other.c')
   systemlist([$DEXTER_BIN, 'init', proj2])
   assert_equal(0, v:shell_error, 'proj2 init')
-  g:dexter_cmd = $DEXTER_SHIM
+  call g:DexterOptionsSet({'executable': $DEXTER_SHIM})
   execute 'edit ' .. fnameescape(proj2 .. '/src/z.c')
   messages clear
   dexter#Refs('zeta2')
@@ -395,7 +395,83 @@ try
   dexter#Refs('zeta2')
   assert_equal(['z.c:1:5', 'z.c:8:9'], Coords(getqflist()), 'coords with the hit file unloaded')
   assert_equal('int zeta2(void)', getqflist()[0].text, 'hit text from disk')
-  g:dexter_cmd = $DEXTER_BIN
+  call g:DexterOptionsSet({'executable': $DEXTER_BIN})
+  win_gotoid(srcwin)
+
+  # option toggles: each case sets its keys explicitly (v:null clears the
+  # others, so cases do not leak into each other), edits toggle.c fresh, and
+  # bwipeout!s after, so FileType/BufEnter re-fire on the next edit
+  var toggle = $DEXTER_PROJ .. '/src/toggle.c'
+
+  # veto tagfunc only; highlighting stays on by default (control)
+  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': 0, 'highlight_keywords': v:null})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('', &l:tagfunc, 'bind_tagfunc 0 vetoes tagfunc')
+  assert_true(get(b:, 'dexter_hl_mtime', -1) != -1, 'highlight on by default')
+  bwipeout!
+
+  # master off: both ambient features off, but the commands stay live
+  call g:DexterOptionsSet({'enable_defaults': 0, 'bind_tagfunc': v:null, 'highlight_keywords': v:null})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('', &l:tagfunc, 'enable_defaults 0 leaves tagfunc unset')
+  assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'enable_defaults 0 leaves highlight unsourced')
+  dexter#Refs('alpha')
+  # six, not four: the edit blocks above appended alpha(4) and alpha(9) to a.c
+  assert_equal(6, len(getqflist()), 'commands live with defaults off')
+  win_gotoid(srcwin)
+  bwipeout!
+
+  # master off + specific on, as bool literals
+  call g:DexterOptionsSet({'enable_defaults': false, 'bind_tagfunc': true, 'highlight_keywords': v:null})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('dexter#Def', &l:tagfunc, 'bind_tagfunc true overrides master off')
+  bwipeout!
+
+  # string values: '0' is off, '1' is on
+  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': '0', 'highlight_keywords': v:null})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('', &l:tagfunc, "bind_tagfunc '0' vetoes tagfunc")
+  bwipeout!
+  call g:DexterOptionsSet({'bind_tagfunc': '1'})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('dexter#Def', &l:tagfunc, "bind_tagfunc '1' binds tagfunc")
+  bwipeout!
+
+  # v:null reverts a key to unset, so the default (on) applies again
+  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': 0, 'highlight_keywords': v:null})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('', &l:tagfunc, 'bind_tagfunc 0 before revert')
+  bwipeout!
+  call g:DexterOptionsSet({'bind_tagfunc': v:null, 'enable_defaults': v:null})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('dexter#Def', &l:tagfunc, 'v:null revert restores the default')
+  bwipeout!
+
+  # highlight veto: tagfunc control stays bound, and a direct call is gated too
+  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null, 'highlight_keywords': 0})
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('dexter#Def', &l:tagfunc, 'tagfunc control with highlight vetoed')
+  assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'highlight_keywords 0 vetoes sourcing')
+  dexter#Highlight()
+  assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'direct Highlight() gated too')
+  bwipeout!
+
+  # no .dexter above the file: silent, and the counting shim proves the
+  # highlight lookup spawned nothing (not just that a spawn failed silently)
+  var countlog = fnamemodify($DEXTER_COUNT_SHIM, ':h') .. '/dexter-count.log'
+  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null,
+    'highlight_keywords': v:null, 'executable': $DEXTER_COUNT_SHIM})
+  var errs_before = len(v:errors)
+  execute 'edit ' .. fnameescape(fnamemodify($DEXTER_PROJ, ':h') .. '/outside/x.c')
+  dexter#Highlight()
+  assert_equal(errs_before, len(v:errors), 'no-.dexter edit is silent')
+  assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'no highlight outside a project')
+  assert_true(!filereadable(countlog) || empty(readfile(countlog)),
+    'no spawn outside a project')
+  bwipeout!
+
+  # reset every key to unset (executable back to the real binary)
+  call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null, 'highlight_keywords': v:null, 'executable': $DEXTER_BIN})
   win_gotoid(srcwin)
 catch
   v:errors->add('exception: ' .. v:exception .. ' @ ' .. v:throwpoint)

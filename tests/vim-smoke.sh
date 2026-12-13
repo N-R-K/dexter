@@ -73,6 +73,21 @@ int sg(void)
 }
 EOF
 
+cat >"$proj/src/toggle.c" <<'EOF'
+int togglesym(int x)
+{
+	return x + 1;
+}
+EOF
+
+mkdir -p "$tmp/outside"
+cat >"$tmp/outside/x.c" <<'EOF'
+int outsym(int x)
+{
+	return x + 1;
+}
+EOF
+
 # the index is local and built by an explicit init: no HOME/XDG injection, no
 # global cache, and nothing left for a query to index lazily
 "$bin" init "$proj" >/dev/null
@@ -88,8 +103,26 @@ exec "$DEXTER_BIN" "$@"
 EOF
 chmod +x "$tmp/dexter-shim"
 
+# a shim that logs every invocation, so the no-.dexter case can prove the
+# highlight lookup spawned nothing (a silent failure would pass without it)
+cat >"$tmp/dexter-count" <<EOF
+#!/bin/sh
+echo "\$@" >>"$tmp/dexter-count.log"
+exec "$bin" "\$@"
+EOF
+chmod +x "$tmp/dexter-count"
+
 # -u NONE leaves 'loadplugins' off, so ask for the plugin on the runtimepath;
 # the test then talks to the plugin as any other user's Vim would
-DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_PROJ=$proj \
+DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_COUNT_SHIM=$tmp/dexter-count DEXTER_PROJ=$proj \
 	vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/etc/vim" --cmd 'set loadplugins' \
 		-S "$here/vim-smoke.vim"
+
+# User DexterSetup fires at the end of plugin load, before the first file:
+# defined in --cmd (before plugins source), its veto leaves the opened
+# file's 'tagfunc' unset. This is the auto-loaded install's config path.
+vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/etc/vim" --cmd 'set loadplugins' \
+	--cmd "autocmd User DexterSetup call g:DexterOptionsSet({'bind_tagfunc': 0})" \
+	"$proj/src/toggle.c" \
+	-c "call writefile([&l:tagfunc], '$tmp/user-setup.out')" -c 'qall!'
+test -z "$(cat "$tmp/user-setup.out")"
