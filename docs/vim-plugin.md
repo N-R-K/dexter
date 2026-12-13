@@ -126,8 +126,8 @@ effective the plugin sets `'tagfunc'` for C/C++ and quickfix filetypes; when
 `highlight_keywords` is effective it asks for highlight keywords on
 `BufEnter` and sources them on completion, but only for a file with a
 `.dexter` above it (`Highlight()` checks both, and
-`BufReadPost` forgets `b:dexter_hl_mtime` the same way so a reload
-re-sources them).
+`BufReadPost` forgets `b:dexter_hl_mtime` and `b:dexter_hl_group` the
+same way so a reload re-sources them).
 
 Every query goes to a long-lived `dexter session --path PATH` process over
 a newline-mode channel (`out_mode: 'nl'`, stderr merged in via
@@ -251,9 +251,15 @@ matching, and links with `hi def link` so Vim's own keywords survive. It
 asks on `BufEnter` and sources the cache on completion, for C/C++ buffers
 only, only when `highlight_keywords` is effective and the file is in a
 dexter project (a `.dexter` above it), and only when `getftime()` differs
-from `b:dexter_hl_mtime`. The completion sources only if the buffer that
-asked is still current and still in the cache's project; otherwise the
-next `BufEnter` of that buffer re-asks. Repeated `BufEnter`s while one
+from `b:dexter_hl_mtime` -- or, when it does not, when the probed group's
+items are gone: a scoped `:syntax list` on `b:dexter_hl_group` (the first
+of `dexterType`, `dexterDefine`, `dexterConstant` the cache defines
+keywords for, recorded at source time) finds no items, e.g. after an
+external `:syntax clear` in the still-loaded buffer, and then it
+re-sources despite the unchanged mtime. The completion sources only if
+the buffer that asked is still current and still in the cache's project;
+otherwise the next `BufEnter` of that buffer re-asks. Repeated
+`BufEnter`s while one
 highlight is in flight coalesce onto the latest buffer (one verb on the
 wire), and a `BufEnter` during a query or a drain is remembered and sent
 when that same session's reply terminator lands -- the query's, or the
@@ -323,7 +329,10 @@ reply, the cache then lands with no further `BufEnter`, repeated
 a late reply for one project leaves both the buffer switched to and the
 proj2 buffer without `dexter_hl_mtime` at the bounded-poll deadline --
 the 1 s shim against a 10 s deadline makes the reply's landing inferred,
-not observed -- its keywords appearing on return to proj2), plus
+not observed -- its keywords appearing on return to proj2), plus the
+external-clear restore pin (a still-loaded buffer whose dexter groups
+were cleared externally re-sources on the next `BufEnter` despite the
+unchanged cache mtime), plus
 `:DexterInit` over
 fresh trees: the cwd default, an explicit DIR, already-initialized and the
 failure path, plus the option toggles: tagfunc/highlight vetoes, master-off

@@ -134,6 +134,29 @@ try
   WaitHlMtime()
   assert_notequal('dexterType', synIDattr(synID(26, 5, 1), 'name'), 'stale keyword cleared')
 
+  # an external clear in a still-loaded buffer: the mtime guard alone would
+  # skip re-sourcing forever on BufEnter, so 'hidden' keeps a.c loaded
+  # across the switch; polling the resolution itself (not WaitHlMtime,
+  # whose unlet would force the gate open) waits out the async reply
+  var saved_hidden = &hidden
+  set hidden
+  assert_equal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'external clear: resolved before')
+  syntax clear dexterDefine dexterType dexterConstant
+  assert_notequal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'external clear unresolved')
+  execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/b.c')
+  execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/a.c')
+  var hlcleardeadline = reltimefloat(reltime()) + 10.0
+  while reltimefloat(reltime()) < hlcleardeadline && synIDattr(synID(25, 9, 1), 'name') != 'dexterDefine'
+    sleep 5m
+  endwhile
+  assert_equal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'external clear restored on BufEnter')
+  if saved_hidden
+    set hidden
+  else
+    set nohidden
+  endif
+  win_gotoid(srcwin)
+
   # refs: the prototype, the definition and the two call sites
   dexter#Refs('alpha')
   var qf = getqflist()

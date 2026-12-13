@@ -508,24 +508,66 @@ def SendHighlight(sess: dict<any>, buf: number, keep_done: bool)
   endtry
 enddef
 
+# the one group the mtime guard probes: the first of dexterType,
+# dexterDefine, dexterConstant the cache defines keywords for ('' for an
+# empty cache, which leaves the guard unprobed)
+def HlExpectedGroup(file: string): string
+  var present: dict<bool> = {}
+  for line in readfile(file)
+    var m = matchlist(line, '^syn keyword \(\k\+\)')
+    if !empty(m)
+      present[m[1]] = true
+    endif
+  endfor
+  for group in ['dexterType', 'dexterDefine', 'dexterConstant']
+    if get(present, group, false)
+      return group
+    endif
+  endfor
+  return ''
+enddef
+
+# a `:syntax list` on one group tells items from their absence: sourced
+# starts `xxx KW...`, while a cleared group leaves only `xxx links to ...`
+# (or no items at all), which hlexists() cannot tell apart
+def HlItemsPresent(group: string): bool
+  var out = ''
+  try
+    out = execute('syntax list ' .. group)
+  catch
+    return false
+  endtry
+  var first = matchstr(out, 'xxx\s\+\zs\S\+')
+  return first != '' && first != 'links'
+enddef
+
 # source the cache a highlight reply named, deferred out of the channel
 # callback by a 0ms timer: buf/file are snapshotted at .ok time (the
 # session fields may have moved on by fire time), and it sources only into
 # the buffer that asked, while it is still current and still in that
 # cache's project, so a late reply can never source one project's keywords
-# into another's buffer
+# into another's buffer. An unchanged cache normally skips, unless the
+# probed group's items are gone -- cleared externally in this still-loaded
+# buffer, where the link survives but the items do not -- and then it
+# re-sources
 def ApplyHighlight(sess: dict<any>, buf: number, file: string)
   sess.hl_timer = 0
   if buf == 0 || !bufexists(buf) || bufnr('%') != buf
     return
   endif
   var ftime = getftime(file)
-  if file == '' || ftime < 0 || get(b:, 'dexter_hl_mtime', -1) == ftime
+  if file == '' || ftime < 0
     return
   endif
   var root = RootFor(expand('%:p'))
   if root == '' || file !=# root .. '/.dexter/highlight.vim'
     return
+  endif
+  if get(b:, 'dexter_hl_mtime', -1) == ftime
+    var group: string = get(b:, 'dexter_hl_group', '')
+    if group == '' || HlItemsPresent(group)
+      return
+    endif
   endif
   # clear first so a name that left the index stops matching; link to the C
   # groups rather than writing to them, which also holds Vim's own keywords
@@ -535,6 +577,7 @@ def ApplyHighlight(sess: dict<any>, buf: number, file: string)
   hi def link dexterConstant Constant
   execute 'source ' .. fnameescape(file)
   b:dexter_hl_mtime = ftime
+  b:dexter_hl_group = HlExpectedGroup(file)
 enddef
 
 # a highlight asked for while the session was busy (a query in flight, or
@@ -551,8 +594,9 @@ def RetryHighlight(sess: dict<any>)
 enddef
 
 # macros, types and enum constants, from the file the query refreshes; source
-# only when the cached file changed, once the reply lands in the buffer that
-# asked (ApplyHighlight). Sends and returns: BufEnter never waits on the
+# only when the cached file changed (or the probed group's items were
+# cleared externally), once the reply lands in the buffer that asked
+# (ApplyHighlight). Sends and returns: BufEnter never waits on the
 # reply. A miss is silent: no index yet means the user has not run
 # `dexter init`. Vetoed (highlight_keywords off) or outside a dexter project
 # (no .dexter above the file) is silent too, and spawns nothing.
