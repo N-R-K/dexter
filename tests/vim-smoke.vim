@@ -494,6 +494,16 @@ try
     'no spawn outside a project')
   bwipeout!
 
+  # an unknown key (a typo) is warned about, so the feature it meant to
+  # veto stays on and the mistake is visible in :messages; the message is
+  # the pin (Enabled() never reads unknown keys either way)
+  messages clear
+  call g:DexterOptionsSet({'bind_tagfunction': 0})
+  assert_match('unknown option bind_tagfunction', execute('messages'), 'typo option key warned')
+  execute 'edit ' .. fnameescape(toggle)
+  assert_equal('dexter#Def', &l:tagfunc, 'typo option key does not veto tagfunc')
+  bwipeout!
+
   # reset every key to unset (executable back to the real binary)
   call g:DexterOptionsSet({'enable_defaults': v:null, 'bind_tagfunc': v:null, 'highlight_keywords': v:null, 'executable': $DEXTER_BIN})
   win_gotoid(srcwin)

@@ -9,7 +9,9 @@ No user-facing Vim help ships yet; one will be written later, from the
 surface below, and this file will then point at it rather than grow into it.
 
 Requires Vim 9.2+, a `dexter` binary on `$PATH` (or the `executable` option —
-see "Configuration" below), and one `dexter init` per project. A query in an
+see "Configuration" below), and one `dexter init` per project. On older Vim
+the plugin refuses to load with one `dexter: requires Vim 9.2 or later`
+message and registers nothing. A query in an
 uninitialized project fails (a
 `def` miss then falls back as below); the fix is `dexter init` there, not a
 Vim-side index.
@@ -74,6 +76,9 @@ key wins, then the master, then on:
 `highlight_keywords` follows the same rule. Calls merge into the store: a
 later call overwrites the keys it names and leaves the rest, and a key set to
 `v:null` is deleted — reverted to inherit/default — rather than set to null.
+An unknown key is not stored: `OptionsSet` echomsg's `dexter: unknown option
+KEY (valid: …)` naming the four valid keys, so a typo is visible instead of
+silently doing nothing.
 
 `g:DexterOptionsSet` is callable once the plugin is loaded (after
 `:packadd`, or from a plugin manager's post-load hook); the first call loads

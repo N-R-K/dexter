@@ -1,4 +1,10 @@
 vim9script
+# same refusal as plugin/dexter.vim: a direct dexter#OptionsSet() call from
+# a vimrc reaches this file without the plugin ever loading
+if v:version < 902
+  echomsg 'dexter: requires Vim 9.2 or later'
+  finish
+endif
 # dexter: the navigation glue. Nothing here is loaded until a command, a <Plug>
 # mapping or 'tagfunc' calls it, so Vim's startup pays nothing for it. Queries
 # go to a long-lived `dexter session` per project root (SessionQuery below);
@@ -10,7 +16,12 @@ vim9script
 export var options: dict<any> = {}
 
 export def OptionsSet(opts: dict<any>)
+  var valid_keys = ['enable_defaults', 'bind_tagfunc', 'highlight_keywords', 'executable']
   for [k, v] in opts->items()
+    if index(valid_keys, k) < 0
+      echomsg 'dexter: unknown option ' .. k .. ' (valid: ' .. join(valid_keys, ', ') .. ')'
+      continue
+    endif
     if v == null
       if has_key(options, k)
         remove(options, k)
