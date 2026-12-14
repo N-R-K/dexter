@@ -35,18 +35,19 @@ when the reply lands. The commands and
 surface, from `editors/vim/plugin/dexter.vim` (its source of truth until a user
 doc exists): `:DexterDef`, `:DexterRefs`, `:DexterCallers` (optional NAME, else
 the word under the cursor) and `<Plug>(dexter-def)`, `<Plug>(dexter-refs)`,
-`<Plug>(dexter-callers)` wrapping them; `:DexterInit [DIR]` (no `<Plug>`
+`<Plug>(dexter-callers)` wrapping them; `:DexterInit DIR` (no `<Plug>`
 mapping). Several definitions: land on the first, open the quickfix window on
 all unless `multi_def_qflist` is off (see "Misses" below for how, and its
 `timer_start(0)`).
 
-`:DexterInit` builds the index synchronously through a one-shot
-`dexter init DIR`: DIR defaults to Vim's cwd, **not** the edited file's
-directory — queries resolve the root from the file, so initializing a cwd
-that is not an ancestor of the file leaves queries missing. The CLI's
-output is reported as messages; on success the root's session is warmed
-and `Highlight()` re-run for the current buffer, on failure nothing else
-happens. It is the command the no-index hint names (`(run :DexterInit)`).
+`:DexterInit DIR` builds the index synchronously through a one-shot
+`dexter init DIR`. DIR is required — there is no cwd default: queries
+resolve the root from the file, so initializing any directory that is
+not an ancestor of the file leaves queries missing, and a bare
+`:DexterInit` refuses rather than guess. The CLI's output is reported
+as messages; on success the root's session is warmed and `Highlight()`
+re-run for the current buffer, on failure nothing else happens. It is
+the command the no-index hint names (`(run :DexterInit DIR)`).
 
 ### Configuration
 
@@ -348,8 +349,9 @@ unchanged cache mtime), plus the planted-cache pin (a pipe-injection line
 runs nothing -- a marker file stays absent -- while a valid line applies and
 a non-ASCII token is dropped but its group's ASCII names still apply), plus
 `:DexterInit` over
-fresh trees: the cwd default, an explicit DIR, already-initialized and the
-failure path, plus the option toggles: tagfunc/highlight vetoes, master-off
+fresh trees: bare refusal, explicit DIRs (`'.'` and a relative escaped
+name), already-initialized and the failure path, plus the option
+toggles: tagfunc/highlight vetoes, master-off
 with commands live, `multi_def_qflist` off (the multi-def jump lands on the
 first definition, no quickfix window opens, the list is still filled),
 bool/number/string forms, `v:null` revert, the silent

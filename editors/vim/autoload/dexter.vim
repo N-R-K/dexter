@@ -404,7 +404,7 @@ def SessionQuery(verb: string, name: string, path: string, at: string): dict<any
   endif
   var root = RootFor(path)
   if root == ''
-    echomsg 'dexter: no index above ' .. path .. ' (run :DexterInit)'
+    echomsg 'dexter: no index above ' .. path .. ' (run :DexterInit DIR)'
     return miss
   endif
   var existing: dict<any> = get(sessions, root, {})
@@ -816,17 +816,23 @@ export def Callers(name: string)
   Qf('callers', name)
 enddef
 
-# :DexterInit [DIR]: build the index for DIR (default Vim's cwd, like bare
-# `dexter init`) with a one-shot command, report what it said, and on
-# success warm that root's session and refresh this buffer's highlight, so
-# the next query answers warm instead of paying the spawn. The build is
+# :DexterInit DIR: build the index for DIR with a one-shot command,
+# report what it said, and on success warm that root's session and
+# refresh this buffer's highlight, so the next query answers warm
+# instead of paying the spawn. DIR is required: a cwd default builds
+# the wrong tree whenever Vim's cwd is not the file's project, and
+# queries resolve the root from the file, not the cwd. The build is
 # synchronous by choice: it is an explicit command, not a query, so the
 # 256 ms budget does not apply to it
 export def Init(dir: string)
+  if dir == ''
+    echomsg 'dexter: :DexterInit needs a directory argument'
+    return
+  endif
   # a typed DIR may carry backslash escapes (completion inserts them for
   # spaces and brackets): unescape first. fnamemodify alone then
   # canonicalizes; expand() would glob-mangle a literal name like proj[1]
-  var root = dir == '' ? getcwd() : fnamemodify(substitute(dir, '\\\(.\)', '\1', 'g'), ':p')
+  var root = fnamemodify(substitute(dir, '\\\(.\)', '\1', 'g'), ':p')
   if len(root) > 1 && root[-1] == '/'
     root = root[: len(root) - 2]
   endif

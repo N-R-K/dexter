@@ -421,11 +421,12 @@ try
   messages clear
   dexter#Refs('zeta')
   assert_true(!isdirectory(loose .. '/.dexter'), 'no index created without init')
-  assert_match('no index above .* (run :DexterInit)', execute('messages'),
+  assert_match('no index above .* (run :DexterInit DIR)', execute('messages'),
     'uninitialized hint')
 
-  # :DexterInit with no argument initializes Vim's cwd and warms its
-  # session: a query right after answers from the index it just built
+  # bare :DexterInit refuses (no cwd default) and builds nothing; an
+  # explicit DIR initializes that tree and warms its session, so a
+  # query right after answers from the index it just built
   var inittree = fnamemodify($DEXTER_PROJ, ':h') .. '/inittree'
   mkdir(inittree .. '/src', 'p')
   writefile(['int initsym(void)', '{', "\treturn 3;", '}', '',
@@ -435,7 +436,11 @@ try
   execute 'edit ' .. fnameescape(inittree .. '/src/i.c')
   messages clear
   execute 'DexterInit'
-  assert_true(isdirectory(inittree .. '/.dexter'), 'DexterInit inits the cwd')
+  assert_match(':DexterInit needs a directory argument', execute('messages'),
+    'bare DexterInit refused')
+  assert_true(!isdirectory(inittree .. '/.dexter'), 'bare DexterInit builds nothing')
+  execute 'DexterInit .'
+  assert_true(isdirectory(inittree .. '/.dexter'), 'DexterInit with explicit DIR')
   var warmjobs = len(job_info())
   var initdeadline = reltimefloat(reltime()) + 20.0
   while reltimefloat(reltime()) < initdeadline
@@ -472,7 +477,7 @@ try
   # a second run reports the index is already current and still succeeds
   execute 'cd ' .. fnameescape(inittree)
   messages clear
-  execute 'DexterInit'
+  execute 'DexterInit ' .. fnameescape(inittree)
   assert_match('already initialized', execute('messages'), 'second DexterInit')
 
   # a nonexistent DIR fails in-band: the CLI's error is reported and
