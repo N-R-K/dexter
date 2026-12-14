@@ -33,9 +33,14 @@ tests/posix-test-tsan: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
 test: $(addsuffix .run,$(SUITES)) smoke vim-test
 
 # one rule for all of them: make skips implicit rule search for a .PHONY target,
-# so a plain `%.run: %` would quietly run nothing
+# so a plain `%.run: %` would quietly run nothing. The fresh directory goes to
+# every suite as argv[1] (the fake-platform suite ignores it) and is removed
+# whatever the binary's exit, a sanitizer trap included, so -j stays safe
 $(addsuffix .run,$(SUITES)): %.run: %
-	./$*
+	@d=$$(mktemp -d /tmp/dexter-posix-XXXXXX) || exit 1; \
+	./$* $$d; status=$$?; \
+	rm -rf $$d; \
+	exit $$status
 
 # no command exists yet: the usage text on stderr and exit 2 are all there is
 smoke: dexter-debug

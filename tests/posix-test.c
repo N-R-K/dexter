@@ -1370,14 +1370,13 @@ test_session_e2e(Os *os)
 }
 
 int
-main(void)
+main(int argc, char **root_argv)
 {
-	char tmpl[] = "/tmp/dexter-posix-XXXXXX";
-	if (!mkdtemp(tmpl)) {
-		fprintf(stderr, "FAIL cannot create a temporary directory\n");
+	if (argc != 2 || root_argv[1][0] == '\0' || strlen(root_argv[1]) >= SIZEOF(root)) {
+		fprintf(stderr, "FAIL usage: posix-test DIR (created by the Makefile)\n");
 		return 1;
 	}
-	snprintf(root, sizeof(root), "%s", tmpl);
+	snprintf(root, sizeof(root), "%s", root_argv[1]);
 
 	Arena a = fresh_arena();
 	Os os = {0};
@@ -1618,14 +1617,6 @@ main(void)
 		CHECK(err_ok(sentinel.err) && str_eq(sentinel.text, S("keep\n")));
 	}
 
-	// clean up what the cases made, then the directory itself
-	os_unlink(&os, empty, a);
-	os_unlink(&os, big, a);
-	os_unlink(&os, huge_src, a);
-	os_unlink(&os, fifo, a);
-	os_unlink(&os, link, a);
-	rmdir(cstr(subdir));
-	rmdir(cstr(dir));
-	rmdir(root);
+	// root is the Makefile's: it removes the directory whatever the exit
 	return test_result("posix-test");
 }

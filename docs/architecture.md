@@ -165,7 +165,7 @@ Counts are printed only when something failed.
 | Suite | Covers |
 | --- | --- |
 | `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the percent codec, the usage text and the C extraction, plus the session loop (protocol framing, dirty refresh at O(changed) stats, retained-arena stability) over a fake platform with scripted stdin and watch events |
-| `tests/posix-test.c` | the real seam in a `mkdtemp` directory of its own (including `os_read` and the watch primitives), plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight`, the blocking `lock` wait, and a forked `session` answered across a live source edit, so `make -j test` is safe |
+| `tests/posix-test.c` | the real seam in a Makefile-created temporary directory passed as `argv[1]` and removed by the Makefile whatever the binary's exit (including `os_read` and the watch primitives), plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight`, the blocking `lock` wait, and a forked `session` answered across a live source edit, so `make -j test` is safe |
 
 The Vim smoke suite (`vim-test`, part of `test`) and the manual `etc/vim.sh`
 runner are Vim-side, so they are documented with the glue in
