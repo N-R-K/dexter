@@ -2,13 +2,35 @@ vim9script
 # same refusal as plugin/dexter.vim: a direct dexter#OptionsSet() call from
 # a vimrc reaches this file without the plugin ever loading
 if v:version < 902
+  echohl ErrorMsg
   echomsg 'dexter: requires Vim 9.2 or later'
+  echohl None
   finish
 endif
 # dexter: the navigation glue. Nothing here is loaded until a command, a <Plug>
 # mapping or 'tagfunc' calls it, so Vim's startup pays nothing for it. Queries
 # go to a long-lived `dexter session` per project root (SessionQuery below);
 # only :DexterInit stays a one-shot command.
+
+# messages under a highlight group, reset in finally: a bare :echohl
+# leaks into every following :echo and the input() prompt
+def Err(msg: string)
+  echohl ErrorMsg
+  try
+    echomsg msg
+  finally
+    echohl None
+  endtry
+enddef
+
+def Warn(msg: string)
+  echohl WarningMsg
+  try
+    echomsg msg
+  finally
+    echohl None
+  endtry
+enddef
 
 # the options store: empty means unset, and a key is present only when set,
 # so Enabled() can fall back to enable_defaults for absent keys (tri-state
@@ -19,7 +41,7 @@ export def OptionsSet(opts: dict<any>)
   var valid_keys = ['enable_defaults', 'bind_tagfunc', 'highlight_keywords', 'multi_def_qflist', 'executable']
   for [k, v] in opts->items()
     if index(valid_keys, k) < 0
-      echomsg 'dexter: unknown option ' .. k .. ' (valid: ' .. join(valid_keys, ', ') .. ')'
+      Err('dexter: unknown option ' .. k .. ' (valid: ' .. join(valid_keys, ', ') .. ')')
       continue
     endif
     if v == null
@@ -138,6 +160,8 @@ def SessionLine(sess: dict<any>, line: string)
       sess.diag = true
     endif
     if sess.mode != 'highlight'
+      # stays plain: a verbatim forward of session stderr, whose
+      # severities the plugin does not own
       echomsg line
     endif
     return
@@ -145,7 +169,7 @@ def SessionLine(sess: dict<any>, line: string)
   if strpart(line, 0, 8) == ".\thello\t"
     var parts = split(line, "\t", 1)
     if len(parts) != 4 || parts[2] != '1'
-      echomsg 'dexter: session protocol mismatch'
+      Err('dexter: session protocol mismatch')
       sess.done = true
       sess.awaiting = false
       sess.draining = false
@@ -201,7 +225,7 @@ def SessionLine(sess: dict<any>, line: string)
   endif
   if !sess.awaiting
     if strpart(line, 0, 2) == "!\t"
-      echomsg 'dexter: ' .. strpart(line, 2)
+      Err('dexter: ' .. strpart(line, 2))
     endif
     return
   endif
@@ -221,7 +245,7 @@ def SessionLine(sess: dict<any>, line: string)
   elseif line == ".\terror"
     sess.replies += 1
     if !sess.diag && sess.mode != 'highlight'
-      echomsg 'dexter: session error'
+      Err('dexter: session error')
     endif
     sess.done = true
     sess.awaiting = false
@@ -232,14 +256,14 @@ def SessionLine(sess: dict<any>, line: string)
   elseif strpart(line, 0, 2) == "!\t"
     sess.diag = true
     if sess.mode != 'highlight'
-      echomsg 'dexter: ' .. strpart(line, 2)
+      Err('dexter: ' .. strpart(line, 2))
     endif
   elseif sess.mode == 'highlight'
     sess.hlpath = uri_decode(line)
   else
     var parts = split(line, "\t", 1)
     if len(parts) != 3
-      echomsg 'dexter: bad session reply: ' .. line
+      Err('dexter: bad session reply: ' .. line)
       sess.diag = true
     else
       add(sess.hits, {filename: uri_decode(parts[0]), lnum: str2nr(parts[1]),
@@ -276,7 +300,7 @@ def EnsureSession(rootkey: string, path: string): dict<any>
     DropSession(rootkey)
   endif
   if !executable(Cmd())
-    echomsg 'dexter: not found (executable option)'
+    Err('dexter: not found (executable option)')
     return {}
   endif
   var newsess: dict<any> = {job: null, ch: null, key: rootkey,
@@ -290,7 +314,7 @@ def EnsureSession(rootkey: string, path: string): dict<any>
       out_mode: 'nl', err_io: 'out',
       out_cb: (ch, msg) => SessionLine(newsess, msg)})
   catch
-    echomsg 'dexter: cannot start session: ' .. v:exception
+    Err('dexter: cannot start session: ' .. v:exception)
     return {}
   endtry
   newsess.job = job
@@ -361,7 +385,7 @@ def Await(sess: dict<any>, started: list<number>, budget: float, loud: bool): bo
   while !sess.done
     if budget > 0 && reltimefloat(reltime(started)) >= budget
       if loud
-        echomsg 'dexter: session slow, query cancelled'
+        Warn('dexter: session slow, query cancelled')
       endif
       sess.awaiting = false
       sess.draining = true
@@ -373,7 +397,7 @@ def Await(sess: dict<any>, started: list<number>, budget: float, loud: bool): bo
     endif
     if job_status(sess.job) != 'run'
       if loud
-        echomsg 'dexter: session died'
+        Err('dexter: session died')
       endif
       sess.awaiting = false
       DropSession(sess.key)
@@ -399,17 +423,17 @@ enddef
 def SessionQuery(verb: string, name: string, path: string, at: string): dict<any>
   var miss: dict<any> = {hits: [], ok: false}
   if path == ''
-    echomsg 'dexter: no file to find the index from'
+    Warn('dexter: no file to find the index from')
     return miss
   endif
   var root = RootFor(path)
   if root == ''
-    echomsg 'dexter: no index above ' .. path .. ' (run :DexterInit DIR)'
+    Warn('dexter: no index above ' .. path .. ' (run :DexterInit DIR)')
     return miss
   endif
   var existing: dict<any> = get(sessions, root, {})
   if !empty(existing) && existing.draining
-    echomsg 'dexter: session busy'
+    Warn('dexter: session busy')
     return miss
   endif
   var sess = EnsureSession(root, path)
@@ -417,7 +441,7 @@ def SessionQuery(verb: string, name: string, path: string, at: string): dict<any
     return miss
   endif
   if sess.awaiting
-    echomsg 'dexter: session busy'
+    Warn('dexter: session busy')
     return miss
   endif
   var req = verb .. "\t" .. uri_encode(name) .. "\t" .. uri_encode(path)
@@ -436,7 +460,7 @@ def SessionQuery(verb: string, name: string, path: string, at: string): dict<any
   try
     ch_sendraw(sess.ch, req)
   catch
-    echomsg 'dexter: session died'
+    Err('dexter: session died')
     sess.awaiting = false
     DropSession(sess.key)
     return miss
@@ -665,7 +689,7 @@ enddef
 export def DefCmd(name: string)
   var n = name == '' ? Word() : name
   if n == ''
-    echomsg 'dexter: no name under the cursor'
+    Warn('dexter: no name under the cursor')
     return
   endif
   execute 'tag ' .. fnameescape(n)
@@ -708,7 +732,7 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
   endif
   var name = pattern == '' ? expand('<cword>') : pattern
   if name == ''
-    echomsg 'dexter: no name under the cursor'
+    Warn('dexter: no name under the cursor')
     return NoHit()
   endif
   # a tagfunc in the quickfix window has no file of its own: the entry under the
@@ -789,7 +813,7 @@ def Qf(cmd: string, name: string)
   var from_word = name == ''
   var n = from_word ? Word() : name
   if n == ''
-    echomsg 'dexter: no name under the cursor'
+    Warn('dexter: no name under the cursor')
     return
   endif
   # refs from the word under the cursor resolve by location; callers and a
@@ -826,7 +850,7 @@ enddef
 # 256 ms budget does not apply to it
 export def Init(dir: string)
   if dir == ''
-    echomsg 'dexter: :DexterInit needs a directory argument'
+    Warn('dexter: :DexterInit needs a directory argument')
     return
   endif
   # a typed DIR may carry backslash escapes (completion inserts them for
@@ -837,13 +861,18 @@ export def Init(dir: string)
     root = root[: len(root) - 2]
   endif
   if !executable(Cmd())
-    echomsg 'dexter: not found (executable option)'
+    Err('dexter: not found (executable option)')
     return
   endif
   var out = systemlist([Cmd(), 'init', root])
   var status = v:shell_error
   for text in out
-    echomsg strpart(text, 0, 8) == 'dexter: ' ? text : 'dexter: ' .. text
+    var msg = strpart(text, 0, 8) == 'dexter: ' ? text : 'dexter: ' .. text
+    if status != 0
+      Err(msg)
+    else
+      echomsg msg
+    endif
   endfor
   if status != 0
     return

@@ -157,7 +157,12 @@ whole-error reply is one `!` diagnostic line plus the error terminator, and
 a damaged scan ends in a bare error terminator after partial hits, which the
 glue discards. Diagnostics echomsg as they arrive, and the session's own
 stderr does too (it rides the same merged stream, recognised by its
-`dexter: ` prefix).
+`dexter: ` prefix). Plugin-authored errors echomsg under `ErrorMsg`, and
+recoverable failures such as slow, busy, no file, no index, no name and
+a missing DIR argument under `WarningMsg`,
+through `Err()`/`Warn()` helpers that reset the highlight in a `finally`;
+the forwarded session stderr stays plain, since the plugin does not own
+its severities.
 
 In the quickfix window there is no buffer file and the cursor rests on the
 entry's file name. The commands (`:DexterDef`/`Refs`/`Callers` with no NAME)

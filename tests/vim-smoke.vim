@@ -594,6 +594,28 @@ try
   call g:DexterOptionsSet({'executable': $DEXTER_BIN})
   win_gotoid(srcwin)
 
+  # a missing binary: EnsureSession refuses before spawning (no live
+  # session remains from the mismatch above, so its not-found check is
+  # the one that fires)
+  call g:DexterOptionsSet({'executable': '/nonexistent/dexter-smoke-missing'})
+  messages clear
+  dexter#Refs('alpha')
+  assert_match('not found (executable option)', execute('messages'), 'missing binary reported')
+  call g:DexterOptionsSet({'executable': $DEXTER_BIN})
+
+  # an unnamed buffer: a named query has no file to resolve the index
+  # from, and an unnamed one no name to ask for -- Qf checks the name
+  # first, so both Warn paths fire on the same blank buffer
+  enew!
+  messages clear
+  dexter#Refs('alpha')
+  assert_match('no file to find the index from', execute('messages'), 'query with no file reported')
+  messages clear
+  dexter#Refs('')
+  assert_match('no name under the cursor', execute('messages'), 'query with no name reported')
+  execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/a.c')
+  win_gotoid(srcwin)
+
   # a './' spelling of the project path: the hint root can differ in
   # spelling from the greeted root, and queries must still answer
   savecwd = getcwd()

@@ -2,7 +2,9 @@ vim9script
 # refuse other Vims loudly at load instead of dying mid-parse in the
 # autoload (9.2 is the tested floor; see "Ground facts" in the docs)
 if v:version < 902
+  echohl ErrorMsg
   echomsg 'dexter: requires Vim 9.2 or later'
+  echohl None
   finish
 endif
 # dexter: commands and <Plug> mappings only. No key is mapped by default;
