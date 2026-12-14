@@ -14,7 +14,7 @@ TSAN = -O1 -g -DDEBUG -fsanitize=thread -fno-omit-frame-pointer
 # one target per suite, so `make -j test` runs them together
 SUITES = tests/test tests/posix-test tests/posix-test-tsan
 
-.PHONY: test lint dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
+.PHONY: test lint hooks dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
 
 dexter-debug: $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
@@ -60,8 +60,20 @@ vim-test: dexter-debug
 
 # Reminders the compiler cannot give, over the change at hand: a clean run is
 # silent, and whatever it prints is worth acting on before a commit
-lint:
+lint: hooks
 	@./etc/lint.sh
+
+# git never clones hooks, so a fresh clone has none: link the tracked
+# commit-msg hook in. Best-effort like lint itself: no repo, no-op; a
+# pre-existing regular-file hook is left alone with a warning, never
+# overwritten. The absolute target self-heals on the next lint run if
+# the clone moves.
+hooks:
+	@dir=$$(git rev-parse --git-path hooks 2>/dev/null) || exit 0; \
+	if [ -e $$dir/commit-msg ] && [ ! -L $$dir/commit-msg ]; then \
+		echo "hooks: $$dir/commit-msg exists and is not a symlink; leaving it alone" >&2; exit 0; \
+	fi; \
+	ln -sf $(CURDIR)/etc/git-hooks/commit-msg $$dir/commit-msg
 
 dev-clean:
 	rm -f dexter-debug $(SUITES)

@@ -88,6 +88,7 @@ prevented. Doc-specific repeats go to [docs/AGENTS.md](docs/AGENTS.md).
 - Discovery paths disagree on kinds (git lists links, walk doesn't); absorb
   that at the `lstat` stat gate: a non-regular source is `OUT_SKIPPED`,
   never an error that bricks queries.
+- Load the `git-commit` skill before writing any commit message.
 
 ## Keeping the docs true
 

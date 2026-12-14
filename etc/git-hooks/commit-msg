@@ -1,0 +1,19 @@
+#!/bin/sh
+# Reject commit messages past the git-commit skill's limits: subject
+# (first line) 100 columns, body lines 72. Comment lines and
+# single-token lines (URLs, hashes) are exempt. Load the git-commit
+# skill before writing a commit.
+awk '
+	/^#/ { next }
+	{
+		limit = NR == 1 ? 100 : 72
+		if (length($0) > limit && $0 ~ /[ \t]/) {
+			printf "commit-msg: line %d is %d columns (limit %d); wrap it:\n%s\n", NR, length($0), limit, $0 > "/dev/stderr"
+			bad = 1
+		}
+	}
+	END {
+		if (bad) print "commit-msg: load the `git-commit` skill before writing a commit" > "/dev/stderr"
+		exit bad
+	}
+' "$1"
