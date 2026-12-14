@@ -483,7 +483,7 @@ export def StopAll()
   sessions = {}
 enddef
 
-# send one highlight request for buf: SessionLine defers the source to
+# send one highlight request for buf: SessionLine defers the apply to
 # ApplyHighlight when the reply lands, so BufEnter never waits on it; a
 # send supersedes any highlight remembered while the session was busy.
 # keep_done: a retry send from a reply terminator preserves done/ok, so a
@@ -508,26 +508,50 @@ def SendHighlight(sess: dict<any>, buf: number, keep_done: bool)
   endtry
 enddef
 
-# the one group the mtime guard probes: the first of dexterType,
-# dexterDefine, dexterConstant the cache defines keywords for ('' for an
-# empty cache, which leaves the guard unprobed)
-def HlExpectedGroup(file: string): string
-  var present: dict<bool> = {}
+# the cache is data, never Ex: apply only constructed `:syntax keyword` lines
+# for the three dexter groups, from validated tokens, so a tampered file can at
+# worst add keywords to those groups. The fast path validates a whole line with
+# one char-class regex, so no `|`, `=`, quote or backslash can reach the Ex
+# parser and start another command. A line it rejects -- a non-ASCII keyword,
+# or a tampered one -- falls back to per-token filtering, dropping bad tokens
+# rather than the whole group. Dropped silently, like a missed highlight.
+# Returns the one group the mtime guard probes: the first of dexterType,
+# dexterDefine, dexterConstant this applied keywords for ('' for an empty
+# cache, which leaves the guard unprobed)
+def HlApplyCache(file: string): string
+  const GROUPS = ['dexterType', 'dexterDefine', 'dexterConstant']
+  var applied: dict<bool> = {}
   for line in readfile(file)
-    var m = matchlist(line, '^syn keyword \(\k\+\)')
+    var m = matchlist(line, '^\(dexterDefine\|dexterType\|dexterConstant\) \([A-Za-z0-9_ ]\+\)$')
     if !empty(m)
-      present[m[1]] = true
+      execute 'syntax keyword ' .. m[1] .. ' ' .. m[2]
+      applied[m[1]] = true
+      continue
+    endif
+    var tok = split(line)
+    if len(tok) < 2 || index(GROUPS, tok[0]) < 0
+      continue
+    endif
+    var names: list<string> = []
+    for name in tok[1 :]
+      if name =~# '^[A-Za-z_][A-Za-z0-9_]*$'
+        names->add(name)
+      endif
+    endfor
+    if !empty(names)
+      execute 'syntax keyword ' .. tok[0] .. ' ' .. join(names, ' ')
+      applied[tok[0]] = true
     endif
   endfor
-  for group in ['dexterType', 'dexterDefine', 'dexterConstant']
-    if get(present, group, false)
+  for group in GROUPS
+    if get(applied, group, false)
       return group
     endif
   endfor
   return ''
 enddef
 
-# a `:syntax list` on one group tells items from their absence: sourced
+# a `:syntax list` on one group tells items from their absence: applied
 # starts `xxx KW...`, while a cleared group leaves only `xxx links to ...`
 # (or no items at all), which hlexists() cannot tell apart
 def HlItemsPresent(group: string): bool
@@ -541,15 +565,15 @@ def HlItemsPresent(group: string): bool
   return first != '' && first != 'links'
 enddef
 
-# source the cache a highlight reply named, deferred out of the channel
+# apply the cache a highlight reply named, deferred out of the channel
 # callback by a 0ms timer: buf/file are snapshotted at .ok time (the
-# session fields may have moved on by fire time), and it sources only into
+# session fields may have moved on by fire time), and it applies only into
 # the buffer that asked, while it is still current and still in that
-# cache's project, so a late reply can never source one project's keywords
+# cache's project, so a late reply can never apply one project's keywords
 # into another's buffer. An unchanged cache normally skips, unless the
 # probed group's items are gone -- cleared externally in this still-loaded
 # buffer, where the link survives but the items do not -- and then it
-# re-sources
+# re-applies
 def ApplyHighlight(sess: dict<any>, buf: number, file: string)
   sess.hl_timer = 0
   if buf == 0 || !bufexists(buf) || bufnr('%') != buf
@@ -560,7 +584,7 @@ def ApplyHighlight(sess: dict<any>, buf: number, file: string)
     return
   endif
   var root = RootFor(expand('%:p'))
-  if root == '' || file !=# root .. '/.dexter/highlight.vim'
+  if root == '' || file !=# root .. '/.dexter/highlight'
     return
   endif
   if get(b:, 'dexter_hl_mtime', -1) == ftime
@@ -575,9 +599,9 @@ def ApplyHighlight(sess: dict<any>, buf: number, file: string)
   hi def link dexterDefine cDefine
   hi def link dexterType cType
   hi def link dexterConstant Constant
-  execute 'source ' .. fnameescape(file)
+  var hl_group = HlApplyCache(file)
   b:dexter_hl_mtime = ftime
-  b:dexter_hl_group = HlExpectedGroup(file)
+  b:dexter_hl_group = hl_group
 enddef
 
 # a highlight asked for while the session was busy (a query in flight, or
@@ -593,7 +617,7 @@ def RetryHighlight(sess: dict<any>)
   endif
 enddef
 
-# macros, types and enum constants, from the file the query refreshes; source
+# macros, types and enum constants, from the file the query refreshes; apply
 # only when the cached file changed (or the probed group's items were
 # cleared externally), once the reply lands in the buffer that asked
 # (ApplyHighlight). Sends and returns: BufEnter never waits on the

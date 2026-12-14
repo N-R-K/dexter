@@ -32,9 +32,9 @@ nnoremap <silent> <Plug>(dexter-callers) <Cmd>DexterCallers<CR>
 augroup dexter
   autocmd!
   # a reload rebuilds the syntax, so forget the recorded highlight state
-  # and let BufEnter source the keywords again
+  # and let BufEnter apply the keywords again
   autocmd BufReadPost *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx if dexter#Enabled('highlight_keywords') | unlet! b:dexter_hl_mtime b:dexter_hl_group | endif
-  # source the cached macro/type/enum keywords when a C/C++ buffer is entered:
+  # apply the cached macro/type/enum keywords when a C/C++ buffer is entered:
   # the query refreshes them itself, and the miss is silent until `dexter init`;
   # the highlight_keywords gate and the .dexter guard live in Highlight()
   autocmd BufEnter *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx dexter#Highlight()

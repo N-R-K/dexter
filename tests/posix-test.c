@@ -520,7 +520,7 @@ test_init(Os *os)
 	Str index = path_join(&a, proj, S(".dexter"));
 	CHECK(os_stat(os, path_join(&a, index, S("format")), 0, a).kind == OS_FILE);
 	CHECK(os_stat(os, path_join(&a, index, S("lock")), 0, a).kind == OS_FILE);
-	CHECK(os_stat(os, path_join(&a, index, S("highlight.vim")), 0, a).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, index, S("highlight")), 0, a).kind == OS_FILE);
 	CHECK(os_stat(os, path_join(&a, index, S("seg")), 0, a).kind == OS_DIR);
 	CHECK(os_stat(os, path_join(&a, index, S("root")), 0, a).err.code == OS_ERR_MISSING);
 	CHECK(segment_count(os, index, a) == 2);
@@ -613,10 +613,10 @@ test_init(Os *os)
 	CHECK(capture_empty(cap_out));
 
 	// no-op validation repairs missing highlights, damaged segments and old formats
-	CHECK(err_ok(os_unlink(os, path_join(&a, index, S("highlight.vim")), a)));
+	CHECK(err_ok(os_unlink(os, path_join(&a, index, S("highlight")), a)));
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(!capture_is(cap_out, S("already initialized\n")));
-	CHECK(os_stat(os, path_join(&a, index, S("highlight.vim")), 0, a).kind == OS_FILE);
+	CHECK(os_stat(os, path_join(&a, index, S("highlight")), 0, a).kind == OS_FILE);
 	put(seg_a, S("junk"));
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(!capture_is(cap_out, S("already initialized\n")));
@@ -681,7 +681,7 @@ test_refresh(Os *os)
 	Str b_c = under(&a, "refresh/b.c");
 	Str index = path_join(&a, proj, S(".dexter"));
 	Str seg_dir = path_join(&a, index, S("seg"));
-	Str hl = path_join(&a, index, S("highlight.vim"));
+	Str hl = path_join(&a, index, S("highlight"));
 	make_dir(proj);
 	put(a_c, S("#define OLD_MACRO 1\n"
 		"typedef struct OldType { int x; } OldType;\n"
@@ -710,6 +710,9 @@ test_refresh(Os *os)
 	CHECK(str_index_str(hl_file.text, S("OLD_MACRO"), 0x0) >= 0);
 	CHECK(str_index_str(hl_file.text, S("OldType"), 0x0) >= 0);
 	CHECK(str_index_str(hl_file.text, S("OLD_ENUM"), 0x0) >= 0);
+	// the data format the plugin parses: group first, no `syn keyword` prefix
+	CHECK(str_index_str(hl_file.text, S("dexterDefine OLD_MACRO"), 0x0) >= 0);
+	CHECK(str_index_str(hl_file.text, S("syn keyword "), 0x0) < 0);
 
 	Str seg_a = segment_for(os, &a, index, S("a.c"));
 	CHECK(seg_a.s != NULL);
@@ -1018,7 +1021,7 @@ test_parallel(Os *os)
 	put(bad, S("int bad;\n"));
 	ASSERT(chmod(cstr(bad), 0) == 0); // its worker read fails: errors=1 below
 	Str index = path_join(&perm, proj, S(".dexter"));
-	Str hl = path_join(&perm, index, S("highlight.vim"));
+	Str hl = path_join(&perm, index, S("highlight"));
 
 	// ncpu 8 over 384 MiB admits two workers at the slice floor; output must
 	// stay in name order whatever order the workers finish in

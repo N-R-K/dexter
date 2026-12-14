@@ -539,7 +539,7 @@ cmd_vim_highlight(Os *os, AppCtx *ctx, Cli cli)
 	if (!ready.ok) {
 		return 1;
 	}
-	Str hl = path_join(&a, ready.index, S("highlight.vim"));
+	Str hl = path_join(&a, ready.index, S("highlight"));
 	out_str(out, hl);
 	out_str(out, S("\n"));
 	out_flush(out);

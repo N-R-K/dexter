@@ -99,7 +99,7 @@ try
   # the cached highlight list: macros, types and enum constants. A reload is a
   # fresh syntax and BufEnter asks, the reply sources the list, so this checks
   # the plugin's wiring, not just the function.
-  assert_true(len(glob(index .. '/highlight.vim', false, true)) > 0, 'highlight cache written')
+  assert_true(len(glob(index .. '/highlight', false, true)) > 0, 'highlight cache written')
   edit!
   WaitHlMtime()
   assert_equal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'macro use highlight')
@@ -156,6 +156,32 @@ try
     set nohidden
   endif
   win_gotoid(srcwin)
+
+  # a planted cache is parsed as data, never sourced: under the old :source a
+  # bare `call` line in it runs, while now only the plugin's own constructed
+  # `syntax keyword` commands reach Ex. The non-ASCII token is dropped but its
+  # group's ASCII names still apply (the hybrid fast path/fallback)
+  var marker = fnamemodify($DEXTER_PROJ, ':h') .. '/pwned-marker'
+  # the bare `call` line leads on purpose: under the old :source it would run
+  # (marker appears) even though the `dexterType PLANTEDOK` line is not an Ex
+  # command; now nothing in the cache is ever sourced
+  writefile(['call writefile(["pwned"], "' .. marker .. '")',
+    'dexterType PWNED | call writefile(["pwned"], "' .. marker .. '")',
+    'dexterType PLANTEDOK',
+    'dexterDefine café SALVAGED'], index .. '/highlight')
+  unlet b:dexter_hl_mtime
+  dexter#Highlight()
+  WaitHlMtime()
+  assert_false(filereadable(marker), 'planted cache never sourced')
+  assert_match('PLANTEDOK', execute('syntax list dexterType'), 'planted valid line applied')
+  assert_match('SALVAGED', execute('syntax list dexterDefine'), 'fallback keeps ASCII names')
+  assert_notmatch('café', execute('syntax list dexterDefine'), 'non-ASCII token dropped')
+  # restore the generated cache for the pins below: unlink so the refresh
+  # rewrites it, then re-apply through the same reply path
+  call delete(index .. '/highlight')
+  unlet b:dexter_hl_mtime
+  dexter#Highlight()
+  WaitHlMtime()
 
   # refs: the prototype, the definition and the two call sites
   dexter#Refs('alpha')

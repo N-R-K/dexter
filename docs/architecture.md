@@ -144,7 +144,7 @@ as its target does.
 | Thing | Lands in |
 | --- | --- |
 | `os_open`/`os_pread` (partial segment reads) | later; the queries read whole segments with `os_read_file` for now (`os_read` exists since the session, for its stdin) |
-| RAM segment cache; incremental highlight regeneration | later; the session reads segments from disk per query and regenerates `highlight.vim` whole after a change — see PLAN.md |
+| RAM segment cache; incremental highlight regeneration | later; the session reads segments from disk per query and regenerates `highlight` whole after a change — see PLAN.md |
 | kqueue/IOCP watch backends | later; the five watch primitives are backend-neutral, so each is one more `main_<platform>.c` |
 | `os_exit` (a fatal path that must flush first) | with that path |
 | `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see PLAN.md |

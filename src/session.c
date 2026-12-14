@@ -608,7 +608,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 				session_reply_error(out, S("refresh failed"));
 			} else {
 				Arena hlscratch = req;
-				Str hlpath = path_join(&hlscratch, s->index, S("highlight.vim"));
+				Str hlpath = path_join(&hlscratch, s->index, S("highlight"));
 				out_str_pct(out, hlpath);
 				out_str(out, S("\n.\tok\n"));
 			}

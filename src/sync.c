@@ -433,7 +433,7 @@ sync_layout_current(Os *os, Str index, Arena scratch)
 	if (!err_ok(fmt.err) || !str_eq(fmt.text, hex_u64(hex, SEG_FORMAT))) {
 		return false;
 	}
-	Str hl_path = path_join(&scratch, index, S("highlight.vim"));
+	Str hl_path = path_join(&scratch, index, S("highlight"));
 	OsStat hl = os_stat(os, hl_path, 0, scratch);
 	if (!err_ok(hl.err) || hl.kind != OS_FILE) {
 		return false;
@@ -539,24 +539,21 @@ sync_sweep(Os *os, Str seg_dir, StrVec *files, SyncStats *st, Out *log, Arena sc
 	return (OsError){0};
 }
 
-// one `syn keyword` group, 512 names per line; nothing for an empty group
+// one data line per group, `<group> <name> <name> ...`; the plugin parses it
+// and executes its own `:syntax keyword`, never sourcing this file. Nothing
+// for an empty group
 static void
 highlight_group(Out *out, Str group, StrVec *names)
 {
-	enum { PER_LINE = 512 };
+	if (names->len == 0) {
+		return;
+	}
+	out_str(out, group);
 	for (Size i = 0; i < names->len; ++i) {
-		if (i % PER_LINE == 0) {
-			if (i > 0) {
-				out_str(out, S("\n"));
-			}
-			out_strv(out, S("syn keyword "), group);
-		}
 		out_str(out, S(" "));
 		out_str(out, names->data[i]);
 	}
-	if (names->len > 0) {
-		out_str(out, S("\n"));
-	}
+	out_str(out, S("\n"));
 }
 
 // write the names Vim highlights as syntax keywords: macro, type and enum
@@ -659,7 +656,7 @@ sync_unlink_seg(Os *os, Str seg_path, Arena scratch)
 static OsError
 sync_maybe_highlight(Os *os, Str index, Str seg_dir, Out *err, Arena scratch)
 {
-	Str hl_path = path_join(&scratch, index, S("highlight.vim"));
+	Str hl_path = path_join(&scratch, index, S("highlight"));
 	OsError he = sync_highlight(os, hl_path, seg_dir, scratch);
 	if (!err_ok(he)) {
 		out_strv(err, S("dexter: cannot write highlight: "), he.text, S("\n"));
@@ -1199,7 +1196,7 @@ sync_refresh_disc(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, 
 		st.errors++;
 		out_strv(err, S("dexter: cannot sweep index: "), sweep.text, S("\n"));
 	}
-	Str hl_path = path_join(&scratch, index, S("highlight.vim"));
+	Str hl_path = path_join(&scratch, index, S("highlight"));
 	OsStat hl = os_stat(os, hl_path, 0, scratch);
 	bool hl_missing = !err_ok(hl.err) || hl.kind != OS_FILE;
 	if (st.indexed + st.removed > 0 || fmt_reset || hl_missing) {

@@ -102,7 +102,7 @@ a later option; the store is chosen so the same files serve both.
   binary wipes `seg/` and rebuilds.
 - `lock` — `flock` target that serialises updates.
 - `seg/<hash64(root-relative path)>.seg` — one segment per source file.
-- `highlight.vim` — the Vim keyword list; its generation contract is in
+- `highlight` — the Vim keyword list; its generation contract is in
   [vim-plugin.md](vim-plugin.md#highlight-cache-vim-highlight).
 
 There is no `root` file: `.dexter` itself is the repository marker and its
@@ -172,7 +172,7 @@ share that path). An update takes the index `lock` with a blocking exclusive
 `flock`, derives the file list (full discovery on every invocation), stats
 each file, reparses only files whose size/mtime differ from their segment
 header (or that have none), writes only those segments, sweeps segments whose
-source file is gone, recreates a missing `highlight.vim` and resets data left
+source file is gone, recreates a missing `highlight` and resets data left
 by another format. A second updater blocks in the kernel and, once the lock
 is free, runs its own freshness pass before answering: there is no busy exit
 and no stale answer. A valid current-format index makes `init` report
@@ -385,7 +385,7 @@ refuse the pairing instead of failing cryptically. Responses then stream
 hit lines `<enc-path>\t<line>\t<col>`, then a terminator line `.\tok` (or
 `.\terror`); a request that fails before any hit sends `!\t<static clause>`
 first. The `highlight` reply is one `<enc-path>` line naming
-`ROOT/.dexter/highlight.vim`, then the terminator. Nothing but protocol bytes may reach fd 1 —
+`ROOT/.dexter/highlight`, then the terminator. Nothing but protocol bytes may reach fd 1 —
 refresh logging uses a silent sink, diagnostics go to stderr. String
 fields are percent-encoded (unreserved `[0-9A-Za-z-_.~]` pass through,
 every other byte is `%HH` uppercase): the set is exactly what a Vim client's
@@ -449,7 +449,7 @@ discovery, likewise waits for the next full refresh (the initial
 refresh reuses the watch-registration snapshot);
 edits arriving over filesystems without local events (a remote NFS
 mount) can be missed until `refresh` or an overflow; segments are read
-from disk per query (no RAM segment cache yet) and `highlight.vim` is
+from disk per query (no RAM segment cache yet) and `highlight` is
 regenerated whole after any change, an O(all segments) cost accepted
 for v1. The Vim client in `editors/vim/` drives the session (see
 [vim-plugin.md](vim-plugin.md)).

@@ -1455,7 +1455,7 @@ test_session(Arena *a)
 	CHECK(session_run_feed_path(&os, *a) == 0);
 	check_str(captured1(&os), S(
 		".\thello\t1\t%2Fp\n"
-		"%2Fp%2F.dexter%2Fhighlight.vim\n.\tok\n"));
+		"%2Fp%2F.dexter%2Fhighlight\n.\tok\n"));
 }
 
 static Size

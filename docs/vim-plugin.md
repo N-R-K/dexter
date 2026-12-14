@@ -26,7 +26,7 @@ binary. The Makefile target is the recipe of record.
 
 Nothing is mapped by default. Two ambient behaviours are **on by default** and
 can be vetoed (see "Configuration"): `Ctrl+]` rides `'tagfunc'`, and
-macro/type/enum highlighting is asked for on `BufEnter` and sourced
+macro/type/enum highlighting is asked for on `BufEnter` and applied
 when the reply lands. The commands and
 `<Plug>` mappings below are always registered, whatever the options — but
 `:DexterDef` and `<Plug>(dexter-def)` work through `'tagfunc'`, so a
@@ -111,7 +111,7 @@ it goes with it) — `{'enable_defaults': 0}`; a binary not on `$PATH` —
 Two mid-session edges: turning `bind_tagfunc` off does not unset `'tagfunc'`
 in already-open buffers (the `FileType` autocmd has already fired; only a
 re-trigger — reopen, `:setfiletype` — re-reads it), and turning
-`highlight_keywords` off does not remove already-sourced keywords (they stay
+`highlight_keywords` off does not remove already-applied keywords (they stay
 until the buffer is reloaded).
 
 Migration: `g:dexter_cmd` is removed with no alias; use
@@ -124,10 +124,10 @@ so loading it costs nothing; every function lives in
 `editors/vim/autoload/dexter.vim`, loaded on first use. When `bind_tagfunc` is
 effective the plugin sets `'tagfunc'` for C/C++ and quickfix filetypes; when
 `highlight_keywords` is effective it asks for highlight keywords on
-`BufEnter` and sources them on completion, but only for a file with a
+`BufEnter` and applies them on completion, but only for a file with a
 `.dexter` above it (`Highlight()` checks both, and
 `BufReadPost` forgets `b:dexter_hl_mtime` and `b:dexter_hl_group` the
-same way so a reload re-sources them).
+same way so a reload re-applies them).
 
 Every query goes to a long-lived `dexter session --path PATH` process over
 a newline-mode channel (`out_mode: 'nl'`, stderr merged in via
@@ -183,7 +183,7 @@ is `readfile()`d once per distinct file per query. Filling stops at the
 correct). `:DexterInit` is the one remaining one-shot call (`init` via
 `systemlist()`); `Highlight()` also rides the session's `highlight` verb,
 but completion-driven rather than polled: `BufEnter` sends the verb and
-returns, and the cache sources when the reply lands if that buffer is still
+returns, and the cache is applied when the reply lands if that buffer is still
 current (and still in the reply's project), otherwise on its next
 `BufEnter`. A query issued while a highlight is in flight therefore misses
 as busy; on a cold session it may race the startup-refresh highlight and
@@ -226,7 +226,7 @@ quickfix-stack entry — the previous list is pushed, not replaced — so
 
 `dexter vim-highlight [--path PATH]` takes no NAME: it refreshes the index
 like every query (the refresh in `src/sync.c` is the only writer) and prints
-the absolute path of `ROOT/.dexter/highlight.vim`. An absent marker or a
+the absolute path of `ROOT/.dexter/highlight`. An absent marker or a
 failed refresh exits 1 before the path is printed. The glue no longer runs
 that one-shot: it asks the session's `highlight` verb instead, which
 refreshes the same way and replies with the same path percent-encoded. The
@@ -236,9 +236,11 @@ format was reset, or it is missing; an unchanged refresh leaves its mtime
 alone so Vim sees no change. Another project's query never touches it, and
 `rm -rf` of `.dexter` removes it too.
 
-The file holds `syn keyword` lines for definitions only (`attr == PA_DEF`),
-sorted, deduplicated and chunked at 512 names per line; an empty group is
-omitted and no names at all makes a zero-byte file:
+The file holds one data line per group, `dexterDefine <names...>`,
+`dexterType <names...>` or `dexterConstant <names...>` (full group name
+first, single-space separated), for definitions only (`attr == PA_DEF`),
+sorted and deduplicated; an empty group is omitted and no names at all makes
+a zero-byte file:
 
 | Record kind | Group | Linked to |
 | --- | --- | --- |
@@ -246,17 +248,17 @@ omitted and no names at all makes a zero-byte file:
 | `PK_TYPE` (typedefs, struct/union/enum tags) | `dexterType` | `cType` |
 | `PK_ENUM` | `dexterConstant` | `Constant` |
 
-The glue clears those groups before each source, so a renamed name stops
+The glue clears those groups before each apply, so a renamed name stops
 matching, and links with `hi def link` so Vim's own keywords survive. It
-asks on `BufEnter` and sources the cache on completion, for C/C++ buffers
+asks on `BufEnter` and applies the cache on completion, for C/C++ buffers
 only, only when `highlight_keywords` is effective and the file is in a
 dexter project (a `.dexter` above it), and only when `getftime()` differs
 from `b:dexter_hl_mtime` -- or, when it does not, when the probed group's
 items are gone: a scoped `:syntax list` on `b:dexter_hl_group` (the first
-of `dexterType`, `dexterDefine`, `dexterConstant` the cache defines
-keywords for, recorded at source time) finds no items, e.g. after an
+of `dexterType`, `dexterDefine`, `dexterConstant` the cache applied
+keywords for, recorded at apply time) finds no items, e.g. after an
 external `:syntax clear` in the still-loaded buffer, and then it
-re-sources despite the unchanged mtime. The completion sources only if
+re-applies despite the unchanged mtime. The completion applies only if
 the buffer that asked is still current and still in the cache's project;
 otherwise the next `BufEnter` of that buffer re-asks. Repeated
 `BufEnter`s while one
@@ -270,9 +272,14 @@ re-asks on the respawned session. A veto or a file with no `.dexter` above it sp
 nothing and is silent; in a project with no cache yet the spawn creates it,
 and a miss there is likewise silent.
 
-Treat `highlight.vim` as trusted code: the plugin `:source`s a user-owned
-cache with no validation, so a tampered file runs Vimscript. `:sandbox
-source` is not a fix — Vim rejects `:syntax` under E48 in a sandbox.
+The cache is data, never Ex: the plugin `readfile()`s it, validates the
+tokens, and executes only its own constructed `:syntax keyword` commands for
+the three dexter groups, so a tampered cache can at worst add keywords to
+those groups. The fast path validates a whole group line with one char-class
+regex (`[A-Za-z0-9_ ]`), so no `|`, `=`, quote or backslash can reach the Ex
+parser; a line it rejects (a non-ASCII keyword, or a tampered one) falls back
+to per-token ASCII-identifier filtering, dropping bad tokens rather than the
+whole group. `:sandbox` is not part of it -- Vim rejects `:syntax` under E48.
 
 ## Ground facts Vim forces
 
@@ -295,6 +302,11 @@ rule is stated under "Misses" above, where it bites):
   a callback runs after it returns — the deferred highlight apply, like
   `OpenQf`'s quickfix open, relies on that to run `:syntax` outside
   `BufEnter`.
+- `:source` runs any Ex command in the sourced text (a bare `call`, a spaced
+  `|`), so the highlight cache is `readfile()`-parsed and only constructed
+  `:syntax keyword` commands are executed; their tokens are validated to the
+  `[A-Za-z0-9_ ]` / identifier char sets so no `|`, `=`, quote or backslash
+  reaches the parser.
 - A per-list `'quickfixtextfunc'` exists, but the snippet form
   `setqflist(items, 'r', {'quickfixtextfunc': ...})` errors E475 on Vim 9.2
   and rendering happens at draw time, unobservable headless; hit text is
@@ -331,8 +343,10 @@ proj2 buffer without `dexter_hl_mtime` at the bounded-poll deadline --
 the 1 s shim against a 10 s deadline makes the reply's landing inferred,
 not observed -- its keywords appearing on return to proj2), plus the
 external-clear restore pin (a still-loaded buffer whose dexter groups
-were cleared externally re-sources on the next `BufEnter` despite the
-unchanged cache mtime), plus
+were cleared externally re-applies on the next `BufEnter` despite the
+unchanged cache mtime), plus the planted-cache pin (a pipe-injection line
+runs nothing -- a marker file stays absent -- while a valid line applies and
+a non-ASCII token is dropped but its group's ASCII names still apply), plus
 `:DexterInit` over
 fresh trees: the cwd default, an explicit DIR, already-initialized and the
 failure path, plus the option toggles: tagfunc/highlight vetoes, master-off
