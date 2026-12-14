@@ -121,7 +121,12 @@ and indexes before it returns. Files indexed: `git ls-files -co
 --exclude-standard -- '*.c' '*.h' '*.cc' '*.cpp' '*.cxx' '*.hh' '*.hpp' '*.hxx'`,
 falling back to walking those extensions and
 skipping dot-prefixed names where `git` is unavailable or fails (full
-discovery on every invocation — see Init and refresh). `.dexter` is local
+discovery on every invocation — see Init and refresh). Discovered
+non-regular files (symlinks — including broken ones — FIFOs, etc.) are
+skipped in both discovery paths and counted in `skipped=` where
+discovery lists them (walk mode never lists a link, so it is not
+counted), while genuine stat/read errors still fail a full refresh
+(the dirty path warns and retains by design). `.dexter` is local
 data, so it wants a user/global VCS ignore rule; dexter never edits an ignore
 file itself.
 

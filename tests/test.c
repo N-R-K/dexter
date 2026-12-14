@@ -1456,6 +1456,17 @@ test_session(Arena *a)
 	check_str(captured1(&os), S(
 		".\thello\t1\t%2Fp\n"
 		"%2Fp%2F.dexter%2Fhighlight\n.\tok\n"));
+
+	// replacing an in-session file with a non-regular one (a symlink on a
+	// real fs) drops its segment (the startup sweep here; the dirty path's
+	// own delete is pinned by test_session_nonregular_dirty): no hits, no warning
+	a_ent->kind = OS_OTHER;
+	Size err_mark = os.captured;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n"));
+	CHECK(os.captured == err_mark);
 }
 
 static Size
@@ -1769,6 +1780,66 @@ test_session_stat_restore(Arena scratch)
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 }
 
+// a file replaced by a non-regular one (a symlink on a real fs) drops
+// its segment on the dirty refresh itself, with no warning: the table
+// entry goes with it, unlike a retained stale segment
+static void
+test_session_nonregular_dirty(Arena scratch)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	session_fixture_init(&os, scratch, S("files=1 indexed=1"));
+
+	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
+	CHECK(a_ent != NULL);
+
+	// the retained table, called directly (as in test_session_stat_restore):
+	// a session feed's startup full refresh would remove the segment
+	// before the dirty drain ever sees it, masking a dirty-path regression
+	Arena ea = scratch;
+	Out *err = out_create(&ea, &os, 2, 4096);
+	Session s = {0};
+	s.perm = ea; // allocate only through the copy that lives in the struct
+	s.root = S("/p");
+	s.index = S("/p/.dexter");
+	s.seg_dir = S("/p/.dexter/seg");
+	s.tab.files.data = arena_array(&s.perm, Str, 1);
+	s.tab.files.data[0] = S("a.c");
+	s.tab.files.len = 1;
+	s.tab.files.cap = 1;
+	s.tab.stats = arena_array_zero(&s.perm, OsStat, 1);
+	s.tab.stats[0] = (OsStat){ .size = 11, .mtime_ns = 12345, .kind = OS_FILE };
+	s.tab.langs = arena_array_zero(&s.perm, GrammarFn *, LANG_COUNT);
+	s.tab.langs[LANG_C] = tree_sitter_c;
+	AppCtx ctx = {0};
+	ctx.err = err;
+	ctx.ncpu = 1;
+	StrVec dirty = {0};
+	dirty.data = arena_array(&s.perm, Str, 1);
+	dirty.data[0] = S("a.c");
+	dirty.len = 1;
+	StrVec del = {0};
+
+	// the segment is present before the flip, so its absence afterwards
+	// is the dirty refresh's doing, not the fixture's
+	Arena tmp = s.perm;
+	Str seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
+	OsFile seg = os_read_file(&os, &tmp, seg_path);
+	CHECK(err_ok(seg.err));
+	CHECK(str_index_str(seg.text, S("alpha"), 0x0) >= 0);
+
+	a_ent->kind = OS_OTHER;
+	Arena req = s.perm;
+	CHECK(sync_refresh_dirty(&os, &ctx, s.root, s.index, s.seg_dir, &s.tab, &s.perm, &dirty, &del, &req, true));
+	CHECK(os.captured == 0); // fd 2: no warning
+	CHECK(s.tab.files.len == 0 && filetab_find(&s.tab, S("a.c")) < 0);
+	tmp = s.perm;
+	seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
+	seg = os_read_file(&os, &tmp, seg_path);
+	CHECK(!err_ok(seg.err));
+}
+
 // a dirty refresh that cannot prepare/lock the index must fail the
 // request ("refresh failed"), not answer from the stale segment: the
 // CHANGED event is held past the startup drain so it lands on the
@@ -1879,6 +1950,8 @@ main(void)
 	test_session_drain(a);
 	a = fresh_arena();
 	test_session_stat_restore(a);
+	a = fresh_arena();
+	test_session_nonregular_dirty(a);
 	a = fresh_arena();
 	test_session_lock_fail(a);
 	a = fresh_arena();

@@ -85,6 +85,9 @@ prevented. Doc-specific repeats go to [docs/AGENTS.md](docs/AGENTS.md).
   queued, so mark unqueued outcomes non-pending before queueing workers.
 - CAST only where width narrows or sign actually changes; an identity cast after
   a range check (e.g. `ssize_t` to `Size`) is noise.
+- Discovery paths disagree on kinds (git lists links, walk doesn't); absorb
+  that at the `lstat` stat gate: a non-regular source is `OUT_SKIPPED`,
+  never an error that bricks queries.
 
 ## Keeping the docs true
 

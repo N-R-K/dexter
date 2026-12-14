@@ -955,6 +955,81 @@ test_symlink_and_git(Os *os)
 	CHECK(run_cmd(os, gproj, tracked_name, ARRLEN(tracked_name)) == 0);
 	CHECK(capture_empty(cap_out));
 	CHECK(segment_count(os, path_join(&a, gproj, S(".dexter")), a) == 0);
+
+	// git lists a tracked symlink by name (the walk never reaches it):
+	// the stat pass skips it instead of failing every query
+	Str lproj = under(&a, "lproj");
+	make_dir(lproj);
+	Str api = under(&a, "lproj/api.c");
+	put(api, S("int api_name(void) { return 0; }\n"));
+	make_symlink(api, under(&a, "lproj/link.c"));
+	Str lgi[] = { S("init"), S("-q") };
+	Str lga[] = { S("add"), S("api.c"), S("link.c") };
+	CHECK(git(os, lproj, lgi, ARRLEN(lgi)));
+	CHECK(git(os, lproj, lga, ARRLEN(lga)));
+	Str init_l[] = { S("init"), lproj };
+	CHECK(run_cmd(os, lproj, init_l, ARRLEN(init_l)) == 0);
+	CHECK(capture_has(cap_out, S("files=2 indexed=1 skipped=1 removed=0 errors=0\n")));
+	CHECK(capture_empty(cap_err));
+	Str api_name[] = { S("def"), S("api_name") };
+	CHECK(run_cmd(os, lproj, api_name, ARRLEN(api_name)) == 0);
+	CHECK(capture_has(cap_out, S("api.c:1:")));
+	CHECK(!capture_has(cap_out, S("link.c")));
+	CHECK(segment_count(os, path_join(&a, lproj, S(".dexter")), a) == 1);
+
+	// a broken tracked symlink is skipped the same way: lstat sees the
+	// link itself, so no follow-stat ever reports it missing
+	Str bproj = under(&a, "bproj");
+	make_dir(bproj);
+	put(under(&a, "bproj/real.c"), S("int broken_real(void) { return 0; }\n"));
+	make_symlink(under(&a, "bproj/missing.c"), under(&a, "bproj/broken.c"));
+	Str bgi[] = { S("init"), S("-q") };
+	Str bga[] = { S("add"), S("real.c"), S("broken.c") };
+	CHECK(git(os, bproj, bgi, ARRLEN(bgi)));
+	CHECK(git(os, bproj, bga, ARRLEN(bga)));
+	Str init_b[] = { S("init"), bproj };
+	CHECK(run_cmd(os, bproj, init_b, ARRLEN(init_b)) == 0);
+	CHECK(capture_has(cap_out, S("files=2 indexed=1 skipped=1 removed=0 errors=0\n")));
+	CHECK(capture_empty(cap_err));
+	Str broken_name[] = { S("def"), S("broken_real") };
+	CHECK(run_cmd(os, bproj, broken_name, ARRLEN(broken_name)) == 0);
+	CHECK(capture_has(cap_out, S("real.c:1:")));
+	CHECK(!capture_has(cap_out, S("broken.c")));
+	CHECK(segment_count(os, path_join(&a, bproj, S(".dexter")), a) == 1);
+
+	// replacing an indexed file with a symlink drops its segment on the
+	// next refresh instead of erroring, and the name stops answering
+	Str rproj = under(&a, "rproj");
+	make_dir(rproj);
+	Str victim = under(&a, "rproj/victim.c");
+	Str other = under(&a, "rproj/other.c");
+	put(victim, S("int victim_name(void) { return 0; }\n"));
+	put(other, S("int other_name(void) { return 0; }\n"));
+	Str rgi[] = { S("init"), S("-q") };
+	Str rga[] = { S("add"), S("victim.c"), S("other.c") };
+	CHECK(git(os, rproj, rgi, ARRLEN(rgi)));
+	CHECK(git(os, rproj, rga, ARRLEN(rga)));
+	Str init_r[] = { S("init"), rproj };
+	CHECK(run_cmd(os, rproj, init_r, ARRLEN(init_r)) == 0);
+	Str rindex = path_join(&a, rproj, S(".dexter"));
+	CHECK(segment_count(os, rindex, a) == 2);
+	CHECK(unlink(cstr(victim)) == 0);
+	make_symlink(other, victim);
+	// a plain second init takes the already-initialized shortcut; drop
+	// the highlight file to force the refresh, as test_parallel does
+	CHECK(err_ok(os_unlink(os, path_join(&a, rindex, S("highlight")), a)));
+	CHECK(run_cmd(os, rproj, init_r, ARRLEN(init_r)) == 0);
+	CHECK(capture_has(cap_out, S("files=2 indexed=0 skipped=2 removed=1 errors=0\n")));
+	CHECK(capture_empty(cap_err));
+	CHECK(segment_count(os, rindex, a) == 1);
+	Str victim_name[] = { S("def"), S("victim_name") };
+	CHECK(run_cmd(os, rproj, victim_name, ARRLEN(victim_name)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_empty(cap_err));
+	Str other_name[] = { S("def"), S("other_name") };
+	CHECK(run_cmd(os, rproj, other_name, ARRLEN(other_name)) == 0);
+	CHECK(capture_has(cap_out, S("other.c:1:")));
+	CHECK(!capture_has(cap_out, S("victim.c")));
 }
 
 static void

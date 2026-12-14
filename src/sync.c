@@ -881,7 +881,7 @@ sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index, Str seg_dir,
 	}
 
 	// pre-stat into a work temp array first, so no table index moves
-	// while the queue is being built: 0 ok, 1 missing, 2 skip
+	// while the queue is being built: 0 ok, 1 missing or non-regular, 2 skip
 	u8 *state = arena_array_zero(req, u8, dirty->len);
 	OsStat *fresh = arena_array_zero(req, OsStat, dirty->len);
 	for (Size i = 0; i < dirty->len; ++i) {
@@ -904,8 +904,7 @@ sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index, Str seg_dir,
 			continue;
 		}
 		if (stt.kind != OS_FILE) {
-			out_strv(err, S("dexter: "), rel, S(": not a regular file\n"));
-			state[i] = 2;
+			state[i] = 1;
 			continue;
 		}
 		fresh[i] = stt;
@@ -1104,8 +1103,9 @@ sync_refresh_disc(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, 
 	FileOutcome *outcomes = arena_array_zero(&scratch, FileOutcome, files.len);
 	Str seg_dir = path_join(&scratch, index, S("seg"));
 
-	// serial stat pass: missing and unreadable files settle here, regular
-	// files queue for the workers (oc->code stays OUT_PENDING until then)
+	// serial stat pass: missing and unreadable files settle here, non-regular
+	// files settle here as skipped, regular files queue for the workers
+	// (oc->code stays OUT_PENDING until then)
 	Size nq = 0;
 	for (Size i = 0; i < files.len; ++i) {
 		Arena tmp = scratch;
@@ -1139,9 +1139,7 @@ sync_refresh_disc(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, 
 			continue;
 		}
 		if (stt.kind != OS_FILE) {
-			oc->code = OUT_ERROR;
-			oc->err = err_fail(S("not a regular file"));
-			oc->keep = true;
+			oc->code = OUT_SKIPPED;
 			continue;
 		}
 		oc->keep = true;
