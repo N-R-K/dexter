@@ -187,8 +187,8 @@ returns, and the cache is applied when the reply lands if that buffer is still
 current (and still in the reply's project), otherwise on its next
 `BufEnter`. A query issued while a highlight is in flight therefore misses
 as busy; on a cold session it may race the startup-refresh highlight and
-miss where `BufEnter` once blocked until warm (cold-start budgeting is
-ticket 0007's question, not this mechanism's).
+miss where `BufEnter` once blocked until warm. That race is accepted: a
+retry once the session is warm answers normally.
 
 ### Misses and the `tagfunc` fallback
 
