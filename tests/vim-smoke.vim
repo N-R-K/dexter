@@ -165,6 +165,7 @@ try
   # the bare `call` line leads on purpose: under the old :source it would run
   # (marker appears) even though the `dexterType PLANTEDOK` line is not an Ex
   # command; now nothing in the cache is ever sourced
+  var saved_hl = readfile(index .. '/highlight')
   writefile(['call writefile(["pwned"], "' .. marker .. '")',
     'dexterType PWNED | call writefile(["pwned"], "' .. marker .. '")',
     'dexterType PLANTEDOK',
@@ -176,12 +177,15 @@ try
   assert_match('PLANTEDOK', execute('syntax list dexterType'), 'planted valid line applied')
   assert_match('SALVAGED', execute('syntax list dexterDefine'), 'fallback keeps ASCII names')
   assert_notmatch('café', execute('syntax list dexterDefine'), 'non-ASCII token dropped')
-  # restore the generated cache for the pins below: unlink so the refresh
-  # rewrites it, then re-apply through the same reply path
-  call delete(index .. '/highlight')
+  # restore the generated cache the planted file replaced, then re-apply
+  # through the same reply path: unlinking instead would leave the cache
+  # missing -- a clean session refresh never rewrites it -- and every
+  # later highlight reply would name a path that does not exist
+  writefile(saved_hl, index .. '/highlight')
   unlet b:dexter_hl_mtime
   dexter#Highlight()
   WaitHlMtime()
+  assert_true(get(b:, 'dexter_hl_mtime', -1) != -1, 'restored highlight cache re-applied')
 
   # refs: the prototype, the definition and the two call sites
   dexter#Refs('alpha')
