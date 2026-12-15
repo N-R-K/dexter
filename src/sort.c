@@ -1,5 +1,5 @@
-// heap sort over Str/Rec/SegOrder/NameEnt, flat or bagged, and searches over
-// sorted StrVecs (included by dexter.c)
+// heap sort over Str/Rec/SegOrder/NameEnt, flat or bagged
+// and searches over sorted StrVecs
 
 enum {
 	SORT_STR = 1 << 0, SORT_REC = 1 << 1, SORT_SEGORDER = 1 << 2,
@@ -205,7 +205,6 @@ strs_lower_bound(Str *v, Size n, Str key)
 	return lo;
 }
 
-// binary search: the index of `key` in `v`, or -1
 static Size
 strs_bsearch(Str *v, Size n, Str key)
 {

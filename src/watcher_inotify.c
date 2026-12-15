@@ -1,8 +1,6 @@
-// inotify is not posix, but it's not linux specific either (bsd's have libinotify)
-// included by main_posix.c; a build flag may later select a different backend here
-#include <sys/inotify.h>
-
 //// directory watches (inotify)
+
+#include <sys/inotify.h>
 
 enum {
 	WATCH_MASK = IN_MODIFY | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE

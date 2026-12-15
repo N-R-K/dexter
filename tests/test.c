@@ -2,7 +2,7 @@
 
 #include "../src/dexter.c"
 
-// The fake platform: os_write captures what the core prints (fd 2 is the only
+// the fake platform: os_write captures what the core prints (fd 2 is the only
 // stream the core has), and every other primitive is a stub until a core path
 // calls it.
 enum { FAKE_CAP = 1 << 13, FAKE_SEG_FD = 7 };
@@ -89,7 +89,7 @@ fake_watch_push(Os *os, Str path, i32 flags)
 }
 
 _Noreturn static void
-oom(void)
+os_oom(void)
 {
 	ASSERT(false); // a case that runs out of its arena has a bug, not a failure
 }

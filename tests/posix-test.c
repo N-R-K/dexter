@@ -92,7 +92,6 @@ run_cmd(Os *os, Str cwd, Str *args, Size nargs)
 	return run_cmd_mem(os, cwd, args, nargs, cmd_mem, SIZEOF(cmd_mem), 1, (Str){0});
 }
 
-// how many lines a captured answer has
 static Size
 line_count(Str s)
 {
@@ -1547,7 +1546,7 @@ main(int argc, char **root_argv)
 	CHECK(!err_ok(blocked.err));
 	CHECK(blocked.err.text.len > 0);
 
-	// a file bigger than the arena's free space is an error, never oom()
+	// a file bigger than the arena's free space is an error, never os_oom()
 	OsFd b = os_create(&os, big, a);
 	CHECK(err_ok(b.err));
 	CHECK(ftruncate(CAST(int, b.fd), 8192) == 0);
@@ -1623,7 +1622,7 @@ main(int argc, char **root_argv)
 		CHECK(sp.out.s[sp.out.len - 1] == '\n');
 	}
 	{
-		// a listing the arena cannot hold is an error, not an oom()
+		// a listing the arena cannot hold is an error, not an os_oom()
 		Arena tiny = arena_create(small_mem, SIZEOF(small_mem));
 		Str argv[] = { S("sh"), S("-c"), S("seq 1 2000") };
 		OsSpawn sp = os_spawn(&os, &tiny, argv, ARRLEN(argv));

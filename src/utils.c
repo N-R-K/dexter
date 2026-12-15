@@ -1,4 +1,4 @@
-// path helpers: joins, parents and `..` resolution (included by dexter.c)
+// path: joins, parents and `..` resolution
 
 static bool
 path_abs(Str p)

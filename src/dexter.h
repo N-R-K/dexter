@@ -344,11 +344,11 @@ typedef struct {
 //// prototypes
 
 // running out is non-local: the platform writes one line and exits
-_Noreturn static void oom(void);
+_Noreturn static void os_oom(void);
 
 // platform seam: declared here, implemented by main_posix.c or a test
 //   os_read_file: the whole regular file into `a`; a file larger than the
-//     arena's free space is an error, never oom()
+//     arena's free space is an error, never os_oom()
 //   os_listing: one level, "." and ".." skipped, names copied into `a`,
 //     filesystem order, no sorting
 //   os_stat: lstat by default; OS_STAT_FOLLOW uses stat and reports the target

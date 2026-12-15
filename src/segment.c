@@ -1,4 +1,4 @@
-// on-disk index segment format (included by dexter.c)
+// on-disk index segment format
 
 _Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 

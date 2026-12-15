@@ -1,4 +1,4 @@
-// sync stage: discover, index and sweep the sources (included by dexter.c)
+// sync stage: discover, index and sweep the sources
 
 typedef struct {
 	OsError err;
@@ -45,7 +45,7 @@ typedef struct Worker {
 
 typedef struct { Size idx; OsStat old; } StatSave;
 
-// worker slices below this lose more to oom() than parallelism buys:
+// worker slices below this lose more to os_oom() than parallelism buys:
 // sqlite3.c (9.6 MB source) peaks at 27.7 MiB of worker arena
 enum { SYNC_MIN_SLICE = 128 << 20 };
 
@@ -802,7 +802,6 @@ sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index, Str seg_dir,
 		fresh[i] = stt;
 	}
 
-	// apply missing as deletes, insert newcomers, then queue by index
 	StatSave *saves = arena_array(req, StatSave, dirty->len);
 	Size *queue = arena_array(req, Size, dirty->len);
 	Size nq = 0;
@@ -954,7 +953,7 @@ sync_refresh_disc(Os *os, AppCtx *ctx, Str root, Str index, Out *out, Out *err, 
 	} else {
 		files = disc.files;
 		langs = arena_array_zero(&scratch, GrammarFn *, LANG_COUNT);
-		stats = NULL; // allocated below, as before
+		stats = NULL;
 	}
 	InitLangsRes init = parse_init_langs(os, &scratch, files, langs);
 	i32 needed = 0;

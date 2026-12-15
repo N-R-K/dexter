@@ -1,5 +1,3 @@
-// portable core: included by main_posix.c, never compiled alone
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -26,7 +24,6 @@ typedef intptr_t   iptr;
 #define UNUSED(X)    ((void)(X))
 
 #ifdef __GNUC__
-	// compile debug builds with -fsanitize=undefined -fsanitize-trap
 	#define ASSERT(X)  ((X) ? (void)0 : __builtin_unreachable())
 #else
 	#define ASSERT(X)  ((void)0)

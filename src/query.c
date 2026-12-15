@@ -1,4 +1,4 @@
-// query stage: read the segments and answer (included by dexter.c)
+// query stage: read the segments and answer
 
 //// declarations
 

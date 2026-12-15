@@ -1,4 +1,4 @@
-// source parsing boundary (included by dexter.c); tree-sitter lands here
+// source parsing boundary; tree-sitter lands here
 
 #include <tree_sitter/api.h>
 
@@ -635,7 +635,7 @@ parsed_finish(ParseCtx *c)
 			r->scope = *bag_at(&perm, CAST(Size, r->scope));
 		}
 	}
-	ret.names = uniq; // len = unique count
+	ret.names = uniq;
 	ret.recs = c->recs;
 	return ret;
 }

@@ -63,7 +63,7 @@ err_of(int err)
 }
 
 _Noreturn static void
-oom(void)
+os_oom(void)
 {
 	Str msg = S("dexter: out of memory\n");
 	ssize_t _ = write(2, msg.s, CAST(size_t, msg.len));
@@ -78,17 +78,18 @@ os_read_file(Os *os, Arena *a, Str path)
 {
 	UNUSED(os);
 	OsFile ret = {0};
-	// the platform is the only place that builds a NUL terminated string; a
-	// by-value copy of the arena holds that scratch. `cpath` must not be used
-	// after the first allocation from `a`, which overwrites the same bytes.
-	Arena scratch = *a;
-	char *cpath = str_to_cstr(path, &scratch);
-	// O_NONBLOCK so that opening somebody's FIFO cannot block us; a regular
-	// file ignores it
-	int fd = open(cpath, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-	if (fd < 0) {
-		ret.err = err_of(errno);
-		return ret;
+
+	int fd = -1;
+	{ // `cpath` must not be used after the first allocation from `a`
+		Arena scratch = *a;
+		char *cpath = str_to_cstr(path, &scratch);
+		// O_NONBLOCK so that opening somebody's FIFO cannot block us; a regular
+		// file ignores it
+		fd = open(cpath, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+		if (fd < 0) {
+			ret.err = err_of(errno);
+			return ret;
+		}
 	}
 	struct stat st;
 	if (fstat(fd, &st) != 0) {
@@ -323,8 +324,8 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 
 	// the child's argv only has to live until posix_spawnp returns, so it is
 	// built in a copy of the arena and `a` keeps its front for the output
-	Arena scratch = *a;
 	if (err_ok(ret.err)) {
+		Arena scratch = *a;
 		char **cargv = arena_array(&scratch, char *, nargs + 1);
 		for (Size i = 0; i < nargs; ++i) {
 			cargv[i] = str_to_cstr(argv[i], &scratch);
@@ -558,7 +559,7 @@ main(int argc, char **argv)
 	void *raw = mmap(NULL, CAST(size_t, cap), PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (raw == MAP_FAILED) {
-		oom();
+		os_oom();
 	}
 
 	Os os = {0};

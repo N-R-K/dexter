@@ -1,4 +1,4 @@
-// The test harness every suite includes: the counters, the checks and the arena
+// the test harness every suite includes: the counters, the checks and the arena
 // a case runs in. Included after the code under test, never compiled alone: it
 // needs Str, Arena and str_eq from it.
 
@@ -41,7 +41,6 @@ buf_put(void *dst, const void *src, Size n)
 	}
 }
 
-// ASSERTs len < cap, copies, NUL-terminates
 static void
 buf_put_cstr(char *dst, Size cap, Str s)
 {

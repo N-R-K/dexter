@@ -86,7 +86,7 @@ resolves `ROOT`, `--path` and the `.dexter` marker against `ctx->cwd`. The
 1.5 GiB mapping has no `MAP_NORESERVE` (it only changes
 commit accounting); pages cost memory when touched. In `DEBUG`, `main` unmaps
 the block after `dexter_run` returns so the leak checker sees a clean process;
-otherwise there is no teardown — the OS reclaims the process. `oom()` is the
+otherwise there is no teardown — the OS reclaims the process. `os_oom()` is the
 one non-local exit: the platform writes one line to fd 2 and `_exit(1)`.
 Everything else reports failure in the returned value. In a session that
 exit is the client's cue to restart the session; the on-disk index stays
@@ -127,7 +127,7 @@ are results the caller consumes before rewinding that arena, and
 
 | Primitive | Contract |
 | --- | --- |
-| `os_read_file(os, a, path)` | the whole regular file into `a`; a file larger than the arena's free space is an error, never `oom()`; opening a FIFO cannot block |
+| `os_read_file(os, a, path)` | the whole regular file into `a`; a file larger than the arena's free space is an error, never `os_oom()`; opening a FIFO cannot block |
 | `os_stat(os, path, flags, scratch)` | `lstat` semantics with size, `mtime_ns` and kind by default, so a symlink is `OS_OTHER`; `OS_STAT_FOLLOW` uses `stat` and reports the target |
 | `os_listing(os, a, path)` | one level; `"."`/`".."` skipped; names copied into `a`; filesystem order, no sorting; an error after some entries leaves the partial data arena-owned and ignored |
 | `os_create(os, path, scratch)` | `0600`, truncating, never follows a symlink |

@@ -1,4 +1,4 @@
-// session stage: the long-lived stdin/stdout server (included by dexter.c)
+// session stage: the long-lived stdin/stdout server
 
 // protocol lines are at most this many bytes including the newline;
 // string fields ride percent-encoded (see core.c), so a tab inside a

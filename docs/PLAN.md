@@ -312,7 +312,7 @@ under ThreadSanitizer (`posix-test-tsan`).
 Accepted limit: the slice floor is a floor only — a source needing more than
 128 MiB of arena (about 44 MB at the measured density of ~3.0× source size
 after the last-scope memo, survivor-dup removal and segmented bags;
-sqlite3.c, at 9.6 MB of source, peaks at ~27.7 MiB) will `oom()`-die under
+sqlite3.c, at 9.6 MB of source, peaks at ~27.7 MiB) will `os_oom()`-die under
 parallelism where serial succeeds. `DEXTER_NTHREADS=1` is the workaround.
 
 ## Build & language loading (decided)
@@ -447,7 +447,7 @@ kernel watch limit, a failed drain, or no backend at all fall back to
 the existing full stat refresh for that request (or the whole session),
 with one stderr warning; the `refresh` verb is the manual escape hatch.
 Per-request errors (bad fields, a failed refresh) reply and the loop
-continues. `oom()` still exits the process — the client restarts the
+continues. `os_oom()` still exits the process — the client restarts the
 session, and temp-file-plus-rename segment writes keep the disk index
 consistent. Known limits: a directory that existed but held no sources and was no
 ancestor of one at startup is unwatched until a full refresh discovers

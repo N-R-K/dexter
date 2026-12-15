@@ -1,4 +1,4 @@
-// building blocks shared by every part (included by dexter.c)
+// building blocks shared by every part
 
 #define ASSERT_STR_FLAGS(FLAGS, ALLOWED) ASSERT((((int)(FLAGS)) & ~(int)(ALLOWED)) == 0)
 
@@ -8,7 +8,6 @@ err_ok(OsError err)
 	return err.code == OS_ERR_NONE;
 }
 
-// a refusal that is already described by the platform or the core
 static OsError
 err_fail(Str text)
 {
@@ -275,7 +274,7 @@ arena_alloc(Arena *a, Size cnt, Size size, Size align, int flags)
 		if (flags & ARENA_SOFTFAIL) {
 			return NULL;
 		}
-		oom(); // non-local exit; never returns
+		os_oom();
 	}
 	u8 *ret = a->beg + pad;
 	a->beg += (size * cnt) + pad;
@@ -524,9 +523,6 @@ vec__grow(Arena *a, void *data, Size *cap, Size elemsize, Size align)
 		data = copy;
 	}
 	Size extend = *cap ? *cap : 4;
-	if (extend > PTRDIFF_MAX - *cap) {
-		oom();
-	}
 	arena_alloc(a, extend, elemsize, align, 0);
 	*cap += extend;
 	return data;
