@@ -241,10 +241,9 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 	} else {
 		return ret; // no definition in either scope: name-wide, as today
 	}
-	if (attr_mask == Q_DEF) {
-		ret.use = true;
-		ret.scope = dscope;
-	} else if (attr_mask == Q_ALL && dscope.len > 0 && dlocal) {
+	if (attr_mask == Q_DEF ||
+	    (attr_mask == Q_ALL && dscope.len > 0 && dlocal))
+	{
 		ret.use = true;
 		ret.scope = dscope;
 	}

@@ -1,7 +1,7 @@
 // POSIX platform layer for dexter
 
-#define _POSIX_C_SOURCE 200809L
-#define _DEFAULT_SOURCE // d_type in struct dirent
+#define _POSIX_C_SOURCE 200809L  // NOLINT: feature-test macro
+#define _DEFAULT_SOURCE          // NOLINT: feature-test macro, d_type in struct dirent
 
 #include "dexter.c"
 
@@ -338,7 +338,7 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 		int e = posix_spawn_file_actions_init(&actions);
 		bool have_actions = e == 0;
 
-		e = e ? e : (pipe(pipefd) == 0 ? 0 : errno);
+		e = e ? e : (pipe(pipefd) == 0 ? 0 : errno); // NOLINT(android-cloexec-pipe): pipe is appropriate here, we don't want CLOEXEC
 		e = e ? e : posix_spawn_file_actions_adddup2(&actions, pipefd[1], 1);
 		e = e ? e : posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
 		e = e ? e : posix_spawn_file_actions_addclose(&actions, pipefd[0]);
@@ -527,7 +527,7 @@ std_fds(void)
 	// whichever standard fds are missing; /dev/null is required, so a
 	// failed open is fatal rather than leaving a standard fd closed
 	int fd;
-	while ((fd = open("/dev/null", O_RDWR)) <= 2) {
+	while ((fd = open("/dev/null", O_RDWR)) <= 2) { // NOLINT(android-cloexec-open): standard fds are inherited on purpose
 		if (fd < 0) {
 			abort();
 		}

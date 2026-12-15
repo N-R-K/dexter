@@ -1,0 +1,28 @@
+Checks: >
+    clang-analyzer-*,
+    clang-diagnostic-*,
+    bugprone-*,
+    performance-*,
+    modernize-*
+    misc-*,
+    android-cloexec-*,
+    cert-*,
+    readability-duplicate-include,
+    readability-misleading-indentation,
+    -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+    -clang-analyzer-optin.core.EnumCastOutOfRange,
+    -bugprone-easily-swappable-parameters,
+    -bugprone-incorrect-roundings,
+    -bugprone-narrowing-conversions,
+    -bugprone-implicit-widening-of-multiplication-result,
+    -bugprone-assignment-in-if-condition,
+    -bugprone-inc-dec-in-conditions,
+    -cert-err33-c,
+    -performance-no-int-to-ptr,
+    -bugprone-suspicious-include,
+
+CheckOptions:
+  - key:             bugprone-assert-side-effect.AssertMacros
+    value:           'ASSERT'
+
+ExtraArgs: [-std=c11,-DDEBUG]

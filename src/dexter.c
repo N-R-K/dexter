@@ -153,6 +153,7 @@ dexter_run(Os *os, AppCtx *ctx)
 	case CMD_REFS:          return cmd_lookup(os, ctx, cli, Q_ALL);
 	case CMD_CALLERS:       return cmd_lookup(os, ctx, cli, Q_CALL);
 	case CMD_VIM_HIGHLIGHT: return cmd_vim_highlight(os, ctx, cli);
+	default:                ASSERT(0); break;
 	}
 	return 2;
 }

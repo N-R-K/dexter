@@ -46,16 +46,19 @@ not the file name:
 
 	make                        # ./dexter, release
 	make -s -f etc/dev.mk test  # both suites under ASan/UBSan, then the smoke check
-	make -s -f etc/dev.mk lint  # reminders about the change at hand, on stderr
+	make -s -f etc/dev.mk -j4 lint analyze  # diff reminders + strict static analysis, one run (see below)
 
 Success is silent: `make -s -f etc/dev.mk test` prints nothing and exits 0.
 Failure prints diagnostics, so keep suites and recipes that way.
 
-***ALWAYS run `make -s -f etc/dev.mk lint` before a new commit*** and act on
-what it prints. It reads the unstaged diff (HEAD's own patch on a clean tree)
+***ALWAYS run `lint+analyze` before a new commit*** and act on
+what it prints. `lint` reads the unstaged diff (HEAD's own patch on a clean tree)
 and names the NRK arena pitfalls the compiler cannot judge (see the
-nrk-style skill). It exits 0 whatever it finds, so its output, not its exit
-status, is the signal.
+nrk-style skill); `analyze` runs strict alongside it: gcc `-fanalyzer` and
+clang-tidy (config `etc/.clang-tidy`) over `src/main_posix.c`, `-Werror` in
+dev.mk only, never production. The script exits 0 whatever it finds, but
+`analyze` fails on analyzer findings and on a missing clang-tidy, so its exit
+status is the signal too.
 
 Tests validate the code and must never dictate how it is written: a valid change
 that breaks a test means the test is wrong.

@@ -14,7 +14,7 @@ TSAN = -O1 -g -DDEBUG -fsanitize=thread -fno-omit-frame-pointer
 # one target per suite, so `make -j test` runs them together
 SUITES = tests/test tests/posix-test tests/posix-test-tsan
 
-.PHONY: test lint hooks dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
+.PHONY: test lint analyze analyze-gcc analyze-clang-tidy hooks dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
 
 dexter-debug: src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
@@ -59,9 +59,24 @@ vim-test: dexter-debug
 	@./tests/vim-smoke.sh ./dexter-debug
 
 # Reminders the compiler cannot give, over the change at hand: a clean run is
-# silent, and whatever it prints is worth acting on before a commit
+# silent, and whatever it prints is worth acting on before a commit. Run
+# together with `analyze` in one invocation (see AGENTS.md); the script
+# itself never fails
 lint: hooks
 	@./etc/lint.sh
+
+analyze:
+	@$(MAKE) -k --no-print-directory -f etc/dev.mk analyze-gcc analyze-clang-tidy
+
+# the unity TU is the only compile unit: analyzing it covers every src/*.c
+analyze-gcc:
+	gcc src/main_posix.c -o /dev/null -c $(CPPFLAGS) $(WARNINGS) -fanalyzer \
+		-Ofast -fwhole-program -Werror
+
+analyze-clang-tidy:
+	@command -v clang-tidy >/dev/null || { echo "analyze-clang-tidy: clang-tidy not found (Alpine: apk add clang22-extra-tools)" >&2; exit 1; }
+	clang-tidy --config-file=./etc/.clang-tidy --warnings-as-errors='*' \
+		src/main_posix.c --quiet -- -std=c11 $(CPPFLAGS)
 
 # git never clones hooks, so a fresh clone has none: link the tracked
 # commit-msg hook in. Best-effort like lint itself: no repo, no-op; a
