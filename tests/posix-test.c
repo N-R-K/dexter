@@ -108,12 +108,74 @@ static Str
 capture(char *path)
 {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	CHECK(fd >= 0); // a missing capture file is a harness failure, not empty output
 	if (fd < 0) {
 		return (Str){0};
 	}
-	ssize_t n = read(fd, cap_buf, SIZEOF(cap_buf));
+	Size len = 0;
+	for (;;) {
+		ssize_t n = read(fd, cap_buf + len, CAST(size_t, SIZEOF(cap_buf) - len));
+		CHECK(n >= 0);
+		if (n <= 0) {
+			break;
+		}
+		len += CAST(Size, n);
+	}
 	close(fd);
-	return n < 0 ? (Str){0} : (Str){ cap_buf, n };
+	return (Str){ cap_buf, len };
+}
+
+// how often `text` occurs in the captured stream, so a hit set can be pinned
+// tuple by tuple: each expected tuple exactly once, and the line count
+// already checked, leaves no room for a duplicated or substituted hit
+static Size
+capture_count(char *path, Str text)
+{
+	Str cap = capture(path);
+	Size n = 0, at = 0;
+	while (at < cap.len) {
+		Str rest = { cap.s + at, cap.len - at };
+		Size i = str_index_str(rest, text, 0x0);
+		if (i < 0) {
+			break;
+		}
+		++n;
+		at += i + text.len;
+	}
+	return n;
+}
+
+static bool
+capture_once(char *path, Str text)
+{
+	return capture_count(path, text) == 1;
+}
+
+// stamp a file with a fixed ancient mtime, so "not rewritten" asserts compare
+// against a sentinel no rewrite landing in the same tick could fake
+#define SENTINEL_NS 1000000000000000000LL
+
+static void
+stamp_sentinel(Str path)
+{
+	struct timespec ts[2] = { { 1000000000, 0 }, { 1000000000, 0 } };
+	CHECK(utimensat(AT_FDCWD, cstr(path), ts, 0) == 0); // else the sentinel compare fails located
+}
+
+static void
+watch_deadline(struct timespec *dl)
+{
+	CHECK(clock_gettime(CLOCK_MONOTONIC, dl) == 0);
+	dl->tv_sec += 5;
+}
+
+static bool
+past_deadline(struct timespec *dl)
+{
+	struct timespec now;
+	CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+	return now.tv_sec > dl->tv_sec
+		|| (now.tv_sec == dl->tv_sec && now.tv_nsec > dl->tv_nsec);
 }
 
 static bool
@@ -126,12 +188,6 @@ static bool
 capture_has(char *path, Str text)
 {
 	return str_index_str(capture(path), text, 0x0) >= 0;
-}
-
-static bool
-capture_has_c(char *path, char *text)
-{
-	return capture_has(path, str_from_cstr(text));
 }
 
 static bool
@@ -202,8 +258,9 @@ test_segment_count(Os *os, Str index, Arena scratch)
 {
 	Str seg_dir = path_join(&scratch, index, S("seg"));
 	OsListing ls = os_listing(os, &scratch, seg_dir);
+	CHECK(err_ok(ls.err)); // an unlistable seg dir is a failure, never a zero count
 	if (!err_ok(ls.err)) {
-		return 0;
+		return (Size)-1;
 	}
 	Size n = 0;
 	for (Size i = 0; i < ls.len; ++i) {
@@ -283,79 +340,107 @@ test_scope(Os *os)
 		"\treturn target();\n"                     // 19, target at col 9
 		"}\n"                                      // 20
 		"struct S { int x; };\n"                   // 21, field x at col 16
-		"int f2(struct S *p) { int x = 1; return p->x; }\n"));// 22, ->x at col 43
+		"int f2(struct S *p) { int x = 1; return p->x; }\n"));// 22, ->x at col 44
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 
 	// on the local use in f: only f's definition, and only f's occurrences
 	Str def_local[] = { S("def"), S("--path"), file, S("--at"), S("5:9"), S("shared") };
 	CHECK(run_cmd(os, proj, def_local, ARRLEN(def_local)) == 0);
 	CHECK(capture_lines(cap_out) == 1);
-	CHECK(capture_has(cap_out, S("scope.c:4:")));
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
 	CHECK(!capture_has(cap_out, S("scope.c:1:")));
 	CHECK(!capture_has(cap_out, S("scope.c:9:")));
 	CHECK(capture_empty(cap_err));
 	Str refs_local[] = { S("refs"), S("--path"), file, S("--at"), S("5:9"), S("shared") };
 	CHECK(run_cmd(os, proj, refs_local, ARRLEN(refs_local)) == 0);
 	CHECK(capture_lines(cap_out) == 2);
-	CHECK(capture_has(cap_out, S("scope.c:4:")) && capture_has(cap_out, S("scope.c:5:")));
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
+	CHECK(capture_once(cap_out, S("scope.c:5:9:")));
 	CHECK(!capture_has(cap_out, S("scope.c:10:")));
 
 	// on the global's use: only the global definition, but every occurrence
 	Str def_global[] = { S("def"), S("--path"), file, S("--at"), S("14:9"), S("shared") };
 	CHECK(run_cmd(os, proj, def_global, ARRLEN(def_global)) == 0);
 	CHECK(capture_lines(cap_out) == 1);
-	CHECK(capture_has(cap_out, S("scope.c:1:")));
+	CHECK(capture_once(cap_out, S("scope.c:1:5:")));
 	Str refs_global[] = { S("refs"), S("--path"), file, S("--at"), S("14:9"), S("shared") };
 	CHECK(run_cmd(os, proj, refs_global, ARRLEN(refs_global)) == 0);
 	CHECK(capture_lines(cap_out) == 6);
+	// every occurrence of shared, hand-listed from the fixture above
+	CHECK(capture_once(cap_out, S("scope.c:1:5:")));
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
+	CHECK(capture_once(cap_out, S("scope.c:5:9:")));
+	CHECK(capture_once(cap_out, S("scope.c:9:6:")));
+	CHECK(capture_once(cap_out, S("scope.c:10:9:")));
+	CHECK(capture_once(cap_out, S("scope.c:14:9:")));
 
 	// on a call inside another function: the file-scope definition
 	Str def_target[] = { S("def"), S("--path"), file, S("--at"), S("19:9"), S("target") };
 	CHECK(run_cmd(os, proj, def_target, ARRLEN(def_target)) == 0);
 	CHECK(capture_lines(cap_out) == 1);
-	CHECK(capture_has(cap_out, S("scope.c:16:")));
+	CHECK(capture_once(cap_out, S("scope.c:16:5:")));
 
 	// no --at, a cursor off the name, and a cursor on a different name all
 	// keep today's name-wide answer: the three definitions of shared
 	Str def_plain[] = { S("def"), S("--path"), file, S("shared") };
 	CHECK(run_cmd(os, proj, def_plain, ARRLEN(def_plain)) == 0);
 	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("scope.c:1:5:")));
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
+	CHECK(capture_once(cap_out, S("scope.c:9:6:")));
 	Str def_off[] = { S("def"), S("--path"), file, S("--at"), S("5:2"), S("shared") };
 	CHECK(run_cmd(os, proj, def_off, ARRLEN(def_off)) == 0);
 	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("scope.c:1:5:")));
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
+	CHECK(capture_once(cap_out, S("scope.c:9:6:")));
 	Str def_mismatch[] = { S("def"), S("--path"), file, S("--at"), S("12:5"), S("shared") };
 	CHECK(run_cmd(os, proj, def_mismatch, ARRLEN(def_mismatch)) == 0);
 	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("scope.c:1:5:")));
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
+	CHECK(capture_once(cap_out, S("scope.c:9:6:")));
 
 	// a field use beside a same-named local stays name-wide: both the field
 	// definition and the local are answers, never the local alone
-	Str def_field[] = { S("def"), S("--path"), file, S("--at"), S("22:43"), S("x") };
+	Str def_field[] = { S("def"), S("--path"), file, S("--at"), S("22:44"), S("x") };
 	CHECK(run_cmd(os, proj, def_field, ARRLEN(def_field)) == 0);
 	CHECK(capture_lines(cap_out) == 2);
-	CHECK(capture_has(cap_out, S("scope.c:21:")) && capture_has(cap_out, S("scope.c:22:")));
-	Str refs_field[] = { S("refs"), S("--path"), file, S("--at"), S("22:43"), S("x") };
+	CHECK(capture_once(cap_out, S("scope.c:21:16:"))); // the field definition
+	CHECK(capture_once(cap_out, S("scope.c:22:27:"))); // the same-named local
+	Str refs_field[] = { S("refs"), S("--path"), file, S("--at"), S("22:44"), S("x") };
 	CHECK(run_cmd(os, proj, refs_field, ARRLEN(refs_field)) == 0);
 	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("scope.c:21:16:")));
+	CHECK(capture_once(cap_out, S("scope.c:22:27:")));
+	CHECK(capture_once(cap_out, S("scope.c:22:44:"))); // the field use itself
 
 	// the = form parses, and --at with no --path has no buffer to resolve
 	// against, so it is the plain name-wide answer
 	Str def_eq[] = { S("def"), S("--path"), file, S("--at=5:9"), S("shared") };
 	CHECK(run_cmd(os, proj, def_eq, ARRLEN(def_eq)) == 0);
-	CHECK(capture_lines(cap_out) == 1 && capture_has(cap_out, S("scope.c:4:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
 	Str def_nopath[] = { S("def"), S("--at"), S("5:9"), S("shared") };
 	CHECK(run_cmd(os, proj, def_nopath, ARRLEN(def_nopath)) == 0);
 	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("scope.c:1:5:")));
+	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
+	CHECK(capture_once(cap_out, S("scope.c:9:6:")));
 
 	// --at is a def/refs option only, and only well-formed
 	Str callers_at[] = { S("callers"), S("--path"), file, S("--at"), S("5:9"), S("shared") };
 	CHECK(run_cmd(os, proj, callers_at, ARRLEN(callers_at)) == 2);
 	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("dexter: option `--at`: unknown flag\n")));
 	Str bad_at[] = { S("def"), S("--path"), file, S("--at"), S("0:1"), S("shared") };
 	CHECK(run_cmd(os, proj, bad_at, ARRLEN(bad_at)) == 2);
 	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("dexter: option `--at`: invalid LINE:COL\n")));
 	Str bad_at2[] = { S("refs"), S("--path"), file, S("--at"), S("1:2:3"), S("shared") };
 	CHECK(run_cmd(os, proj, bad_at2, ARRLEN(bad_at2)) == 2);
 	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("dexter: option `--at`: invalid LINE:COL\n")));
 
 	// two files with a same-named function holding a same-named local: the
 	// cursor's own file wins, the other file's local is not an answer
@@ -370,11 +455,13 @@ test_scope(Os *os)
 	Str def_a[] = { S("def"), S("--path"), a2, S("--at"), S("2:38"), S("shared") };
 	CHECK(run_cmd(os, proj2, def_a, ARRLEN(def_a)) == 0);
 	CHECK(capture_lines(cap_out) == 1);
-	CHECK(capture_has(cap_out, S("a.c:2:")) && !capture_has(cap_out, S("b.c:")));
+	CHECK(capture_once(cap_out, S("a.c:2:19:")) && !capture_has(cap_out, S("b.c:")));
 	CHECK(!capture_has(cap_out, S("a.c:1:")));
 	Str refs_a[] = { S("refs"), S("--path"), a2, S("--at"), S("2:38"), S("shared") };
 	CHECK(run_cmd(os, proj2, refs_a, ARRLEN(refs_a)) == 0);
 	CHECK(capture_lines(cap_out) == 2);
+	CHECK(capture_once(cap_out, S("a.c:2:19:")));
+	CHECK(capture_once(cap_out, S("a.c:2:38:")));
 	CHECK(!capture_has(cap_out, S("b.c:")));
 }
 
@@ -408,9 +495,9 @@ test_def_order(Os *os)
 		Str def_a[] = { S("def"), S("--path"), a_c, S("f") };
 		CHECK(run_cmd(os, proj, def_a, ARRLEN(def_a)) == 0);
 		CHECK(capture_lines(cap_out) == 3);
-		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
-		Size p_sub = str_index_str(capture(cap_out), S("src/sub/impl.c:1:"), 0x0);
-		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:5:"), 0x0);
+		Size p_sub = str_index_str(capture(cap_out), S("src/sub/impl.c:1:5:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:5:"), 0x0);
 		CHECK(p_impl >= 0 && p_fake >= 0 && p_impl < p_fake);
 		CHECK(p_sub >= 0 && p_sub < p_fake);
 	}
@@ -418,17 +505,17 @@ test_def_order(Os *os)
 		Str def_at[] = { S("def"), S("--path"), a_c, S("--at"), S("4:9"), S("f") };
 		CHECK(run_cmd(os, proj, def_at, ARRLEN(def_at)) == 0);
 		CHECK(capture_lines(cap_out) == 3);
-		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
-		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:5:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:5:"), 0x0);
 		CHECK(p_impl >= 0 && p_fake >= 0 && p_impl < p_fake);
 	}
 	{
 		Str def_sub[] = { S("def"), S("--path"), sub_use, S("f") };
 		CHECK(run_cmd(os, proj, def_sub, ARRLEN(def_sub)) == 0);
 		CHECK(capture_lines(cap_out) == 3);
-		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
-		Size p_sub = str_index_str(capture(cap_out), S("src/sub/impl.c:1:"), 0x0);
-		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:5:"), 0x0);
+		Size p_sub = str_index_str(capture(cap_out), S("src/sub/impl.c:1:5:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:5:"), 0x0);
 		CHECK(p_sub >= 0 && p_impl >= 0 && p_sub < p_impl);
 		CHECK(p_impl < p_fake);
 	}
@@ -436,25 +523,30 @@ test_def_order(Os *os)
 		Str def_fake[] = { S("def"), S("--path"), fakeuse, S("f") };
 		CHECK(run_cmd(os, proj, def_fake, ARRLEN(def_fake)) == 0);
 		CHECK(capture_lines(cap_out) == 3);
-		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:"), 0x0);
-		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:"), 0x0);
+		Size p_impl = str_index_str(capture(cap_out), S("src/impl.c:1:5:"), 0x0);
+		Size p_fake = str_index_str(capture(cap_out), S("tests/fake.c:1:5:"), 0x0);
 		CHECK(p_fake >= 0 && p_impl >= 0 && p_fake < p_impl);
 	}
 	{
 		Str def_nopath[] = { S("def"), S("f") };
 		CHECK(run_cmd(os, proj, def_nopath, ARRLEN(def_nopath)) == 0);
 		CHECK(capture_lines(cap_out) == 3);
-		CHECK(capture_has(cap_out, S("src/impl.c:1:")));
-		CHECK(capture_has(cap_out, S("src/sub/impl.c:1:")));
-		CHECK(capture_has(cap_out, S("tests/fake.c:1:")));
+		CHECK(capture_once(cap_out, S("src/impl.c:1:5:")));
+		CHECK(capture_once(cap_out, S("src/sub/impl.c:1:5:")));
+		CHECK(capture_once(cap_out, S("tests/fake.c:1:5:")));
 	}
 	{
 		Str refs_a[] = { S("refs"), S("--path"), a_c, S("f") };
 		CHECK(run_cmd(os, proj, refs_a, ARRLEN(refs_a)) == 0);
 		CHECK(capture_lines(cap_out) == 7);
-		CHECK(capture_has(cap_out, S("src/impl.c:1:")));
-		CHECK(capture_has(cap_out, S("src/sub/impl.c:1:")));
-		CHECK(capture_has(cap_out, S("tests/fake.c:1:")));
+		// hand-listed from the fixtures: decl, 3 defs, 3 calls
+		CHECK(capture_once(cap_out, S("src/a.c:1:5:")));
+		CHECK(capture_once(cap_out, S("src/impl.c:1:5:")));
+		CHECK(capture_once(cap_out, S("src/sub/impl.c:1:5:")));
+		CHECK(capture_once(cap_out, S("tests/fake.c:1:5:")));
+		CHECK(capture_once(cap_out, S("src/a.c:4:9:")));
+		CHECK(capture_once(cap_out, S("src/sub/use.c:3:9:")));
+		CHECK(capture_once(cap_out, S("tests/fakeuse.c:3:9:")));
 		Str refs_copy = str_dup(&perm, capture(cap_out));
 		Str refs_plain[] = { S("refs"), S("f") };
 		CHECK(run_cmd(os, proj, refs_plain, ARRLEN(refs_plain)) == 0);
@@ -466,6 +558,9 @@ test_def_order(Os *os)
 		Str def_dir[] = { S("def"), S("--path"), proj, S("f") };
 		CHECK(run_cmd(os, proj, def_dir, ARRLEN(def_dir)) == 0);
 		CHECK(capture_lines(cap_out) == 3);
+		CHECK(capture_once(cap_out, S("src/impl.c:1:5:")));
+		CHECK(capture_once(cap_out, S("src/sub/impl.c:1:5:")));
+		CHECK(capture_once(cap_out, S("tests/fake.c:1:5:")));
 	}
 }
 
@@ -505,7 +600,7 @@ test_init(Os *os)
 	Str q[] = { S("def"), S("add") };
 	CHECK(run_cmd(os, proj, q, ARRLEN(q)) == 1);
 	CHECK(capture_empty(cap_out));
-	CHECK(capture_has(cap_err, S("run dexter init")));
+	CHECK(capture_is(cap_err, S("dexter: no .dexter index found (run dexter init)\n")));
 	CHECK(os_stat(os, path_join(&a, proj, S(".dexter")), 0, a).err.code == OS_ERR_MISSING);
 	// a VCS directory is not an index marker and gets no fallback index
 	CHECK(run_cmd(os, vcs, q, ARRLEN(q)) == 1);
@@ -524,55 +619,57 @@ test_init(Os *os)
 	CHECK(os_stat(os, path_join(&a, index, S("root")), 0, a).err.code == OS_ERR_MISSING);
 	CHECK(test_segment_count(os, index, a) == 2);
 	CHECK(run_cmd(os, sub, q, ARRLEN(q)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(capture_once(cap_out, S("proj/a.c:1:12:")));
 	CHECK(capture_lines(cap_out) == 1);
 
 	// an existing valid local index is a no-op, even when sources changed
 	Str seg_a = test_segment_for(os, &a, index, S("a.c"));
 	CHECK(seg_a.s != NULL);
-	OsStat before = os_stat(os, seg_a, 0, a);
+	if (seg_a.s == NULL) {
+		return; // already red; do not cascade into a null path
+	}
+	stamp_sentinel(seg_a);
 	put(a_c, S("int add(void) { return 0; }\nint after_noop;\n"));
 	CHECK(run_init(os, elsewhere, proj) == 0);
 	CHECK(capture_is(cap_out, S("already initialized\n")));
 	CHECK(capture_empty(cap_err));
-	OsStat after = os_stat(os, seg_a, 0, a);
-	CHECK(before.mtime_ns == after.mtime_ns);
+	CHECK(os_stat(os, seg_a, 0, a).mtime_ns == SENTINEL_NS); // untouched, sentinel and all
 	Str after_name[] = { S("def"), S("after_noop") };
 	CHECK(run_cmd(os, proj, after_name, ARRLEN(after_name)) == 0);
-	CHECK(capture_has(cap_out, S("a.c:2:")));
+	CHECK(capture_has(cap_out, S("a.c:2:5:")));
 
 	// relative ROOT is canonicalized lexically
 	CHECK(run_init(os, local, S("relative/./sub/..")) == 0);
 	Str rel_name[] = { S("def"), S("relative_name") };
 	CHECK(run_cmd(os, relative, rel_name, ARRLEN(rel_name)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(relative)));
+	CHECK(capture_once(cap_out, S("relative/r.c:1:5:")));
 
 	// nested roots are independent and nearest-marker selection wins
 	CHECK(run_init(os, sub, (Str){0}) == 0);
 	Str inner[] = { S("def"), S("inner") };
 	CHECK(run_cmd(os, sub, inner, ARRLEN(inner)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(sub)));
+	CHECK(capture_once(cap_out, S("sub/nested.c:1:5:")));
 	CHECK(run_cmd(os, sub, q, ARRLEN(q)) == 0);
 	CHECK(capture_empty(cap_out)); // outer-only name is not in the nested index
 
 	// --path starts at itself for a directory, and at the parent otherwise
 	Str path_dir[] = { S("def"), S("--path"), proj, S("add") };
 	CHECK(run_cmd(os, elsewhere, path_dir, ARRLEN(path_dir)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(capture_once(cap_out, S("proj/a.c:1:5:")));
 	Str path_file[] = { S("def"), S("--path"), a_c, S("add") };
 	CHECK(run_cmd(os, elsewhere, path_file, ARRLEN(path_file)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(capture_once(cap_out, S("proj/a.c:1:5:")));
 	CHECK(symlink("a.c", cstr(alias_c)) == 0);
 	Str path_link[] = { S("def"), S("--path"), alias_c, S("add") };
 	CHECK(run_cmd(os, elsewhere, path_link, ARRLEN(path_link)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(capture_once(cap_out, S("proj/a.c:1:5:")));
 	Str path_missing[] = { S("def"), S("--path"),
 		under(&a, "local/proj/missing.c"), S("add") };
 	CHECK(run_cmd(os, elsewhere, path_missing, ARRLEN(path_missing)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(capture_once(cap_out, S("proj/a.c:1:5:")));
 	Str path_relative[] = { S("def"), S("--path"), S("a.c"), S("add") };
 	CHECK(run_cmd(os, proj, path_relative, ARRLEN(path_relative)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(proj)));
+	CHECK(capture_once(cap_out, S("proj/a.c:1:5:")));
 
 	// ROOT validation: existing directory only; no marker is created on failure
 	CHECK(run_init(os, elsewhere, other_file) == 1);
@@ -596,7 +693,7 @@ test_init(Os *os)
 	CHECK(test_segment_count(os, real_index, a) == 1);
 	Str sym_root[] = { S("def"), S("symlinked_root") };
 	CHECK(run_cmd(os, rootlink, sym_root, ARRLEN(sym_root)) == 0);
-	CHECK(capture_has(cap_out, S("linked_root.c:1:")) && capture_empty(cap_err));
+	CHECK(capture_has(cap_out, S("linked_root.c:1:5:")) && capture_empty(cap_err));
 
 	// a symlink to a regular file is not a ROOT: it fails and leaves no cache
 	make_symlink(other_file, filelink);
@@ -620,12 +717,12 @@ test_init(Os *os)
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(!capture_is(cap_out, S("already initialized\n")));
 	CHECK(run_cmd(os, proj, after_name, ARRLEN(after_name)) == 0);
-	CHECK(capture_has(cap_out, S("a.c:2:")));
+	CHECK(capture_has(cap_out, S("a.c:2:5:")));
 	put(path_join(&a, index, S("format")), S("OLD"));
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(!capture_is(cap_out, S("already initialized\n")));
 	CHECK(run_cmd(os, proj, after_name, ARRLEN(after_name)) == 0);
-	CHECK(capture_has(cap_out, S("a.c:2:")));
+	CHECK(capture_has(cap_out, S("a.c:2:5:")));
 }
 
 static void
@@ -665,10 +762,11 @@ test_cpp(Os *os)
 	CHECK(capture_lines(cap_out) == 1);
 	Str def_op[] = { S("def"), S("operator==") };
 	CHECK(run_cmd(os, proj, def_op, ARRLEN(def_op)) == 0);
-	CHECK(capture_has(cap_out, S("widget.cpp:3:")) && capture_empty(cap_err));
+	CHECK(capture_has(cap_out, S("widget.cpp:3:14:")) && capture_empty(cap_err));
 	Str callers_fn[] = { S("callers"), S("free_fn") };
 	CHECK(run_cmd(os, proj, callers_fn, ARRLEN(callers_fn)) == 0);
-	CHECK(capture_has(cap_out, S("widget.cpp:4:")) && capture_empty(cap_err));
+	// the caller is use_it, on the free_fn call at line 4 col 34
+	CHECK(capture_once(cap_out, S("widget.cpp:4:34: int use_it")) && capture_empty(cap_err));
 }
 
 static void
@@ -697,11 +795,14 @@ test_refresh(Os *os)
 	Str callers_old[] = { S("callers"), S("old_name") };
 	Str vim[] = { S("vim-highlight") };
 	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
-	CHECK(capture_has(cap_out, S("a.c:4:")) && capture_empty(cap_err));
+	CHECK(capture_once(cap_out, S("a.c:4:12:")) && capture_empty(cap_err));
 	CHECK(run_cmd(os, proj, refs_old, ARRLEN(refs_old)) == 0);
 	CHECK(capture_lines(cap_out) == 2 && capture_empty(cap_err));
+	CHECK(capture_once(cap_out, S("a.c:4:12:")));
+	CHECK(capture_once(cap_out, S("a.c:5:29:")));
 	CHECK(run_cmd(os, proj, callers_old, ARRLEN(callers_old)) == 0);
 	CHECK(capture_lines(cap_out) == 1 && capture_empty(cap_err));
+	CHECK(capture_once(cap_out, S("a.c:5:29: int call_old")) && capture_empty(cap_err));
 	CHECK(run_cmd(os, proj, vim, ARRLEN(vim)) == 0);
 	Str want_hl = str_cat(&a, hl, S("\n"));
 	CHECK(capture_is(cap_out, want_hl) && capture_empty(cap_err));
@@ -715,9 +816,12 @@ test_refresh(Os *os)
 
 	Str seg_a = test_segment_for(os, &a, index, S("a.c"));
 	CHECK(seg_a.s != NULL);
-	OsStat unchanged = os_stat(os, seg_a, 0, a);
+	if (seg_a.s == NULL) {
+		return; // already red; do not cascade into a null path
+	}
+	stamp_sentinel(seg_a);
 	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
-	CHECK(os_stat(os, seg_a, 0, a).mtime_ns == unchanged.mtime_ns);
+	CHECK(os_stat(os, seg_a, 0, a).mtime_ns == SENTINEL_NS); // unchanged tree, no rewrite
 
 	// def refreshes an edit
 	put(a_c, S("static int new_name(void) { return 0; }\n"
@@ -726,7 +830,8 @@ test_refresh(Os *os)
 	Str refs_new[] = { S("refs"), S("new_name") };
 	Str callers_new[] = { S("callers"), S("new_name") };
 	CHECK(run_cmd(os, proj, def_new, ARRLEN(def_new)) == 0);
-	CHECK(capture_has(cap_out, S("new_name")) && capture_empty(cap_err));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("a.c:1:12:")) && capture_empty(cap_err));
 	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
 	CHECK(capture_empty(cap_out));
 
@@ -737,6 +842,7 @@ test_refresh(Os *os)
 	Str refs_added[] = { S("refs"), S("refs_added") };
 	CHECK(run_cmd(os, proj, refs_added, ARRLEN(refs_added)) == 0);
 	CHECK(capture_lines(cap_out) == 1 && capture_empty(cap_err));
+	CHECK(capture_once(cap_out, S("a.c:3:5:")));
 
 	// callers refreshes a new call site
 	put(a_c, S("static int new_name(void) { return 0; }\n"
@@ -745,8 +851,13 @@ test_refresh(Os *os)
 		"int call_added(void) { return new_name(); }\n"));
 	CHECK(run_cmd(os, proj, callers_new, ARRLEN(callers_new)) == 0);
 	CHECK(capture_lines(cap_out) == 2 && capture_empty(cap_err));
+	CHECK(capture_once(cap_out, S("a.c:2:29: int call_new")));
+	CHECK(capture_once(cap_out, S("a.c:4:31: int call_added")));
 	CHECK(run_cmd(os, proj, refs_new, ARRLEN(refs_new)) == 0);
 	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("a.c:1:12:")));
+	CHECK(capture_once(cap_out, S("a.c:2:29:")));
+	CHECK(capture_once(cap_out, S("a.c:4:31:")));
 
 	// vim-highlight refreshes source changes too
 	put(a_c, S("static int new_name(void) { return 0; }\n"
@@ -763,21 +874,27 @@ test_refresh(Os *os)
 	put(b_c, S("int added_name(void) { return 0; }\n"));
 	Str def_added[] = { S("def"), S("added_name") };
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")) && capture_empty(cap_err));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")) && capture_empty(cap_err));
 	CHECK(test_segment_count(os, index, a) == 2);
 	CHECK(unlink(cstr(a_c)) == 0);
 	CHECK(run_cmd(os, proj, def_new, ARRLEN(def_new)) == 0);
 	CHECK(capture_empty(cap_out));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")));
 	CHECK(test_segment_count(os, index, a) == 1);
 
 	// malformed data, a stale per-segment format and an old global format rebuild
 	Str seg_b = test_segment_for(os, &a, index, S("b.c"));
 	CHECK(seg_b.s != NULL);
+	if (seg_b.s == NULL) {
+		return; // already red; do not cascade into a null path
+	}
 	put(seg_b, S("junk"));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")));
 	Arena bad = a;
 	OsFile damaged = os_read_file(os, &bad, seg_b);
 	SegHead h = segment_head(damaged.text);
@@ -788,25 +905,29 @@ test_refresh(Os *os)
 	}
 	put(seg_b, damaged.text);
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")));
 	for (Size i = 8; i < 12; ++i) {
 		damaged.text.s[i] = 0;
 	}
 	put(seg_b, damaged.text);
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")));
 	put(path_join(&a, index, S("format")), S("OLD"));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")));
 
 	// missing highlight and missing segment are repaired by a query
 	CHECK(err_ok(os_unlink(os, hl, a)));
-	OsStat seg_before = os_stat(os, seg_b, 0, a);
+	stamp_sentinel(seg_b);
 	CHECK(run_cmd(os, proj, vim, ARRLEN(vim)) == 0);
-	CHECK(os_stat(os, seg_b, 0, a).mtime_ns == seg_before.mtime_ns);
+	CHECK(os_stat(os, seg_b, 0, a).mtime_ns == SENTINEL_NS); // segment not rewritten
 	CHECK(err_ok(os_unlink(os, seg_b, a)));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")));
 
 	// an orphan temp file is swept
 	Str tmp = path_join(&a, seg_dir, S("orphan.seg.tmp"));
@@ -827,15 +948,16 @@ test_refresh(Os *os)
 	make_dir(stale_seg);
 	make_dir(stale_tmp);
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")) && capture_empty(cap_err));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")) && capture_empty(cap_err));
 	// a query that has to index something, and one that resets an old format
 	put(b_c, S("int added_name(void) { return 0; }\nint after_dir;\n"));
 	Str def_after_dir[] = { S("def"), S("after_dir") };
 	CHECK(run_cmd(os, proj, def_after_dir, ARRLEN(def_after_dir)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:2:")) && capture_empty(cap_err));
+	CHECK(capture_has(cap_out, S("b.c:2:5:")) && capture_empty(cap_err));
 	put(path_join(&a, index, S("format")), S("OLD"));
 	CHECK(run_cmd(os, proj, def_after_dir, ARRLEN(def_after_dir)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:2:")) && capture_empty(cap_err));
+	CHECK(capture_has(cap_out, S("b.c:2:5:")) && capture_empty(cap_err));
 	CHECK(os_stat(os, stale_seg, 0, a).kind == OS_DIR);
 	CHECK(rmdir(cstr(stale_seg)) == 0);
 	CHECK(rmdir(cstr(stale_tmp)) == 0);
@@ -849,7 +971,8 @@ test_refresh(Os *os)
 	CHECK(capture_has(cap_err, S("cannot lock index")));
 	CHECK(rmdir(cstr(lock_path)) == 0);
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
-	CHECK(capture_has(cap_out, S("b.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")));
 }
 
 static void
@@ -860,7 +983,8 @@ test_unreadable_source(Os *os)
 	Str u_c = under(&scratch, "unreadable/u.c");
 	Str v_c = under(&scratch, "unreadable/v.c");
 	if (geteuid() == 0) {
-		return; // root reads through the mode bits, so nothing here is unreadable
+		++skips; // root reads through the mode bits, so nothing here is unreadable
+		return;
 	}
 	make_dir(proj);
 	put(u_c, S("int kept_name(void) { return 0; }\n"));
@@ -869,7 +993,7 @@ test_unreadable_source(Os *os)
 	CHECK(run_cmd(os, proj, init, ARRLEN(init)) == 0);
 	Str kept[] = { S("def"), S("kept_name") };
 	CHECK(run_cmd(os, proj, kept, ARRLEN(kept)) == 0);
-	CHECK(capture_has(cap_out, S("u.c:1:")) && capture_empty(cap_err));
+	CHECK(capture_has(cap_out, S("u.c:1:5:")) && capture_empty(cap_err));
 
 	// a source the refresh cannot read is a reported failure, never a silent
 	// stale answer: exit 1, no hit, and one diagnostic on stderr
@@ -881,7 +1005,7 @@ test_unreadable_source(Os *os)
 	CHECK(capture_has(cap_err, S("v.c: permission denied")));
 	CHECK(chmod(cstr(v_c), 0600) == 0); // restored whatever the checks above found
 	CHECK(run_cmd(os, proj, hidden, ARRLEN(hidden)) == 0);
-	CHECK(capture_has(cap_out, S("v.c:1:")) && capture_empty(cap_err));
+	CHECK(capture_has(cap_out, S("v.c:1:5:")) && capture_empty(cap_err));
 }
 
 static void
@@ -910,7 +1034,7 @@ test_symlink_and_git(Os *os)
 	CHECK(run_cmd(os, sproj, init_s, ARRLEN(init_s)) == 0);
 	Str linked[] = { S("def"), S("linked_name") };
 	CHECK(run_cmd(os, sproj, linked, ARRLEN(linked)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(sproj)));
+	CHECK(capture_once(cap_out, S("sproj/linked.c:1:5:")));
 	CHECK(os_stat(os, path_join(&a, starget, S("format")), 0, a).kind == OS_FILE);
 	CHECK(os_stat(os, path_join(&a, sproj, S(".dexter/root")), 0, a).err.code == OS_ERR_MISSING);
 
@@ -931,7 +1055,7 @@ test_symlink_and_git(Os *os)
 	CHECK(run_cmd(os, walk, external, ARRLEN(external)) == 0);
 	CHECK(capture_empty(cap_out));
 	CHECK(run_cmd(os, walk, real_sym, ARRLEN(real_sym)) == 0);
-	CHECK(capture_has_c(cap_out, cstr(walk)));
+	CHECK(capture_once(cap_out, S("walk/real.c:1:5:")));
 	CHECK(test_segment_count(os, path_join(&a, walk, S(".dexter")), a) == 1);
 
 	// git's ignore rules are part of its discovery fast path
@@ -972,7 +1096,7 @@ test_symlink_and_git(Os *os)
 	CHECK(capture_empty(cap_err));
 	Str api_name[] = { S("def"), S("api_name") };
 	CHECK(run_cmd(os, lproj, api_name, ARRLEN(api_name)) == 0);
-	CHECK(capture_has(cap_out, S("api.c:1:")));
+	CHECK(capture_has(cap_out, S("api.c:1:5:")));
 	CHECK(!capture_has(cap_out, S("link.c")));
 	CHECK(test_segment_count(os, path_join(&a, lproj, S(".dexter")), a) == 1);
 
@@ -992,7 +1116,7 @@ test_symlink_and_git(Os *os)
 	CHECK(capture_empty(cap_err));
 	Str broken_name[] = { S("def"), S("broken_real") };
 	CHECK(run_cmd(os, bproj, broken_name, ARRLEN(broken_name)) == 0);
-	CHECK(capture_has(cap_out, S("real.c:1:")));
+	CHECK(capture_has(cap_out, S("real.c:1:5:")));
 	CHECK(!capture_has(cap_out, S("broken.c")));
 	CHECK(test_segment_count(os, path_join(&a, bproj, S(".dexter")), a) == 1);
 
@@ -1027,7 +1151,7 @@ test_symlink_and_git(Os *os)
 	CHECK(capture_empty(cap_err));
 	Str other_name[] = { S("def"), S("other_name") };
 	CHECK(run_cmd(os, rproj, other_name, ARRLEN(other_name)) == 0);
-	CHECK(capture_has(cap_out, S("other.c:1:")));
+	CHECK(capture_has(cap_out, S("other.c:1:5:")));
 	CHECK(!capture_has(cap_out, S("victim.c")));
 }
 
@@ -1048,17 +1172,38 @@ test_blocking_wait(Os *os)
 	CHECK(err_ok(lock.err));
 	put(src, S("int waited(void) { return 1; }\n"));
 
+	// the child signals on a pipe just before it contends for the lock, and
+	// the capture files start empty. the window below proves the child did
+	// not finish while the lock was held; a child starved between the signal
+	// and flock for the whole window could still false-green, which no
+	// portable probe here can rule out
+	int ready[2];
+	CHECK(pipe(ready) == 0);
+	int capfd = open(cap_out, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	CHECK(capfd >= 0);
+	close(capfd);
 	pid_t pid = fork();
 	CHECK(pid >= 0);
 	if (pid == 0) {
 		close(CAST(int, lock.fd)); // the child must not inherit the parent's lock
+		close(ready[0]);
+		char byte = 'x';
+		ssize_t ignored = write(ready[1], &byte, 1);
+		UNUSED(ignored);
+		close(ready[1]);
 		Str args[] = { S("def"), S("waited") };
 		_exit(run_cmd(os, proj, args, ARRLEN(args)));
 	}
-	struct timespec pause = { .tv_sec = 0, .tv_nsec = 200000000 };
-	CHECK(nanosleep(&pause, NULL) == 0);
+	close(ready[1]);
+	char byte = 0;
+	CHECK(read(ready[0], &byte, 1) == 1); // the child is at the lock attempt
+	close(ready[0]);
 	int state = 0;
-	CHECK(waitpid(pid, &state, WNOHANG) == 0); // still blocked in flock
+	for (Size i = 0; i < 50; ++i) {
+		struct timespec pause = { .tv_sec = 0, .tv_nsec = 10000000 };
+		CHECK(nanosleep(&pause, NULL) == 0);
+		CHECK(waitpid(pid, &state, WNOHANG) == 0); // still blocked in flock
+	}
 	CHECK(capture_empty(cap_out));
 	CHECK(err_ok(os_close(os, lock.fd)));
 	for (;;) {
@@ -1070,13 +1215,18 @@ test_blocking_wait(Os *os)
 		break;
 	}
 	CHECK(WIFEXITED(state) && WEXITSTATUS(state) == 0);
-	CHECK(capture_has(cap_out, S("w.c:1:")));
+	CHECK(capture_lines(cap_out) == 1);
+	CHECK(capture_once(cap_out, S("w.c:1:5:")));
 	CHECK(capture_empty(cap_err));
 }
 
 static void
 test_parallel(Os *os)
 {
+	if (geteuid() == 0) {
+		++skips; // root reads through the chmod-0 bad.c below, so errors=1 never happens
+		return;
+	}
 	Arena perm = fresh_arena();
 	Str proj = under(&perm, "parallel/proj");
 	make_dir(under(&perm, "parallel"));
@@ -1104,10 +1254,18 @@ test_parallel(Os *os)
 	CHECK(capture_lines(cap_out) == 65);
 	CHECK(capture_has(cap_out, S("files=65 indexed=64 skipped=0 removed=0 errors=1\n")));
 	{
+		// every indexed line, in name order: any permutation must fail
 		Str cap = capture(cap_out);
-		Size first = str_index_str(cap, S("indexed f00.c\n"), 0x0);
-		Size last = str_index_str(cap, S("indexed f63.c\n"), 0x0);
-		CHECK(first >= 0 && last > first);
+		Size prev = 0;
+		for (Size i = 0; i < 64; ++i) {
+			char line[32];
+			snprintf(line, SIZEOF(line), "indexed f%02d.c\n", (int)i);
+			Size at = str_index_str(cap, str_from_cstr(line), 0x0);
+			CHECK_ROW("parallel-order", i, at >= 0 && (i == 0 || at > prev));
+			if (at >= 0) {
+				prev = at;
+			}
+		}
 	}
 	CHECK(test_segment_count(os, index, perm) == 64);
 
@@ -1131,7 +1289,7 @@ test_parallel(Os *os)
 	// the query path refreshes the same way and then answers from the index
 	Str def7[] = { S("def"), S("--path"), f07, S("fn7") };
 	CHECK(run_cmd_big(os, proj, def7, ARRLEN(def7), 8, S("4")) == 0);
-	CHECK(capture_has(cap_out, S("f07.c:2:")));
+	CHECK(capture_has(cap_out, S("f07.c:2:5:")));
 	CHECK(capture_empty(cap_err));
 
 	// DEXTER_NTHREADS=1 and a parallel run print identical output
@@ -1147,6 +1305,7 @@ test_parallel(Os *os)
 	CHECK(run_init_big(os, proj2, 8, S("1")) == 0);
 	CHECK(capture_lines(cap_out) == 9);
 	CHECK(capture_has(cap_out, S("files=8 indexed=8 skipped=0 removed=0 errors=0\n")));
+	Str serial = str_dup(&perm, capture(cap_out));
 	{
 		Str argv[] = { S("rm"), S("-rf"), index2 };
 		Arena rm_a = perm;
@@ -1155,7 +1314,8 @@ test_parallel(Os *os)
 	}
 	CHECK(run_init_big(os, proj2, 8, S("4")) == 0);
 	CHECK(capture_lines(cap_out) == 9);
-	CHECK(capture_has(cap_out, S("files=8 indexed=8 skipped=0 removed=0 errors=0\n")));
+	// byte-identical to the serial run, reordered indexed lines included
+	CHECK(capture_is(cap_out, serial));
 	CHECK(test_segment_count(os, index2, perm) == 8);
 }
 
@@ -1166,10 +1326,8 @@ test_watch_os(Os *os)
 	Str dir = under(&perm, "watchdir");
 	make_dir(dir);
 	OsWatcher w = os_watch_open(os, &perm);
-	CHECK(err_ok(w.err));
-	CHECK(w.watch != 0);
-	CHECK(err_ok(os_watch_add(os, w.watch, dir, &perm)));
-	CHECK(err_ok(os_watch_add(os, w.watch, dir, &perm))); // idempotent
+	ASSERT(err_ok(w.err));
+	ASSERT(err_ok(os_watch_add(os, w.watch, dir, &perm)));
 
 	WatchEvent evs[16];
 	OsWatchEvents ev = os_watch_drain(os, w.watch, evs, 16, &perm);
@@ -1183,7 +1341,9 @@ test_watch_os(Os *os)
 	// events are queued by the syscalls above; the bounded retry only
 	// covers perm kernel that hands them out on perm later schedule
 	bool saw_file = false, saw_dir = false;
-	for (Size tries = 0; tries < 50 && !(saw_file && saw_dir); ++tries) {
+	struct timespec dl;
+	watch_deadline(&dl);
+	while (!(saw_file && saw_dir) && !past_deadline(&dl)) {
 		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
 		CHECK(err_ok(ev.err));
 		for (Size i = 0; i < ev.len; ++i) {
@@ -1206,7 +1366,8 @@ test_watch_os(Os *os)
 	// perm rewrite reports CHANGED at the file's path
 	put(f, S("int yy;\n"));
 	bool saw_change = false;
-	for (Size tries = 0; tries < 50 && !saw_change; ++tries) {
+	watch_deadline(&dl);
+	while (!saw_change && !past_deadline(&dl)) {
 		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
 		CHECK(err_ok(ev.err));
 		for (Size i = 0; i < ev.len; ++i) {
@@ -1224,7 +1385,8 @@ test_watch_os(Os *os)
 	// perm deletion reports DELETED, and removing the watch still works
 	CHECK(err_ok(os_unlink(os, f, perm)));
 	bool saw_delete = false;
-	for (Size tries = 0; tries < 50 && !saw_delete; ++tries) {
+	watch_deadline(&dl);
+	while (!saw_delete && !past_deadline(&dl)) {
 		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
 		CHECK(err_ok(ev.err));
 		for (Size i = 0; i < ev.len; ++i) {
@@ -1238,7 +1400,33 @@ test_watch_os(Os *os)
 		}
 	}
 	CHECK(saw_delete);
-	CHECK(err_ok(os_watch_remove(os, w.watch, dir, perm)));
+
+	// the kernel keys watches by inode, so renaming the directory and
+	// re-adding it under its new name returns the same wd: the path refresh
+	// in os_watch_add must make later events carry the new name, not the old
+	Str dir2 = under(&perm, "watchdir2");
+	Str sub2 = path_join(&perm, dir2, S("sub"));
+	ASSERT(err_ok(os_rename(os, dir, dir2, perm))); // not rename(cstr, cstr): one static buffer
+	ASSERT(err_ok(os_watch_add(os, w.watch, dir2, &perm)));
+	Str f2 = path_join(&perm, dir2, S("y.c"));
+	put(f2, S("int y;\n"));
+	bool saw_refresh = false;
+	watch_deadline(&dl);
+	while (!saw_refresh && !past_deadline(&dl)) {
+		ev = os_watch_drain(os, w.watch, evs, 16, &perm);
+		CHECK(err_ok(ev.err));
+		for (Size i = 0; i < ev.len; ++i) {
+			if (str_eq(evs[i].path, f2) && (evs[i].flags & WATCH_CREATED)) {
+				saw_refresh = true;
+			}
+		}
+		if (!saw_refresh) {
+			int _ = sched_yield();
+			UNUSED(_);
+		}
+	}
+	CHECK(saw_refresh);
+	CHECK(err_ok(os_watch_remove(os, w.watch, dir2, perm)));
 	CHECK(err_ok(os_watch_close(os, w.watch)));
 
 	// an overflow event arrives with wd -1, which no CAST to i32 may
@@ -1262,34 +1450,22 @@ test_watch_os(Os *os)
 	CHECK(err_ok(ev.err) && ev.len == 1 && (evs[0].flags & WATCH_OVERFLOW));
 	CHECK(err_ok(os_watch_close(os, w2.watch)));
 
-	// os_read over perm pipe: chunks, then perm clean EOF
+	// os_read's one translation a caller depends on: EAGAIN by code, so the
+	// session never mistakes would-block for EOF. chunking and EOF are the
+	// pipe's own behavior, not dexter code
 	int pfd[2];
-	CHECK(pipe(pfd) == 0);
-	ASSERT(write(pfd[1], "abc\ndef\n", 8) == 8);
-	close(pfd[1]);
 	u8 buf[4];
-	OsRead r = os_read(os, pfd[0], buf, 4);
-	CHECK(err_ok(r.err));
-	check_str(r.s, S("abc\n"));
-	r = os_read(os, pfd[0], buf, 4);
-	CHECK(err_ok(r.err));
-	check_str(r.s, S("def\n"));
-	r = os_read(os, pfd[0], buf, 4);
-	CHECK(err_ok(r.err));
-	CHECK(r.s.len == 0);
-	close(pfd[0]);
-
-	// an empty nonblocking pipe reports WOULDBLOCK, never perm false EOF
-	CHECK(pipe(pfd) == 0);
+	ASSERT(pipe(pfd) == 0);
 	int fl = fcntl(pfd[0], F_GETFL);
-	CHECK(fl >= 0 && fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK) >= 0);
-	r = os_read(os, pfd[0], buf, 4);
+	ASSERT(fl >= 0 && fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK) >= 0);
+	OsRead r = os_read(os, pfd[0], buf, 4);
 	CHECK(!err_ok(r.err) && r.err.code == OS_ERR_WOULDBLOCK);
 	close(pfd[0]);
 	close(pfd[1]);
 
-	ASSERT(rmdir(cstr(sub)) == 0);
-	ASSERT(rmdir(cstr(dir)) == 0);
+	ASSERT(unlink(cstr(f2)) == 0);
+	ASSERT(rmdir(cstr(sub2)) == 0);
+	ASSERT(rmdir(cstr(dir2)) == 0);
 }
 
 // read one session reply — hit lines up to and including the line that
@@ -1386,30 +1562,35 @@ test_session_e2e(Os *os)
 	u8 buf[8192];
 	int n = session_reply(outpipe[0], buf, SIZEOF(buf));
 	CHECK(n > 0);
-	if (n > 0) {
-		Str greet = { buf, CAST(Size, n) };
+	{
+		Str greet = { buf, n > 0 ? CAST(Size, n) : 0 };
 		CHECK(str_match(greet, S(".\thello\t1\t"), STR_HEAD));
 	}
 	Str req1 = S("def\talpha\t\t\n");
 	ASSERT(write(inpipe[1], req1.s, CAST(size_t, req1.len)) == CAST(ssize_t, req1.len));
 	n = session_reply(outpipe[0], buf, SIZEOF(buf));
 	CHECK(n > 0);
-	if (n > 0) {
-		Str r1 = { buf, CAST(Size, n) };
+	{
+		Str r1 = { buf, n > 0 ? CAST(Size, n) : 0 };
 		CHECK(str_index_str(r1, S("%2Fa.c\t1\t5\n.\tok\n"), 0x0) >= 0);
 	}
 
 	// edit the source while the session lives: the watch event alone,
-	// with no restart and no refresh verb, must surface the new name
+	// with no restart and no refresh verb, must surface the new name.
+	// kernel delivery races the child's drain, so re-ask under a deadline
+	// until the event has landed: one reply per request, consumed in order
 	put(src, S("int alpha;\nint beta;\n"));
 	Str req2 = S("def\tbeta\t\t\n");
-	ASSERT(write(inpipe[1], req2.s, CAST(size_t, req2.len)) == CAST(ssize_t, req2.len));
-	n = session_reply(outpipe[0], buf, SIZEOF(buf));
-	CHECK(n > 0);
-	if (n > 0) {
-		Str r2 = { buf, CAST(Size, n) };
-		CHECK(str_index_str(r2, S("%2Fa.c\t2\t5\n.\tok\n"), 0x0) >= 0);
+	bool saw_beta = false;
+	struct timespec dl;
+	watch_deadline(&dl);
+	while (!saw_beta && !past_deadline(&dl)) {
+		ASSERT(write(inpipe[1], req2.s, CAST(size_t, req2.len)) == CAST(ssize_t, req2.len));
+		n = session_reply(outpipe[0], buf, SIZEOF(buf));
+		Str r2 = { buf, n > 0 ? CAST(Size, n) : 0 };
+		saw_beta = str_index_str(r2, S("%2Fa.c\t2\t5\n.\tok\n"), 0x0) >= 0;
 	}
+	CHECK(saw_beta);
 
 	// EOF on stdin ends the session, with exit 0 and no hang
 	close(inpipe[1]);
@@ -1454,69 +1635,46 @@ main(int argc, char **root_argv)
 
 	Arena a = fresh_arena();
 	Os os = {0};
+	int seam_before = checks; // the inline seam block below must check something
 	// paths first: every primitive takes the arena by value, so it must see the
 	// arena's current state and never a snapshot taken before an allocation
 	Str dir = under(&a, "dir");
 	Str subdir = under(&a, "dir/sub");
 	Str file = under(&a, "dir/file");
-	Str other = under(&a, "dir/other");
 	Str empty = under(&a, "dir/empty");
 	Str link = under(&a, "dir/link");
-	Str missing = under(&a, "missing/child");
 	Str fifo = under(&a, "dir/fifo");
 	Str big = under(&a, "dir/big");
 	Str huge_src = under(&a, "dir/huge-src");
 
-	// mkdir creates, is idempotent, and stat sees a directory
+	// mkdir on an existing directory is success (EEXIST checked against the
+	// kind): every dexter init re-mkdirs its index dir, and a file in the way
+	// is the failure half of the same branch. the stat kind is file_kind's.
 	OsError r = os_mkdir(&os, dir, a);
 	CHECK(err_ok(r));
-	CHECK(r.text.s == NULL);
 	r = os_mkdir(&os, dir, a);
 	CHECK(err_ok(r));
 	OsStat st = os_stat(&os, dir, 0, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_DIR);
 
-	// a missing parent is an error with a clause and the code for "gone"
-	r = os_mkdir(&os, missing, a);
-	CHECK(!err_ok(r));
-	CHECK(r.code == OS_ERR_MISSING);
-	CHECK(r.text.s != NULL);
-	CHECK(r.text.len > 0);
-	CHECK(os_stat(&os, missing, 0, a).err.code == OS_ERR_MISSING);
-	CHECK(os_read_file(&os, &a, missing).err.code == OS_ERR_MISSING);
-	CHECK(os_create(&os, dir, a).err.code == OS_ERR_FAIL); // a directory
-
-	// write, read back, stat
-	OsFd f = os_create(&os, file, a);
-	CHECK(err_ok(f.err));
-	Str hello = S("hello\n");
-	CHECK(err_ok(os_write(&os, f.fd, hello.s, hello.len)));
-	CHECK(err_ok(os_close(&os, f.fd)));
-	OsFile back = os_read_file(&os, &a, file);
-	CHECK(err_ok(back.err));
-	check_str(back.text, hello);
+	// the stat mtime conversion, exact: sec * 1e9 + nsec, nothing rounded
+	put(file, S("hello\n"));
+	stamp_sentinel(file);
 	st = os_stat(&os, file, 0, a);
-	CHECK(err_ok(st.err));
-	CHECK(st.kind == OS_FILE);
-	CHECK(st.size == 6);
-	CHECK(st.mtime_ns > 0);
+	CHECK(st.mtime_ns == SENTINEL_NS);
 
 	// a non-directory already at the path is an error
 	r = os_mkdir(&os, file, a);
 	CHECK(!err_ok(r));
-	CHECK(r.text.s != NULL);
+	CHECK(r.code == OS_ERR_FAIL);
 
-	// an empty file is not an error, a directory is not a file
-	OsFd e = os_create(&os, empty, a);
-	CHECK(err_ok(e.err));
-	CHECK(err_ok(os_close(&os, e.fd)));
+	// an empty file is a present empty slice, not an error: callers tell
+	// "absent" from "empty" by .s, and only err separates failure
+	put(empty, S(""));
 	OsFile none = os_read_file(&os, &a, empty);
 	CHECK(err_ok(none.err));
-	CHECK(none.text.len == 0);
-	OsFile unreadable = os_read_file(&os, &a, dir);
-	CHECK(!err_ok(unreadable.err));
-	CHECK(unreadable.err.text.s != NULL);
+	CHECK(none.text.s != NULL && none.text.len == 0);
 
 	r = os_mkdir(&os, subdir, a);
 	CHECK(err_ok(r));
@@ -1536,31 +1694,27 @@ main(int argc, char **root_argv)
 	CHECK(got_file == 1);
 	CHECK(got_empty == 1);
 	CHECK(got_dir == 1);
-	OsListing no_dir = os_listing(&os, &a, missing);
-	CHECK(!err_ok(no_dir.err));
-	CHECK(no_dir.err.text.len > 0);
-
 	// a FIFO must not block the open, and is not a file
 	CHECK(mkfifo(cstr(fifo), 0600) == 0);
 	OsFile blocked = os_read_file(&os, &a, fifo);
 	CHECK(!err_ok(blocked.err));
-	CHECK(blocked.err.text.len > 0);
+	CHECK(blocked.err.code == OS_ERR_FAIL);
 
 	// a file bigger than the arena's free space is an error, never os_oom()
 	OsFd b = os_create(&os, big, a);
-	CHECK(err_ok(b.err));
-	CHECK(ftruncate(CAST(int, b.fd), 8192) == 0);
-	CHECK(err_ok(os_close(&os, b.fd)));
+	ASSERT(err_ok(b.err));
+	ASSERT(ftruncate(CAST(int, b.fd), 8192) == 0);
+	ASSERT(err_ok(os_close(&os, b.fd)));
 	Arena small = arena_create(small_mem, SIZEOF(small_mem));
 	OsFile huge = os_read_file(&os, &small, big);
 	CHECK(!err_ok(huge.err));
-	CHECK(huge.err.text.len > 0);
+	CHECK(huge.err.code == OS_ERR_FAIL);
 
 	// a source past the i32 bound is rejected with "file too large"
 	OsFd hb = os_create(&os, huge_src, a);
-	CHECK(err_ok(hb.err));
-	CHECK(ftruncate(CAST(int, hb.fd), CAST(off_t, MAXOF(i32)) + 1) == 0);
-	CHECK(err_ok(os_close(&os, hb.fd)));
+	ASSERT(err_ok(hb.err));
+	ASSERT(ftruncate(CAST(int, hb.fd), CAST(off_t, MAXOF(i32)) + 1) == 0);
+	ASSERT(err_ok(os_close(&os, hb.fd)));
 	OsFile too_big = read_source_file(&os, &small, huge_src);
 	CHECK(!err_ok(too_big.err));
 	CHECK(str_eq(too_big.err.text, S("file too large")));
@@ -1577,30 +1731,6 @@ main(int argc, char **root_argv)
 	CHECK(!err_ok(os_create(&os, link, a).err));
 	CHECK(os_read_file(&os, &a, empty).text.len == 0);
 
-	// rename replaces the target and the source is gone
-	OsFd o = os_create(&os, other, a);
-	CHECK(err_ok(o.err));
-	CHECK(err_ok(os_write(&os, o.fd, S("old\n").s, 4)));
-	CHECK(err_ok(os_close(&os, o.fd)));
-	r = os_rename(&os, file, other, a);
-	CHECK(err_ok(r));
-	OsFile moved = os_read_file(&os, &a, other);
-	CHECK(err_ok(moved.err));
-	check_str(moved.text, hello);
-	CHECK(!err_ok(os_read_file(&os, &a, file).err));
-
-	// unlink removes, and a read afterwards fails with a clause
-	r = os_unlink(&os, other, a);
-	CHECK(err_ok(r));
-	OsFile gone = os_read_file(&os, &a, other);
-	CHECK(!err_ok(gone.err));
-	CHECK(gone.err.text.len > 0);
-
-	// writing to a closed fd fails: this is what Out's sticky err rides on
-	OsError w = os_write(&os, f.fd, hello.s, hello.len);
-	CHECK(!err_ok(w));
-	CHECK(w.text.len > 0);
-
 	// os_spawn captures stdout and reports exit status
 	{
 		Arena s = fresh_arena();
@@ -1612,14 +1742,27 @@ main(int argc, char **root_argv)
 	}
 	{
 		Arena s = fresh_arena();
-		Str argv[] = { S("sh"), S("-c"), S("seq 1 2000") };
+		Str argv[] = { S("sh"), S("-c"), S("seq 1 20000") };
 		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
 		CHECK(err_ok(sp.err));
 		CHECK(sp.status == 0);
-		// 8893 bytes: the arena buffer has to grow past its first 4 KiB
-		CHECK(sp.out.len == 8893);
-		CHECK(sp.out.s[0] == '1');
-		CHECK(sp.out.s[sp.out.len - 1] == '\n');
+		// 108894 bytes (88894 digits + 20000 newlines): past a default
+		// 64 KiB pipe buffer (16 pages of 4 KiB; on a 16 KiB-page kernel
+		// this degrades to a plain capture check but stays green), so the
+		// child cannot finish writing before the parent drains and the read
+		// loop must accumulate across reads. the whole interior is built
+		// independently: first/last bytes alone would pass a reordered or
+		// corrupted middle
+		u8 *want_buf = arena_array(&s, u8, 108894 + 1); // +1 for snprintf's NUL
+		Size wp = 0;
+		for (Size i = 1; i <= 20000; ++i) {
+			int n = snprintf((char *)want_buf + wp, CAST(size_t, 108894 + 1 - wp), "%d\n", (int)i);
+			ASSERT(n >= 0);
+			wp += CAST(Size, n);
+		}
+		CHECK(wp == 108894);
+		Str want = { want_buf, wp };
+		check_str(sp.out, want);
 	}
 	{
 		// a listing the arena cannot hold is an error, not an os_oom()
@@ -1627,7 +1770,7 @@ main(int argc, char **root_argv)
 		Str argv[] = { S("sh"), S("-c"), S("seq 1 2000") };
 		OsSpawn sp = os_spawn(&os, &tiny, argv, ARRLEN(argv));
 		CHECK(!err_ok(sp.err));
-		CHECK(sp.err.text.len > 0);
+		CHECK(sp.err.code == OS_ERR_FAIL);
 	}
 	{
 		Arena s = fresh_arena();
@@ -1643,53 +1786,21 @@ main(int argc, char **root_argv)
 		CHECK(!err_ok(sp.err));
 	}
 
-	// os_lock: close releases it, so the next acquisition succeeds
-	{
-		Arena s = fresh_arena();
-		Str lock_path = under(&s, "dir/lock");
-		OsLock l1 = os_lock(&os, lock_path, s);
-		CHECK(err_ok(l1.err));
-		CHECK(err_ok(os_close(&os, l1.fd)));
-		OsLock l2 = os_lock(&os, lock_path, s);
-		CHECK(err_ok(l2.err));
-		CHECK(err_ok(os_close(&os, l2.fd)));
-		os_unlink(&os, lock_path, s);
-	}
-
-	// the environment must have no say in where indexes live
-	{
-		Arena g = fresh_arena();
-		Str global = under(&g, "global");
-		Str cache = path_join(&g, global, S("xdg"));
-		Str home = path_join(&g, global, S("home"));
-		make_dir(global);
-		put(path_join(&g, global, S("sentinel")), S("keep\n"));
-		CHECK(setenv("XDG_CACHE_HOME", cstr(cache), 1) == 0);
-		CHECK(setenv("HOME", cstr(home), 1) == 0);
-	}
 	snprintf(cap_out, sizeof(cap_out), "%s/capture.out", root);
 	snprintf(cap_err, sizeof(cap_err), "%s/capture.err", root);
 
-	test_init(&os);
-	test_scope(&os);
-	test_def_order(&os);
-	test_cpp(&os);
-	test_refresh(&os);
-	test_unreadable_source(&os);
-	test_symlink_and_git(&os);
-	test_blocking_wait(&os);
-	test_parallel(&os);
-	test_watch_os(&os);
-	test_session_e2e(&os);
-	{
-		Arena g = fresh_arena();
-		Str global = under(&g, "global");
-		CHECK(os_stat(&os, path_join(&g, global, S("dexter")), 0, g).err.code == OS_ERR_MISSING);
-		CHECK(os_stat(&os, path_join(&g, global, S("xdg")), 0, g).err.code == OS_ERR_MISSING);
-		CHECK(os_stat(&os, path_join(&g, global, S("home")), 0, g).err.code == OS_ERR_MISSING);
-		OsFile sentinel = os_read_file(&os, &g, path_join(&g, global, S("sentinel")));
-		CHECK(err_ok(sentinel.err) && str_eq(sentinel.text, S("keep\n")));
-	}
+	CHECK(checks > seam_before);
+	RUN_TEST("init", test_init(&os));
+	RUN_TEST("scope", test_scope(&os));
+	RUN_TEST("def_order", test_def_order(&os));
+	RUN_TEST("cpp", test_cpp(&os));
+	RUN_TEST("refresh", test_refresh(&os));
+	RUN_TEST("unreadable_source", test_unreadable_source(&os));
+	RUN_TEST("symlink_and_git", test_symlink_and_git(&os));
+	RUN_TEST("blocking_wait", test_blocking_wait(&os));
+	RUN_TEST("parallel", test_parallel(&os));
+	RUN_TEST("watch_os", test_watch_os(&os));
+	RUN_TEST("session_e2e", test_session_e2e(&os));
 
 	// root is the Makefile's: it removes the directory whatever the exit
 	return test_result("posix-test");

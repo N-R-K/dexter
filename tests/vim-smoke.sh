@@ -19,6 +19,10 @@ if ! command -v vim >/dev/null 2>&1; then
 	exit 0
 fi
 if [ ! -x "$bin" ]; then
+	if [ $# -ge 1 ]; then
+		echo "FAIL vim-test: explicit binary $bin is not executable" >&2
+		exit 1
+	fi
 	echo "skip vim-test: no $bin" >&2
 	exit 0
 fi
@@ -150,4 +154,5 @@ vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/editors/vim" --cmd 'set
 	--cmd "autocmd User DexterSetup call g:DexterOptionsSet({'bind_tagfunc': 0})" \
 	"$proj/src/toggle.c" \
 	-c "call writefile([&l:tagfunc], '$tmp/user-setup.out')" -c 'qall!'
+test -f "$tmp/user-setup.out"
 test -z "$(cat "$tmp/user-setup.out")"

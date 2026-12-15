@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int checks, failures;
+static int checks, failures, skips;
 
 static void
 check_at(bool ok, char *what, char *file, int line)
@@ -20,15 +20,58 @@ check_at(bool ok, char *what, char *file, int line)
 #define check(OK, WHAT) check_at(!!(OK), (WHAT), __FILE__, __LINE__)
 
 static void
-check_str(Str got, Str want)
+print_escaped(Str s)
+{
+	u8 *p = s.s;
+	// a long want (a whole spawn capture) must not flood the log: the length
+	// says more than byte 40000 does
+	Size show = s.len < 160 ? s.len : 160;
+	for (Size i = 0; i < show; ++i) {
+		u8 c = *p++;
+		if (c == '\n') {
+			fprintf(stderr, "\\n");
+		} else if (c == '\t') {
+			fprintf(stderr, "\\t");
+		} else if (c == '\r') {
+			fprintf(stderr, "\\r");
+		} else if (c == '"' || c == '\\') {
+			fprintf(stderr, "\\%c", c);
+		} else if (c >= 32 && c < 127) {
+			fprintf(stderr, "%c", c);
+		} else {
+			fprintf(stderr, "\\x%02X", c);
+		}
+	}
+	if (s.len > show) {
+		fprintf(stderr, "...<%lld bytes total>", (long long)s.len);
+	}
+}
+
+static void
+check_str_at(Str got, Str want, char *file, int line)
 {
 	++checks;
 	if (!str_eq(got, want)) {
 		++failures;
-		fprintf(stderr, "FAIL got \"%.*s\" want \"%.*s\"\n",
-			(int)got.len, (char *)got.s, (int)want.len, (char *)want.s);
+		fprintf(stderr, "FAIL %s:%d: got \"", file, line);
+		print_escaped(got);
+		fprintf(stderr, "\" want \"");
+		print_escaped(want);
+		fprintf(stderr, "\"\n");
 	}
 }
+#define check_str(GOT, WANT) check_str_at((GOT), (WANT), __FILE__, __LINE__)
+
+// a whole test function that checks nothing proves nothing: run it through
+// this so deleting or emptying a test cannot stay green. it proves the call
+// tree made at least one check (or took a counted skip) — helper checks
+// count too, so it cannot prove assertions inside survived, only that the
+// test is not literally empty
+#define RUN_TEST(NAME, CALL) do { \
+	int before_ = checks, skips_before_ = skips; \
+	CALL; \
+	check_at(checks > before_ || skips > skips_before_, "test ran: " NAME, __FILE__, __LINE__); \
+} while (0)
 
 // byte copy with no terminator; the caller owns bounds and offsets
 static void
@@ -76,12 +119,13 @@ fresh_arena(void)
 }
 
 // the suite's exit status: the counts go to stderr only when something failed
+// or a case was skipped (a skip keeps the exit green but never silent)
 static int
 test_result(char *what)
 {
-	if (!failures) {
+	if (!failures && !skips) {
 		return 0;
 	}
-	fprintf(stderr, "%s: %d checks, %d failed\n", what, checks, failures);
-	return 1;
+	fprintf(stderr, "%s: %d checks, %d failed, %d skipped\n", what, checks, failures, skips);
+	return failures ? 1 : 0;
 }

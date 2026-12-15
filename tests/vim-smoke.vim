@@ -20,6 +20,8 @@ def WaitHlMtime()
   while reltimefloat(reltime()) < deadline && get(b:, 'dexter_hl_mtime', -1) == -1
     sleep 5m
   endwhile
+  assert_true(get(b:, 'dexter_hl_mtime', -1) != -1,
+    'highlight sourced for ' .. bufname('%'))
 enddef
 
 filetype on
@@ -33,7 +35,7 @@ try
   assert_equal(3, len(glob(index .. '/seg/*.seg', false, true)), 'init built the segments')
   assert_true(filereadable(index .. '/format'), 'format marker')
   assert_true(!filereadable(index .. '/root'), 'no root file')
-  var seg = glob(index .. '/seg/*.seg', false, true)[0]
+  var segfiles = glob(index .. '/seg/*.seg', false, true)
 
   # the FileType autocmd wired Ctrl+] to dexter
   execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/a.c')
@@ -320,14 +322,33 @@ try
 
   # a source change written to disk is picked up by the next query: there is no
   # save hook and no explicit sync left, the CLI refreshes the index itself
-  var size = getfsize(seg)
+  var segsizes_before: list<number> = []
+  for segf in segfiles
+    segsizes_before->add(getfsize(segf))
+  endfor
   append(line('$'), ['', 'int delta(void)', '{', '	return alpha(4);', '}'])
   write
   dexter#Refs('alpha')
   assert_equal(5, len(getqflist()), 'ref hits after an edit')
   assert_equal(['a.c:1:5', 'a.c:3:5', 'a.c:10:9', 'a.c:15:9', 'a.c:30:9'],
     Coords(getqflist()), 'refreshed ref coords')
-  assert_true(getfsize(seg) > size, 'index rebuilt by the query')
+  # exactly one segment rebuilt, growing by the delta records: one new name
+  # (6 blob bytes + 4 offset) and two 16-byte records (delta def, alpha call).
+  # format-3 layout: bump this with SEG_FORMAT (pinned in tests/test.c too)
+  var segsizes_after: list<number> = []
+  for segf in segfiles
+    segsizes_after->add(getfsize(segf))
+  endfor
+  var grew = 0
+  var growth = 0
+  for i in range(len(segsizes_before))
+    if segsizes_after[i] != segsizes_before[i]
+      grew += 1
+      growth += segsizes_after[i] - segsizes_before[i]
+    endif
+  endfor
+  assert_equal(1, grew, 'exactly one segment rebuilt by the query')
+  assert_equal(42, growth, 'segment growth for the delta records')
   win_gotoid(srcwin)
   WaitHlMtime()
 
@@ -476,9 +497,11 @@ try
   assert_match(':DexterInit needs a directory argument', execute('messages'),
     'bare DexterInit refused')
   assert_true(!isdirectory(inittree .. '/.dexter'), 'bare DexterInit builds nothing')
+  var jobs_before = len(job_info())
   execute 'DexterInit .'
   assert_true(isdirectory(inittree .. '/.dexter'), 'DexterInit with explicit DIR')
   var warmjobs = len(job_info())
+  assert_equal(jobs_before + 1, warmjobs, 'DexterInit spawned the warming session')
   var initdeadline = reltimefloat(reltime()) + 20.0
   while reltimefloat(reltime()) < initdeadline
         && Coords(getqflist()) != ['i.c:1:5', 'i.c:8:9']
@@ -498,10 +521,12 @@ try
   mkdir(parent .. '/proj[1]/src', 'p')
   writefile(['int other3;'], parent .. '/proj[1]/src/j.c')
   execute 'cd ' .. fnameescape(parent)
+  var arg_before = len(job_info())
   execute 'DexterInit ' .. fnameescape('proj[1]')
   assert_true(isdirectory(parent .. '/proj[1]/.dexter'), 'DexterInit with a DIR arg')
   assert_true(!isdirectory(parent .. '/.dexter'), 'the cwd itself stays uninitialized')
   var argjobs = len(job_info())
+  assert_equal(arg_before + 1, argjobs, 'DexterInit with DIR spawned its session')
   execute 'edit ' .. fnameescape(parent .. '/proj[1]/src/j.c')
   var argdeadline = reltimefloat(reltime()) + 20.0
   while reltimefloat(reltime()) < argdeadline && Coords(getqflist()) != ['j.c:1:5']
@@ -658,12 +683,18 @@ try
   savecwd = getcwd()
   execute 'cd ' .. fnameescape($DEXTER_PROJ)
   execute 'edit ./src/a.c'
+  # cleared first, and the full coords polled for: a stale six-entry list
+  # from the external-edit section must not pass for this answer. the last
+  # coord is the external edit's return, one line above the file's end
+  var six = ['a.c:1:5', 'a.c:3:5', 'a.c:10:9', 'a.c:15:9', 'a.c:30:9',
+    'a.c:' .. (len(readfile($DEXTER_PROJ .. '/src/a.c')) - 1) .. ':9']
+  call setqflist([], 'r')
   var dotdeadline = reltimefloat(reltime()) + 20.0
-  while reltimefloat(reltime()) < dotdeadline && len(getqflist()) != 6
+  while reltimefloat(reltime()) < dotdeadline && Coords(getqflist()) != six
     dexter#Refs('alpha')
     sleep 100m
   endwhile
-  assert_equal(6, len(getqflist()), 'refs via ./ path')
+  assert_equal(six, Coords(getqflist()), 'refs via ./ path')
   execute 'cd ' .. fnameescape(savecwd)
   win_gotoid(srcwin)
 
@@ -685,9 +716,20 @@ try
   execute 'edit ' .. fnameescape(toggle)
   assert_equal('', &l:tagfunc, 'enable_defaults 0 leaves tagfunc unset')
   assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'enable_defaults 0 leaves highlight unsourced')
-  dexter#Refs('alpha')
-  # six, not four: the edit blocks above appended alpha(4) and alpha(9) to a.c
-  assert_equal(6, len(getqflist()), 'commands live with defaults off')
+  call setqflist([], 'r')
+  # the same six coords as the ./ path above, not four: the edit blocks
+  # appended alpha(4) and alpha(9) to a.c, and the cleared list means a
+  # dead command cannot pass on the stale answer. a first ask can cancel
+  # into the drain, so re-ask until one answers, as the warm loops do
+  var offdeadline = reltimefloat(reltime()) + 20.0
+  while reltimefloat(reltime()) < offdeadline && Coords(getqflist()) != six
+    dexter#Refs('alpha')
+    if Coords(getqflist()) == six
+      break
+    endif
+    sleep 100m
+  endwhile
+  assert_equal(six, Coords(getqflist()), 'commands live with defaults off')
   win_gotoid(srcwin)
   bwipeout!
 

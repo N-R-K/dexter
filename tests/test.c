@@ -10,6 +10,7 @@ enum { FAKE_CAP = 1 << 13, FAKE_SEG_FD = 7 };
 // declared here, defined in harness.c (included below the fake platform)
 static void buf_put(void *dst, const void *src, Size n);
 static void buf_put_cstr(char *dst, Size cap, Str s);
+static Size fake_count(Str *arr, Size n, Str path);
 
 typedef struct {
 	Str  path;
@@ -51,6 +52,13 @@ struct Os {
 	Size       fail_lock_at; // the lock call that fails (counted from 1); 0 = never
 	Size       hold_watch;   // that many os_watch_drain calls return empty first, events stay queued
 	Str        spawn_out; // canned os_spawn stdout; absent (`s == NULL`) fails the spawn
+	char       spawn_buf[16][256]; // stable copies of the last spawn's argv
+	Str        spawn_argv[16];
+	Size       spawn_nargs;
+	char       symbol_lib[64]; // the last os_symbol request, recorded verbatim
+	char       symbol_name[64];
+	char       lock_buf[256]; // the last os_lock path
+	Str        lock_path;
 	FakeEnt    ents[64];
 	Size       nents;
 };
@@ -139,8 +147,10 @@ os_read_file(Os *os, Arena *a, Str path)
 		return (OsFile){ .err = err_fail(S("not a regular file")) };
 	}
 	if (e->text.len > MAXOF(i32)) {
-		// header-only oversize entry: hand the claiming header back uncopied,
-		// so the caller rejects on length without a 2 GiB copy happening here
+		// header-only oversize entry: claim the huge length over a small
+		// arena slice, as a dup would stage it, so the caller's length
+		// check (and its arena rewind) really runs without a 2 GiB copy
+		UNUSED(arena_array(a, u8, 16));
 		return (OsFile){ .text = e->text };
 	}
 	if (e->fail_read) {
@@ -283,7 +293,13 @@ os_mkdir(Os *os, Str path, Arena scratch)
 static OsSpawn
 os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 {
-	UNUSED(a); UNUSED(argv); UNUSED(nargs);
+	UNUSED(a);
+	ASSERT(nargs <= ARRLEN(os->spawn_argv));
+	os->spawn_nargs = nargs;
+	for (Size i = 0; i < nargs; ++i) {
+		buf_put_cstr(os->spawn_buf[i], SIZEOF(os->spawn_buf[i]), argv[i]);
+		os->spawn_argv[i] = str_from_cstr(os->spawn_buf[i]);
+	}
 	if (os->spawn_out.s != NULL) {
 		return (OsSpawn){ .out = os->spawn_out, .status = 0 };
 	}
@@ -293,7 +309,9 @@ os_spawn(Os *os, Arena *a, Str *argv, Size nargs)
 static OsLock
 os_lock(Os *os, Str path, Arena scratch)
 {
-	UNUSED(path); UNUSED(scratch);
+	UNUSED(scratch);
+	buf_put_cstr(os->lock_buf, SIZEOF(os->lock_buf), path);
+	os->lock_path = str_from_cstr(os->lock_buf);
 	++os->lock_calls;
 	if (os->fail_lock_at != 0 && os->lock_calls == os->fail_lock_at) {
 		return (OsLock){ .err = err_fail(S("fake: lock failed")) };
@@ -313,7 +331,9 @@ null_grammar(void)
 static OsSymbol
 os_symbol(Os *os, Arena *a, Str lib, Str symbol)
 {
-	UNUSED(a); UNUSED(lib);
+	UNUSED(a);
+	buf_put_cstr(os->symbol_lib, SIZEOF(os->symbol_lib), lib);
+	buf_put_cstr(os->symbol_name, SIZEOF(os->symbol_name), symbol);
 	if (str_eq(symbol, S("tree_sitter_cpp")) && os->fail_cpp_grammar) {
 		return (OsSymbol){ .err = err_fail(S("fake: grammar missing")) };
 	}
@@ -490,7 +510,7 @@ test_vec(Arena *a)
 		*vec_push(&v, &g) = CAST(i32, i);
 	}
 	CHECK(v.len == 100);
-	CHECK(v.cap >= 100);
+	CHECK(v.cap >= 100 && v.cap < 200); // holds the elements, no wild over-allocation
 	for (Size i = 0; i < v.len; ++i) {
 		CHECK_ROW("vec", i, v.data[i] == CAST(i32, i));
 	}
@@ -504,7 +524,7 @@ test_vec(Arena *a)
 		UNUSED(arena_array(&c, u8, 1));
 	}
 	CHECK(w.len == 20);
-	CHECK(w.cap > 20);
+	CHECK(w.cap > 20 && w.cap < 40); // holds the elements, no wild over-allocation
 	for (Size i = 0; i < w.len; ++i) {
 		CHECK_ROW("vec-copy", i, w.data[i] == CAST(i32, i));
 	}
@@ -526,7 +546,7 @@ test_out(Arena *a)
 	CHECK(os.captured == 4);
 	out_flush(o);
 	CHECK(os.captured == 5);
-	CHECK(os.capture[4] == 'e');
+	check_str(str_from_span(os.capture, os.capture + os.captured), S("abcde"));
 
 	// the silent sink keeps no bytes and never fails
 	Os sink_os = {0};
@@ -596,6 +616,10 @@ test_pct(Arena *a)
 	Out *o3 = out_create(&s3, &os3, 2, 128);
 	out_str_pct(o3, S("/a b\tc%d\ne\xc3\xa9~"));
 	out_flush(o3);
+	// the encoded form itself, non-ASCII included: a round trip alone would
+	// pass an encoder that emitted the raw UTF-8 bytes
+	check_str(str_from_span(os3.capture, os3.capture + os3.captured),
+		S("%2Fa%20b%09c%25d%0Ae%C3%A9~"));
 	Arena rd = *a;
 	PctRes back = str_pct_decode(&rd, str_from_span(os3.capture, os3.capture + os3.captured));
 	CHECK(back.ok);
@@ -659,12 +683,36 @@ test_cli_errors(Arena scratch)
 		(Str[]){ S("session"), S("--path"), S("/tmp"), S("/p") },
 	};
 	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 4 };
+	// the exact diagnostic per case, in case order: any single byte of output
+	// must not pass for the right complaint
+	Str wants[] = {
+		CLI_USAGE,
+		SC("dexter: option `--root`: unknown flag\n"),
+		SC("dexter: option `-q`: unknown flag\n"),
+		SC("dexter: option `--path`: unknown flag\n"),
+		SC("dexter: init accepts at most one ROOT\n"),
+		SC("dexter: unexpected argument: extra\n"),
+		SC("dexter: callers needs one NAME\n"),
+		SC("dexter: option `--at`: unknown flag\n"),
+		SC("dexter: option `--at`: unknown flag\n"),
+		SC("dexter: option `--at`: unknown flag\n"),
+		SC("dexter: option `--at`: invalid LINE:COL\n"),
+		SC("dexter: option `--at`: invalid LINE:COL\n"),
+		SC("dexter: option `--at`: invalid LINE:COL\n"),
+		SC("dexter: option `--at`: invalid LINE:COL\n"),
+		SC("dexter: option `--at`: invalid LINE:COL\n"),
+		SC("dexter: option `--at`: invalid LINE:COL\n"),
+		SC("dexter: session accepts at most one ROOT\n"),
+		SC("dexter: option `--at`: unknown flag\n"),
+		SC("dexter: session accepts --path or ROOT, not both\n"),
+	};
 	for (Size i = 0; i < ARRLEN(cases); ++i) {
 		os.captured = 0;
 		ctx.args = cases[i];
 		ctx.nargs = nargs[i];
 		CHECK_ROW("cli-error", i, dexter_run(&os, &ctx) == 2);
-		CHECK_ROW("cli-diagnostic", i, os.captured > 0);
+		CHECK_ROW("cli-diagnostic", i,
+			str_eq(str_from_span(os.capture, os.capture + os.captured), wants[i]));
 	}
 }
 
@@ -693,12 +741,31 @@ test_hash_hex(void)
 static void
 test_str_more(Arena *a)
 {
-	UNUSED(a);
+	// str_trim strips the set from each flagged end only, interior kept
+	check_str(str_trim(S("xxhelloxx"), S("x"), STR_HEAD | STR_TAIL), S("hello"));
+	check_str(str_trim(S("  hi there  "), S(" "), STR_HEAD | STR_TAIL), S("hi there"));
+	check_str(str_trim(S("aaaa"), S("a"), STR_HEAD | STR_TAIL), S(""));
+	check_str(str_trim(S(""), S("x"), STR_HEAD | STR_TAIL), S(""));
+	check_str(str_trim(S("xxhelloxx"), S("x"), STR_HEAD), S("helloxx"));
+	check_str(str_trim(S("xxhelloxx"), S("x"), STR_TAIL), S("xxhello"));
+
+	// src_line: a CRLF ending loses its \r, an out-of-range line is empty
+	{
+		Arena lm = *a;
+		Str src = S("one\r\ntwo\nthree");
+		LineVec lines = src_line_map(&lm, src);
+		check_str(src_line(src, lines, 1), S("one"));
+		check_str(src_line(src, lines, 2), S("two"));
+		check_str(src_line(src, lines, 3), S("three"));
+		CHECK(src_line(src, lines, 0).s == NULL);
+		CHECK(src_line(src, lines, 4).s == NULL);
+	}
+
 	CHECK(str_match(S("foo.c"), S(".c"), STR_TAIL));
 	CHECK(!str_match(S("foo.cc"), S(".c"), STR_TAIL));
-	CHECK(str_cmp(S("abc"), S("abd")) < 0);
+	CHECK(str_cmp(S("a"), S("z")) == -1); // normalized to -1/0/1, gaps > 1 on purpose
 	CHECK(str_cmp(S("abc"), S("abc")) == 0);
-	CHECK(str_cmp(S("abcd"), S("abc")) > 0);
+	CHECK(str_cmp(S("abcd"), S("a")) == 1);
 
 	StrPair p = str_chop(S("a/b/c"), '/', STR_REVERSE);
 	check_str(p.head, S("a/b"));
@@ -804,8 +871,13 @@ test_sort(Arena *a)
 		*bag_push(&rb2, a) = (Rec){ CAST(i32, 100 - i), -1, CAST(i32, 100 - i), (u16)i, 1, 0 };
 	}
 	sort_rec(&rb2);
-	for (Size i = 1; i < rb2.len; ++i) {
-		CHECK(rec_cmp(*bag_at(&rb2, i - 1), *bag_at(&rb2, i)) <= 0);
+	CHECK(rb2.len == 100);
+	// the literal expected order (name asc, then line, then col): checking
+	// with rec_cmp itself could not disagree with the sort
+	for (Size i = 0; i < rb2.len; ++i) {
+		CHECK_ROW("sort_rec100", i, bag_at(&rb2, i)->name == CAST(i32, i + 1)
+			&& bag_at(&rb2, i)->line == CAST(i32, i + 1)
+			&& bag_at(&rb2, i)->col == CAST(u16, 99 - i));
 	}
 }
 
@@ -830,11 +902,10 @@ test_segment(Arena *a)
 	Arena scratch = *a;
 	OsError err = segment_write(&os, FAKE_SEG_FD, p, meta, scratch);
 	CHECK(err_ok(err));
-	CHECK(os.seg_len > SEG_HEADER_LEN);
 
 	SegHead h = segment_head((Str){ os.seg, os.seg_len });
 	CHECK(h.ok);
-	CHECK(h.format == SEG_FORMAT);
+	CHECK(h.format == 3); // the on-disk format version, pinned as a literal
 	CHECK(h.name_count == 2);
 	CHECK(h.rec_count == 3);
 	CHECK(h.src_size == 123);
@@ -869,7 +940,39 @@ test_segment(Arena *a)
 	CHECK(load_i32le(bytes.s + recs_off + 32 + 0) == 4);  // foo
 	CHECK(load_i32le(bytes.s + recs_off + 32 + 4) == 0);  // scoped to bar
 	CHECK(load_i32le(bytes.s + recs_off + 32 + 8) == 30);
+	CHECK(os.seg_len == recs_off + 3 * 16); // header+path+blob+offsets+3 records, nothing past
 	CHECK(segment_data_ok(bytes, h));
+
+	// the name table searched in place: first, last, between and outside
+	{
+		Str front = str_grab(bytes, h.front_len, STR_HEAD);
+		NameHit hit = segment_bsearch(front, h, S("bar"));
+		CHECK(hit.ok && hit.idx == 0);
+		hit = segment_bsearch(front, h, S("foo"));
+		CHECK(hit.ok && hit.idx == 1);
+		hit = segment_bsearch(front, h, S("baz"));
+		CHECK(hit.ok && hit.idx == -1);
+		hit = segment_bsearch(front, h, S("aaa"));
+		CHECK(hit.ok && hit.idx == -1);
+		hit = segment_bsearch(front, h, S("zzz"));
+		CHECK(hit.ok && hit.idx == -1);
+		OffHit off = segment_name_off(front, h, S("bar"));
+		CHECK(off.ok && off.off == 0);
+		off = segment_name_off(front, h, S("foo"));
+		CHECK(off.ok && off.off == 4);
+		off = segment_name_off(front, h, S("nope"));
+		CHECK(off.ok && off.off == -1);
+		ScopeHit sh = segment_scope_str(front, h, -1);
+		CHECK(sh.ok && sh.text.s == NULL);
+		sh = segment_scope_str(front, h, 0);
+		CHECK(sh.ok);
+		check_str(sh.text, S("bar"));
+		sh = segment_scope_str(front, h, 4);
+		CHECK(sh.ok);
+		check_str(sh.text, S("foo"));
+		CHECK(!segment_scope_str(front, h, -2).ok);
+		CHECK(!segment_scope_str(front, h, 9999).ok);
+	}
 	// a scope offset outside the blob is damage segment_data_ok rejects
 	os.seg[recs_off + 4] = 0xfe; os.seg[recs_off + 5] = 0xff;
 	os.seg[recs_off + 6] = 0xff; os.seg[recs_off + 7] = 0xff; // scope = -2
@@ -915,6 +1018,23 @@ static bool
 parsed_has(Parsed p, Str name, u8 kind, u8 attr)
 {
 	return parsed_find(p, name, kind, attr, NULL, NULL);
+}
+
+// how many records carry this name/kind/attr: existence alone cannot tell a
+// duplicated or spurious record from the one site a snippet really has
+static Size
+parsed_count(Parsed p, Str name, u8 kind, u8 attr)
+{
+	Size n = 0;
+	for (Size i = 0; i < p.recs.len; ++i) {
+		Rec r = *bag_at(&p.recs, i);
+		if (r.kind == kind && r.attr == attr && r.name >= 0 &&
+		    CAST(Size, r.name) < p.names.len &&
+		    str_eq(*bag_at(&p.names, CAST(Size, r.name)), name)) {
+			++n;
+		}
+	}
+	return n;
 }
 
 // some record of this name/kind/attr carries this scope (empty = no scope)
@@ -969,7 +1089,12 @@ test_parse_c(Arena *a)
 			"int add(int x, int y);\n"
 			"int add(int x, int y) { int z = x + y; return z; }\n"
 			"int main(void) { return add(1, 2); }\n"));
-		CHECK(p.names.len > 0 && p.recs.len > 0);
+		// hand-counted from the snippet: decl add+x+y, defline
+		// add+x+y+z+xuse+yuse+zuse, mainline main+addcall; names add/main/x/y/z
+		CHECK(p.names.len == 5 && p.recs.len == 12);
+		CHECK(parsed_count(p, S("add"), PK_FUNC, PA_DEF) == 1);
+		CHECK(parsed_count(p, S("x"), PK_PARAM, PA_DEF) == 2);
+		CHECK(parsed_count(p, S("x"), PK_NAME, PA_USE) == 1);
 		CHECK(parsed_names_ok(p));
 		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DECL));
 		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DEF));
@@ -999,6 +1124,8 @@ test_parse_c(Arena *a)
 			"int v;\n"
 			"int f(void) { int v = 1; return v; }\n"
 			"int g(void) { int v = 2; return v; }\n"));
+		// hand-counted: vfile, f, v-in-f, vuse-in-f, g, v-in-g, vuse-in-g
+		CHECK(p.names.len == 3 && p.recs.len == 7);
 		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, (Str){0}));
 		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, S("f")));
 		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, S("g")));
@@ -1078,7 +1205,7 @@ test_parse_c(Arena *a)
 		Parsed p = parse_source(langs, &s, S("bad.c"), S(
 			"int f(void) { return 0; }\n"
 			"int g(void) { return 1\n"));
-		CHECK(p.recs.len > 0);
+		CHECK(parsed_count(p, S("f"), PK_FUNC, PA_DEF) == 1);
 		CHECK(parsed_has(p, S("f"), PK_FUNC, PA_DEF));
 	}
 
@@ -1099,6 +1226,32 @@ test_parse_c(Arena *a)
 		CHECK(p.names.len == 0 && p.recs.len == 0);
 		Parsed q = parse_source(langs, &s, S("x.cc"), S("int x;\n"));
 		CHECK(parsed_has(q, S("x"), PK_VAR, PA_DEF));
+	}
+
+	// every C++ spelling in the extension table extracts like .cc
+	s = *a;
+	{
+		Parsed p = parse_source(langs, &s, S("x.cxx"), S("int x;\n"));
+		CHECK(parsed_count(p, S("x"), PK_VAR, PA_DEF) == 1);
+		Parsed q = parse_source(langs, &s, S("x.hh"), S("int x;\n"));
+		CHECK(parsed_count(q, S("x"), PK_VAR, PA_DEF) == 1);
+		Parsed r = parse_source(langs, &s, S("x.hxx"), S("int x;\n"));
+		CHECK(parsed_count(r, S("x"), PK_VAR, PA_DEF) == 1);
+	}
+
+	// a name past the u16 column bound clamps to it instead of wrapping
+	s = *a;
+	{
+		u8 *buf = arena_array(&s, u8, 70000 + 16);
+		for (Size i = 0; i < 70000; ++i) {
+			buf[i] = ' ';
+		}
+		buf_put_cstr((char *)buf + 70000, 16, S("int clamped;\n"));
+		Parsed p = parse_source(langs, &s, S("clamp.c"), (Str){ buf, 70013 });
+		i32 line = 0;
+		u16 col = 0;
+		CHECK(parsed_find(p, S("clamped"), PK_VAR, PA_DEF, &line, &col));
+		CHECK(line == 1 && col == MAXOF(u16));
 	}
 
 	// a qualified definition records the tail and the full name at one site,
@@ -1236,14 +1389,18 @@ test_parse_c(Arena *a)
 		*vec_push(&c_files, &ia) = S("x.c");
 		InitLangsRes ires = parse_init_langs(&os, &ia, c_files, init_langs);
 		CHECK((ires.loaded & ((i32)1 << LANG_C)) != 0);
-		CHECK(init_langs[LANG_C] != NULL && init_langs[LANG_CPP] == NULL);
+		CHECK(init_langs[LANG_C] == tree_sitter_c && init_langs[LANG_CPP] == NULL);
+		check_str(str_from_cstr(os.symbol_lib), S("libtree-sitter-c"));
+		check_str(str_from_cstr(os.symbol_name), S("tree_sitter_c"));
 
 		GrammarFn *cc_langs[LANG_COUNT] = {0};
 		StrVec cc_files = {0};
 		*vec_push(&cc_files, &ia) = S("x.cc");
 		ires = parse_init_langs(&os, &ia, cc_files, cc_langs);
 		CHECK((ires.loaded & ((i32)1 << LANG_CPP)) != 0);
-		CHECK(cc_langs[LANG_C] == NULL && cc_langs[LANG_CPP] != NULL);
+		CHECK(cc_langs[LANG_C] == NULL && cc_langs[LANG_CPP] == tree_sitter_cpp);
+		check_str(str_from_cstr(os.symbol_lib), S("libtree-sitter-cpp"));
+		check_str(str_from_cstr(os.symbol_name), S("tree_sitter_cpp"));
 
 		// one language missing: the other still loads
 		StrVec both_files = {0};
@@ -1254,8 +1411,9 @@ test_parse_c(Arena *a)
 		ires = parse_init_langs(&os, &ia, both_files, mix_langs);
 		CHECK((ires.loaded & ((i32)1 << LANG_C)) != 0);
 		CHECK((ires.loaded & ((i32)1 << LANG_CPP)) == 0);
-		CHECK(mix_langs[LANG_C] != NULL && mix_langs[LANG_CPP] == NULL);
-		CHECK(!err_ok(ires.err[LANG_CPP]));
+		CHECK(mix_langs[LANG_C] == tree_sitter_c && mix_langs[LANG_CPP] == NULL);
+		CHECK(ires.err[LANG_CPP].code == OS_ERR_FAIL);
+		check_str(ires.err[LANG_CPP].text, S("fake: grammar missing"));
 		ires = parse_init_langs(&os, &ia, cc_files, mix_langs);
 		CHECK(ires.loaded == 0);
 		os.fail_cpp_grammar = false;
@@ -1264,7 +1422,8 @@ test_parse_c(Arena *a)
 		GrammarFn *fail_langs[LANG_COUNT] = {0};
 		ires = parse_init_langs(&os, &ia, c_files, fail_langs);
 		CHECK(ires.loaded == 0);
-		CHECK(fail_langs[LANG_C] == NULL && !err_ok(ires.err[LANG_C]));
+		CHECK(fail_langs[LANG_C] == NULL && ires.err[LANG_C].code == OS_ERR_FAIL);
+		check_str(ires.err[LANG_C].text, S("fake: grammar missing"));
 		os.fail_grammar = false;
 
 		// a grammar entry point returning NULL fails the probe: set_language
@@ -1286,9 +1445,11 @@ test_read_source_file(Arena scratch)
 	// fake read hands it back uncopied, and the length check must reject
 	// it (and rewind the arena) rather than keep the text
 	fake_add(&os, S("/p/huge.c"), (Str){ (u8 *)"x", CAST(Size, MAXOF(i32)) + 1 }, OS_FILE);
+	u8 *front_before = scratch.beg;
 	OsFile f = read_source_file(&os, &scratch, S("/p/huge.c"));
 	CHECK(!err_ok(f.err));
 	CHECK(str_eq(f.err.text, S("file too large")));
+	CHECK(scratch.beg == front_before); // the rejected text is rewound, not kept
 	// a read error propagates unchanged: the sync worker branches on it
 	f = read_source_file(&os, &scratch, S("/p/missing.c"));
 	CHECK(f.err.code == OS_ERR_MISSING);
@@ -1351,7 +1512,7 @@ session_fixture_init(Os *os, Arena base, Str want)
 	ictx.args = iargs;
 	ictx.nargs = 2;
 	CHECK(dexter_run(os, &ictx) == 0);
-	CHECK(str_index_str(captured1(os), want, 0x0) >= 0);
+	check_str(captured1(os), want); // the whole init summary, not a substring of it
 }
 
 static void
@@ -1366,7 +1527,7 @@ test_session(Arena *a)
 	fake_add(&os, S("/p/sub/deep/c.c"), S("int csym;\n"), OS_FILE);
 	fake_add(&os, S("/p/sp ace.c"), S("int gamma;\n"), OS_FILE);
 
-	session_fixture_init(&os, *a, S("files=4 indexed=4"));
+	session_fixture_init(&os, *a, S("indexed a.c\nindexed b.c\nindexed sp ace.c\nindexed sub/deep/c.c\nfiles=4 indexed=4 skipped=0 removed=0 errors=0\n"));
 
 	// protocol basics over one scripted stdin: hits are TSV with no text
 	// field, framing ends each reply, a bad request errors and the loop
@@ -1385,12 +1546,9 @@ test_session(Arena *a)
 		"!\tbad request\n.\terror\n"));
 	// watches cover the root and every ancestor of a source dir, so the
 	// intermediate sub/ is watched perm though only sub/deep/ holds a file
-	bool saw_root = false, saw_sub = false;
-	for (Size i = 0; i < os.nwatch_dirs; ++i) {
-		saw_root = saw_root || str_eq(os.watch_dirs[i], S("/p"));
-		saw_sub = saw_sub || str_eq(os.watch_dirs[i], S("/p/sub"));
-	}
-	CHECK(saw_root && saw_sub);
+	CHECK(fake_count(os.watch_dirs, os.nwatch_dirs, S("/p")) == 1);
+	CHECK(fake_count(os.watch_dirs, os.nwatch_dirs, S("/p/sub")) == 1);
+	CHECK(fake_count(os.watch_dirs, os.nwatch_dirs, S("/p/sub/deep")) == 1);
 
 	// a same-size edit is invisible to the stat check, so only the watch
 	// event's forced re-index can surface the new name: no event, no beta
@@ -1410,8 +1568,9 @@ test_session(Arena *a)
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
-	CHECK(os.stat_calls > stats_plain);
-	CHECK(os.stat_calls - stats_plain < 4);
+	// exactly the dirty file's stat plus the lock-path ensure, per the
+	// derivation above: not the tree's, and not nothing
+	CHECK(os.stat_calls - stats_plain == 2);
 
 	// percent-encoded fields round-trip: a path with a space keys the
 	// ordering, and the hit path comes back encoded
@@ -1434,6 +1593,7 @@ test_session(Arena *a)
 	}
 	CHECK(session_run_feed(&os, *a) == 0);
 	CHECK(fake_perm_front == front1);
+	// hello line (15) plus 200 def replies of "%2Fp%2Fa.c\t1\t5\n.\tok\n" (20)
 	CHECK(captured1(&os).len == 15 + 200 * 20);
 
 	// an overlong line errors and is drained to its newline, so the next
@@ -1448,8 +1608,10 @@ test_session(Arena *a)
 	fake_feed(&os, (Str){ big + 8000, 1000 });
 	fake_feed(&os, S("\ndef\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
-	CHECK(str_match(captured1(&os), S(".\thello\t1\t%2Fp\n!\trequest line too long\n.\terror\n"), STR_HEAD));
-	CHECK(str_index_str(captured1(&os), S("%2Fp%2Fa.c\t1\t5\n.\tok\n"), 0x0) >= 0);
+	check_str(captured1(&os), S(
+		".\thello\t1\t%2Fp\n"
+		"!\trequest line too long\n.\terror\n"
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 
 	// spawned by --path (the root re-resolved from the file), the
 	// highlight verb answers with the cached file's path
@@ -1495,7 +1657,7 @@ test_session_dirs(Arena scratch)
 	fake_add(&os, S("/p/sub/deep"), S(""), OS_DIR);
 	fake_add(&os, S("/p/sub/deep/c.c"), S("int csym;\n"), OS_FILE);
 	fake_add(&os, S("/p/sp ace.c"), S("int gamma;\n"), OS_FILE);
-	session_fixture_init(&os, scratch, S("files=4 indexed=4"));
+	session_fixture_init(&os, scratch, S("indexed a.c\nindexed b.c\nindexed sp ace.c\nindexed sub/deep/c.c\nfiles=4 indexed=4 skipped=0 removed=0 errors=0\n"));
 
 	// a created directory: the /p/newdir entry is deliberately absent, so
 	// this run's startup discovery cannot see the subtree (a real create
@@ -1509,9 +1671,12 @@ test_session_dirs(Arena scratch)
 	CHECK(session_run_feed(&os, scratch) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fnewdir%2Finner%2Fx.c\t1\t5\n.\tok\n"));
 	CHECK(fake_count(os.watch_dirs + watches_mark,
-		os.nwatch_dirs - watches_mark, S("/p/newdir/inner")) >= 1);
+		os.nwatch_dirs - watches_mark, S("/p/newdir/inner")) == 1);
+	// newdir itself is watched twice by derivation: once before the scan
+	// (so creates during it queue), once after, with the dirs on the way
+	// to a scanned source
 	CHECK(fake_count(os.watch_dirs + watches_mark,
-		os.nwatch_dirs - watches_mark, S("/p/newdir")) >= 1);
+		os.nwatch_dirs - watches_mark, S("/p/newdir")) == 2);
 
 	// losing the root itself is an overflow: the warning is specific to
 	// the root branch, and the query must answer from the full refresh
@@ -1550,7 +1715,7 @@ test_session_dirs(Arena scratch)
 	Str warn = { os.capture + captured_mark, os.captured - captured_mark };
 	CHECK(str_index_str(warn, S("root directory removed"), 0x0) >= 0);
 	CHECK(fake_count(os.watch_removed + removed_mark,
-		os.nwatch_removed - removed_mark, S("/p")) >= 1);
+		os.nwatch_removed - removed_mark, S("/p")) == 1);
 
 	// a renamed directory: /p/sub2 has no entry of its own, so startup
 	// discovery misses the moved subtree and only the MOVED_TO scan can
@@ -1570,9 +1735,9 @@ test_session_dirs(Arena scratch)
 	CHECK(session_run_feed(&os, scratch) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fsub2%2Fdeep%2Fc.c\t1\t5\n.\tok\n"));
 	CHECK(fake_count(os.watch_dirs + adds_mark,
-		os.nwatch_dirs - adds_mark, S("/p/sub2/deep")) >= 1);
+		os.nwatch_dirs - adds_mark, S("/p/sub2/deep")) == 1);
 	CHECK(fake_count(os.watch_removed + removed_mark,
-		os.nwatch_removed - removed_mark, S("/p/sub")) >= 1);
+		os.nwatch_removed - removed_mark, S("/p/sub")) == 1);
 
 	// deleting the moved directory: restoring its entry lets startup
 	// discovery see csym again, so only classify's DELETED handling (the
@@ -1585,7 +1750,7 @@ test_session_dirs(Arena scratch)
 	CHECK(session_run_feed(&os, scratch) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n"));
 	CHECK(fake_count(os.watch_removed + removed_mark,
-		os.nwatch_removed - removed_mark, S("/p/sub2/deep")) >= 1);
+		os.nwatch_removed - removed_mark, S("/p/sub2/deep")) == 1);
 }
 
 // root "/" and dotfiles: git trusts listing, walk skips
@@ -1624,8 +1789,20 @@ test_session_classify_paths(Arena scratch)
 		fake_add(&os, S("/p/.newdir/y.c"), S("int ysym;\n"), OS_FILE);
 		Arena ta = scratch;
 		DiscoverRes disc = sync_discover(&os, &ta, S("/p"));
-		CHECK(disc.git == git_mode);
-		CHECK(disc.files.len == (git_mode ? 1 : 0));
+		// the discovery spawn itself: git ls-files over every source pattern,
+		// recorded by the fake (a canned success must not hide garbage argv)
+		static const Str SPAWN_WANT[] = {
+			SC("git"), SC("-C"), SC("/p"), SC("ls-files"), SC("-co"),
+			SC("--exclude-standard"), SC("--"), SC("*.c"), SC("*.h"),
+			SC("*.cc"), SC("*.cpp"), SC("*.cxx"), SC("*.hh"), SC("*.hpp"),
+			SC("*.hxx"),
+		};
+		CHECK(os.spawn_nargs == ARRLEN(SPAWN_WANT));
+		for (Size ai = 0; ai < ARRLEN(SPAWN_WANT); ++ai) {
+			CHECK_ROW("spawn-argv", ai, str_eq(os.spawn_argv[ai], SPAWN_WANT[ai]));
+		}
+		CHECK_ROW("disc-mode", mode, disc.git == git_mode);
+		CHECK_ROW("disc-mode", mode, disc.files.len == (git_mode ? 1 : 0));
 		Out *err = out_create(&ta, &os, 2, 4096);
 		Session s = {0};
 		s.perm = ta; // allocate only through the copy that lives in the struct
@@ -1639,18 +1816,14 @@ test_session_classify_paths(Arena scratch)
 		WatchEvent ev = { .path = S("/p/.config/x.c"), .flags = WATCH_CHANGED };
 		ClassRes res = {0};
 		session_classify_events(&s, &os, &ctx, &ev, 1, &s.perm, &res);
-		CHECK(res.dirty.len == (git_mode ? 1 : 0));
-		if (git_mode && res.dirty.len == 1) {
-			CHECK(str_eq(res.dirty.data[0], S(".config/x.c")));
-		}
+		CHECK_ROW("dirty-mode", mode, res.dirty.len == (git_mode ? 1 : 0)
+			&& (!git_mode || str_eq(res.dirty.data[0], S(".config/x.c"))));
 		os.spawn_out = S(".newdir/y.c\n");
 		WatchEvent dev = { .path = S("/p/.newdir"), .flags = WATCH_CREATED | WATCH_ISDIR };
 		ClassRes dres = {0};
 		session_classify_events(&s, &os, &ctx, &dev, 1, &s.perm, &dres);
-		CHECK(dres.dirty.len == (git_mode ? 1 : 0));
-		if (git_mode && dres.dirty.len == 1) {
-			CHECK(str_eq(dres.dirty.data[0], S(".newdir/y.c")));
-		}
+		CHECK_ROW("dirty-mode", mode, dres.dirty.len == (git_mode ? 1 : 0)
+			&& (!git_mode || str_eq(dres.dirty.data[0], S(".newdir/y.c"))));
 	}
 }
 
@@ -1663,7 +1836,7 @@ test_session_drain(Arena scratch)
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
-	session_fixture_init(&os, scratch, S("files=2 indexed=2"));
+	session_fixture_init(&os, scratch, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 
 	// the same-size edit is invisible to the startup stat refresh, so
 	// only draining past the first 64-event batch can surface beta: 160
@@ -1692,6 +1865,20 @@ test_session_drain(Arena scratch)
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
 }
 
+// whether a whole segment answers for `name` through the real bsearch, not
+// merely whether the bytes occur somewhere in the blob
+static bool
+seg_has_name(Str seg_text, Str name)
+{
+	SegHead h = segment_head(seg_text);
+	if (!h.ok) {
+		return false;
+	}
+	Str front = str_grab(seg_text, h.front_len, STR_HEAD);
+	NameHit hit = segment_bsearch(front, h, name);
+	return hit.ok && hit.idx >= 0;
+}
+
 // a worker error must not commit the fresh stat: the file keeps its old
 // stat (and its old segment) so a later refresh retries it
 static void
@@ -1701,7 +1888,7 @@ test_session_stat_restore(Arena scratch)
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
-	session_fixture_init(&os, scratch, S("files=2 indexed=2"));
+	session_fixture_init(&os, scratch, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 
 	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
 	CHECK(a_ent != NULL);
@@ -1739,15 +1926,17 @@ test_session_stat_restore(Arena scratch)
 	a_ent->text = S("int beta; \n");
 	a_ent->mtime_ns = 77777;
 	a_ent->fail_read = true;
+	Size reads_before = a_ent->reads;
 	Arena req = s.perm;
 	CHECK(!sync_refresh_dirty(&os, &ctx, s.root, s.index, s.seg_dir, &s.tab, &s.perm, &dirty, &del, &req, true));
+	CHECK(a_ent->reads == reads_before + 1); // the read was attempted, not skipped
 	CHECK(s.tab.stats[0].mtime_ns == 12345 && s.tab.stats[0].size == 11);
 	Arena tmp = s.perm;
 	Str seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
 	OsFile seg = os_read_file(&os, &tmp, seg_path);
 	CHECK(err_ok(seg.err));
-	CHECK(str_index_str(seg.text, S("alpha"), 0x0) >= 0);
-	CHECK(str_index_str(seg.text, S("beta"), 0x0) < 0);
+	CHECK(seg_has_name(seg.text, S("alpha")));
+	CHECK(!seg_has_name(seg.text, S("beta")));
 
 	// clearing the failure retries at the next dirty refresh: the fresh
 	// stat commits only now, and the segment holds beta
@@ -1759,7 +1948,7 @@ test_session_stat_restore(Arena scratch)
 	seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
 	seg = os_read_file(&os, &tmp, seg_path);
 	CHECK(err_ok(seg.err));
-	CHECK(str_index_str(seg.text, S("beta"), 0x0) >= 0);
+	CHECK(seg_has_name(seg.text, S("beta")));
 
 	// end to end over the session loop: another same-size edit (delta),
 	// its stat matched to the segment header so startup skips it, read
@@ -1791,7 +1980,7 @@ test_session_nonregular_dirty(Arena scratch)
 	Os os = {0};
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
-	session_fixture_init(&os, scratch, S("files=1 indexed=1"));
+	session_fixture_init(&os, scratch, S("indexed a.c\nfiles=1 indexed=1 skipped=0 removed=0 errors=0\n"));
 
 	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
 	CHECK(a_ent != NULL);
@@ -1829,7 +2018,7 @@ test_session_nonregular_dirty(Arena scratch)
 	Str seg_path = segment_path(&tmp, s.seg_dir, S("a.c"));
 	OsFile seg = os_read_file(&os, &tmp, seg_path);
 	CHECK(err_ok(seg.err));
-	CHECK(str_index_str(seg.text, S("alpha"), 0x0) >= 0);
+	CHECK(seg_has_name(seg.text, S("alpha")));
 
 	a_ent->kind = OS_OTHER;
 	Arena req = s.perm;
@@ -1853,7 +2042,7 @@ test_session_lock_fail(Arena scratch)
 	Os os = {0};
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
-	session_fixture_init(&os, scratch, S("files=1 indexed=1"));
+	session_fixture_init(&os, scratch, S("indexed a.c\nfiles=1 indexed=1 skipped=0 removed=0 errors=0\n"));
 
 	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
 	CHECK(a_ent != NULL);
@@ -1864,6 +2053,7 @@ test_session_lock_fail(Arena scratch)
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n!\trefresh failed\n.\terror\n"));
+	check_str(os.lock_path, S("/p/.dexter/lock")); // the lock that failed was the index lock
 
 	// clearing the failure and re-queueing the event (the failed
 	// attempt consumed it) indexes beta at the next startup drain
@@ -1895,7 +2085,7 @@ test_session_segs_miss_hit(Arena scratch)
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
-	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	session_fixture_init(&os, *a, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 	FakeEnt *sa = fake_seg_ent(&os, *a, S("a.c"));
 	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
 	CHECK(sa != NULL && sb != NULL);
@@ -1910,7 +2100,7 @@ test_session_segs_miss_hit(Arena scratch)
 		fake_add(&os1, S("/p"), S(""), OS_DIR);
 		fake_add(&os1, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 		fake_add(&os1, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
-		session_fixture_init(&os1, *a, S("files=2 indexed=2"));
+		session_fixture_init(&os1, *a, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 		FakeEnt *s1a = fake_seg_ent(&os1, *a, S("a.c"));
 		FakeEnt *s1b = fake_seg_ent(&os1, *a, S("b.c"));
 		CHECK(s1a != NULL && s1b != NULL);
@@ -1936,7 +2126,7 @@ test_session_segs_edit(Arena scratch)
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
-	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	session_fixture_init(&os, *a, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 	FakeEnt *sa = fake_seg_ent(&os, *a, S("a.c"));
 	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
 	FakeEnt *src = fake_find(&os, S("/p/a.c"));
@@ -1971,7 +2161,7 @@ test_session_segs_delete(Arena scratch)
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
-	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	session_fixture_init(&os, *a, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
 	CHECK(sb != NULL);
 	Size b0 = sb->reads;
@@ -2002,7 +2192,7 @@ test_session_segs_refresh(Arena scratch)
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
 	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
-	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	session_fixture_init(&os, *a, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 	FakeEnt *sa = fake_seg_ent(&os, *a, S("a.c"));
 	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
 	CHECK(sa != NULL && sb != NULL);
@@ -2052,7 +2242,7 @@ test_session_segs_tiny_pool(Arena scratch)
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), srcs[0], OS_FILE);
 	fake_add(&os, S("/p/b.c"), srcs[1], OS_FILE);
-	session_fixture_init(&os, gen, S("files=2 indexed=2"));
+	session_fixture_init(&os, gen, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
 	FakeEnt *sa = fake_seg_ent(&os, gen, S("a.c"));
 	FakeEnt *sb = fake_seg_ent(&os, gen, S("b.c"));
 	CHECK(sa != NULL && sb != NULL);
@@ -2165,10 +2355,12 @@ test_segment_load(Arena scratch)
 	CHECK(store.pool.beg == pool_after_a); // a reload never inserts
 	l = segment_load(&store, &os, &rd, path_b, 0x0);
 	CHECK(l.ok && eb->reads == 1); // inserting b flushed a
+	CHECK(str_eq(l.head.path, S("src/other.c")));
 	l = segment_load(&store, &os, &rd, path_a, 0x0);
 	CHECK(l.ok && ea->reads == 3); // a is a miss again (and flushes b)
 	l = segment_load(&store, &os, &rd, path_c, 0x0);
 	CHECK(l.ok && l.recs.s != NULL && ec->reads == 1); // oversized: read, not cached
+	CHECK(str_eq(l.head.path, S("src/big.c")));
 	CHECK(l.head.front_len > 512); // the premise: c's front alone busts the pool
 	l = segment_load(&store, &os, &rd, path_a, 0x0);
 	CHECK(l.ok && l.recs.s == NULL && ea->reads == 3); // ...and it never flushed a
@@ -2189,6 +2381,7 @@ test_segment_load(Arena scratch)
 	tiny.rewind = tiny.pool;
 	l = segment_load(&tiny, &os, &rd, path_b, 0x0);
 	CHECK(l.ok && l.recs.s != NULL && eb->reads == 2);
+	CHECK(str_eq(l.head.path, S("src/other.c")));
 	l = segment_load(&tiny, &os, &rd, path_b, 0x0);
 	CHECK(l.ok && l.recs.s != NULL && eb->reads == 3);
 	CHECK(tiny.ents == NULL);
@@ -2208,6 +2401,7 @@ test_segment_load(Arena scratch)
 	// instead of serving the stale front, and caches again once it reads
 	l = segment_load(&store, &os, &rd, path_b, 0x0);
 	CHECK(l.ok && eb->reads == 6); // miss: read + cached (flushes a)
+	CHECK(str_eq(l.head.path, S("src/other.c")));
 	eb->fail_read = true;
 	l = segment_load(&store, &os, &rd, path_b, SEGS_WANT_RECS);
 	CHECK(!l.ok && eb->reads == 7); // the failed reload evicts
@@ -2216,6 +2410,7 @@ test_segment_load(Arena scratch)
 	eb->fail_read = false;
 	l = segment_load(&store, &os, &rd, path_b, 0x0);
 	CHECK(l.ok && l.recs.s != NULL && eb->reads == 9); // miss again: read + cached
+	CHECK(str_eq(l.head.path, S("src/other.c")));
 }
 
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
@@ -2279,58 +2474,58 @@ int
 main(void)
 {
 	Arena a = fresh_arena();
-	test_str(&a);
+	RUN_TEST("str", test_str(&a));
 	a = fresh_arena();
-	test_vec(&a);
+	RUN_TEST("vec", test_vec(&a));
 	a = fresh_arena();
-	test_out(&a);
+	RUN_TEST("out", test_out(&a));
 	a = fresh_arena();
-	test_pct(&a);
+	RUN_TEST("pct", test_pct(&a));
 	a = fresh_arena();
-	test_session(&a);
+	RUN_TEST("session", test_session(&a));
 	a = fresh_arena();
-	test_session_dirs(a);
+	RUN_TEST("session_dirs", test_session_dirs(a));
 	a = fresh_arena();
-	test_session_classify_paths(a);
+	RUN_TEST("session_classify_paths", test_session_classify_paths(a));
 	a = fresh_arena();
-	test_session_drain(a);
+	RUN_TEST("session_drain", test_session_drain(a));
 	a = fresh_arena();
-	test_session_stat_restore(a);
+	RUN_TEST("session_stat_restore", test_session_stat_restore(a));
 	a = fresh_arena();
-	test_session_nonregular_dirty(a);
+	RUN_TEST("session_nonregular_dirty", test_session_nonregular_dirty(a));
 	a = fresh_arena();
-	test_session_lock_fail(a);
+	RUN_TEST("session_lock_fail", test_session_lock_fail(a));
 	a = fresh_arena();
-	test_session_segs_miss_hit(a);
+	RUN_TEST("session_segs_miss_hit", test_session_segs_miss_hit(a));
 	a = fresh_arena();
-	test_session_segs_edit(a);
+	RUN_TEST("session_segs_edit", test_session_segs_edit(a));
 	a = fresh_arena();
-	test_session_segs_delete(a);
+	RUN_TEST("session_segs_delete", test_session_segs_delete(a));
 	a = fresh_arena();
-	test_session_segs_refresh(a);
+	RUN_TEST("session_segs_refresh", test_session_segs_refresh(a));
 	a = fresh_arena();
-	test_session_segs_tiny_pool(a);
+	RUN_TEST("session_segs_tiny_pool", test_session_segs_tiny_pool(a));
 	a = fresh_arena();
-	test_segment_load(a);
+	RUN_TEST("segment_load", test_segment_load(a));
 	a = fresh_arena();
-	test_usage(&a);
+	RUN_TEST("usage", test_usage(&a));
 	a = fresh_arena();
-	test_cli_errors(a);
+	RUN_TEST("cli_errors", test_cli_errors(a));
 	a = fresh_arena();
-	test_hash_hex();
+	RUN_TEST("hash_hex", test_hash_hex());
 	a = fresh_arena();
-	test_str_more(&a);
+	RUN_TEST("str_more", test_str_more(&a));
 	a = fresh_arena();
-	test_path(&a);
+	RUN_TEST("path", test_path(&a));
 	a = fresh_arena();
-	test_sort(&a);
+	RUN_TEST("sort", test_sort(&a));
 	a = fresh_arena();
-	test_segment(&a);
+	RUN_TEST("segment", test_segment(&a));
 	a = fresh_arena();
-	test_parse_c(&a);
+	RUN_TEST("parse_c", test_parse_c(&a));
 	a = fresh_arena();
-	test_read_source_file(a);
+	RUN_TEST("read_source_file", test_read_source_file(a));
 	a = fresh_arena();
-	test_parallel();
+	RUN_TEST("parallel", test_parallel());
 	return test_result("test");
 }
