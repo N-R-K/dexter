@@ -2,17 +2,10 @@
 
 //// declarations
 
-// which records a command answers: one bit per parse attribute, defined
-// in sync.c beside the session loop that masks by them too. a segment's
-// attr byte is untrusted, so query_seg bounds it before the shift
-
 // where each line of a source starts, so a hit's text is one slice whatever
 // order the records come in (a common name hits thousands of times)
 typedef struct { i32 *data; Size len, cap; } LineVec;
 
-// a name's place in a segment: `idx` is -1 when it is absent, `ok` is false when
-// the table itself is damaged
-typedef struct { i32 idx; bool ok; } NameHit;
 typedef struct { Str root; Str index; bool ok; } QueryReady;
 
 // the scope an --at query resolved to, compared by name text because a scope's
@@ -20,33 +13,6 @@ typedef struct { Str root; Str index; bool ok; } QueryReady;
 // `only_buf` (a resolved local, which lives in the cursor's file) restricts
 // the emit scan to the buffer's segment, `buf_rel`
 typedef struct { bool use; bool only_buf; Str scope; Str buf_rel; } AtRes;
-
-// a blob offset in a segment, or a scope's text in one: -1/empty when absent,
-// `ok` false when what was read is damaged
-typedef struct { i32 off; bool ok; } OffHit;
-typedef struct { Str text; bool ok; } ScopeHit;
-
-// one segment load: `recs.s == NULL` when records weren't loaded,
-// non-NULL (len 0 allowed) when they were
-typedef struct {
-	Str     front; // NULL when !ok
-	SegHead head;
-	Str     recs;  // NULL when not loaded; non-NULL (possibly len 0) when loaded
-	bool    ok;
-} SegLoad;
-
-static LineVec src_line_map(Arena *a, Str src);
-static Str     src_line(Str src, LineVec lines, Size line);
-static NameHit seg_bsearch(Str front, SegHead h, Str name);
-static SegLoad segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags);
-static bool    query_seg(Os *os, Str root, Out *out, Str front, SegHead head, Str recs,
-                         Str query, u8 attr_mask, AtRes at, int mode, Arena scratch);
-static AtRes   resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli,
-                          OsListing ls, SegsStore *store, Arena *a, u8 attr_mask);
-static Size    seg_tree_score(Str src_rel, Str buf_rel);
-static QueryReady query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli);
-static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
-static int     cmd_vim_highlight(Os *os, AppCtx *ctx, Cli cli);
 
 //// lookup
 
@@ -79,135 +45,17 @@ src_line(Str src, LineVec lines, Size line)
 	return text;
 }
 
-// the segment's sorted name table searched in place, so no Str array has to be
-// built for it. the seg dir is user-writable, so the table is untrusted: every
-// offset is bounded by the blob and a name with no NUL in the blob is damage.
-static NameHit
-seg_bsearch(Str front, SegHead h, Str name)
-{
-	NameHit ret = { .idx = -1 };
-	const u8 *blob = front.s + SEG_HEADER_LEN + h.path.len;
-	const u8 *table = blob + h.names_bytes;
-	Size lo = 0;
-	Size hi = CAST(Size, h.name_count);
-	while (lo < hi) {
-		Size mid = lo + (hi - lo) / 2;
-		i64 off = load_i32le(table + mid * SIZEOF(i32));
-		if (off < 0 || off >= h.names_bytes) {
-			return ret;
-		}
-		Str rest = { (u8 *)blob + off, CAST(Size, h.names_bytes - off) };
-		Size end = str_index(rest, 0x0, 0x0);
-		if (end < 0) {
-			return ret; // the name runs into the offset table
-		}
-		Str got = { rest.s, end };
-		int cmp = str_cmp(got, name);
-		if (cmp < 0) {
-			lo = mid + 1;
-		} else if (cmp > 0) {
-			hi = mid;
-		} else {
-			ret.idx = CAST(i32, mid);
-			ret.ok = true;
-			return ret;
-		}
-	}
-	ret.ok = true; // a clean walk that found nothing
-	return ret;
-}
-
-// the blob offset of `name` in this segment's table, -1 when absent; `ok` is
-// false when the table itself is damaged
-static OffHit
-seg_name_off(Str front, SegHead h, Str name)
-{
-	OffHit ret = { .off = -1, .ok = true };
-	NameHit hit = seg_bsearch(front, h, name);
-	if (!hit.ok) {
-		ret.ok = false;
-		return ret;
-	}
-	if (hit.idx < 0) {
-		return ret;
-	}
-	const u8 *table = front.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
-	ret.off = load_i32le(table + CAST(Size, hit.idx) * SIZEOF(i32));
-	return ret;
-}
-
-// the scope text at a record's scope offset in this segment (-1 is empty),
-// bounded by the blob like a name; `ok` is false when the offset is damage
-static ScopeHit
-seg_scope_str(Str front, SegHead h, i32 off)
-{
-	ScopeHit ret = { .ok = true };
-	if (off == -1) {
-		return ret;
-	}
-	if (off < 0 || off >= h.names_bytes) {
-		ret.ok = false;
-		return ret;
-	}
-	const u8 *blob = front.s + SEG_HEADER_LEN + h.path.len;
-	Str rest = { (u8 *)blob + off, CAST(Size, h.names_bytes - off) };
-	Size end = str_index(rest, 0x0, 0x0);
-	if (end < 0) {
-		ret.ok = false;
-		return ret;
-	}
-	ret.text = (Str){ rest.s, end };
-	return ret;
-}
-
-static SegLoad
-segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags)
-{
-	SegLoad ret = {0};
-	Str name = str_chop(seg_path, '/', STR_REVERSE).tail;
-	SegEntry *entry = store ? segs_lookup(store, name) : NULL;
-	if (entry && !(flags & SEGS_WANT_RECS)) {
-		ret.front = entry->front;
-		ret.head = entry->head;
-		ret.ok = true;
-		return ret; // cache hit: recs.s stays NULL, no disk read
-	}
-	bool had = entry != NULL;
-	OsFile seg = os_read_file(os, a, seg_path);
-	if (!err_ok(seg.err)) {
-		if (had) {
-			segs_invalidate(store, name); // a failed reload evicts the stale front
-		}
-		return ret;
-	}
-	SegHead h = segment_head(seg.text);
-	if (!h.ok) {
-		if (had) {
-			segs_invalidate(store, name);
-		}
-		return ret;
-	}
-	ret.front = str_grab(seg.text, h.front_len, STR_HEAD);
-	ret.recs = str_shave(seg.text, h.front_len, STR_HEAD);
-	ret.head = h;
-	ret.ok = true;
-	if (store && !had) {
-		segs_insert(store, name, ret.front, ret.head);
-	}
-	return ret;
-}
-
 // true when the segment could be used and the answer is complete; false on
 // stale format or damage that leaves the answer incomplete
 static bool
-query_seg(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str query, u8 attr_mask, AtRes at, int mode, Arena scratch)
+seg_query(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str query, u8 attr_mask, AtRes at, int mode, Arena scratch)
 {
 	ASSERT(head.ok && recs.s != NULL);
 	if (at.only_buf && !str_eq(head.path, at.buf_rel)) {
 		return true; // a resolved local lives in the cursor's own segment
 	}
 	Size nrecs = CAST(Size, head.rec_count);
-	OffHit hit = seg_name_off(front, head, query);
+	OffHit hit = segment_name_off(front, head, query);
 	if (!hit.ok) {
 		return false;
 	}
@@ -239,7 +87,7 @@ query_seg(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str que
 			continue;
 		}
 		if (at.use) {
-			ScopeHit sh = seg_scope_str(front, head, load_i32le(rec + 4));
+			ScopeHit sh = segment_scope_str(front, head, load_i32le(rec + 4));
 			if (!sh.ok) {
 				return false;
 			}
@@ -294,7 +142,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 		if (!p.ok || !str_eq(p.head.path, buf_rel)) {
 			return ret;
 		}
-		OffHit hit = seg_name_off(p.front, p.head, cli.name);
+		OffHit hit = segment_name_off(p.front, p.head, cli.name);
 		if (!hit.ok || hit.off < 0) {
 			return ret;
 		}
@@ -303,7 +151,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 			return ret;
 		}
 		if (p.recs.s == NULL) {
-			hit = seg_name_off(l.front, l.head, cli.name);
+			hit = segment_name_off(l.front, l.head, cli.name);
 			if (!hit.ok || hit.off < 0) {
 				return ret;
 			}
@@ -321,7 +169,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 				if (rec[14] == PK_FIELD && rec[15] != PA_DEF) {
 					return ret; // a field use: name-wide, as today
 				}
-				ScopeHit sh = seg_scope_str(l.front, l.head, load_i32le(rec + 4));
+				ScopeHit sh = segment_scope_str(l.front, l.head, load_i32le(rec + 4));
 				if (!sh.ok) {
 					return ret;
 				}
@@ -347,7 +195,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 			continue;
 		}
 		bool in_buf = str_eq(p.head.path, buf_rel);
-		OffHit hit = seg_name_off(p.front, p.head, cli.name);
+		OffHit hit = segment_name_off(p.front, p.head, cli.name);
 		if (!hit.ok || hit.off < 0) {
 			continue;
 		}
@@ -356,7 +204,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 			continue;
 		}
 		if (p.recs.s == NULL) {
-			hit = seg_name_off(l.front, l.head, cli.name);
+			hit = segment_name_off(l.front, l.head, cli.name);
 			if (!hit.ok || hit.off < 0) {
 				continue;
 			}
@@ -367,7 +215,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 				continue;
 			}
 			i32 soff = load_i32le(rec + 4);
-			ScopeHit sh = seg_scope_str(l.front, l.head, soff);
+			ScopeHit sh = segment_scope_str(l.front, l.head, soff);
 			if (!sh.ok) {
 				continue;
 			}
@@ -405,27 +253,6 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 		ret.buf_rel = buf_rel;
 	}
 	return ret;
-}
-
-// defs in the same tree as the cursor file come first, so a same-named test
-// double cannot shadow the real implementation for Ctrl+]
-static Size
-seg_tree_score(Str src_rel, Str buf_rel)
-{
-	Size score = 0;
-	Str src = src_rel;
-	Str buf = buf_rel;
-	while (src.len > 0 && buf.len > 0) {
-		StrPair sp = str_chop(src, '/', 0x0);
-		StrPair bp = str_chop(buf, '/', 0x0);
-		if (!str_eq(sp.head, bp.head)) {
-			break;
-		}
-		++score;
-		src = sp.tail;
-		buf = bp.tail;
-	}
-	return score;
 }
 
 //// commands
@@ -509,7 +336,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				SegLoad p = segment_load(store, os, &tmp, seg_path, 0x0);
 				Size score = 0;
 				if (p.ok) {
-					score = seg_tree_score(p.head.path, buf_rel);
+					score = path_common_score(p.head.path, buf_rel);
 				} else {
 					valid = false;
 				}
@@ -530,7 +357,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				if (at.only_buf && !str_eq(p.head.path, at.buf_rel)) {
 					continue;
 				}
-				OffHit hit = seg_name_off(p.front, p.head, cli.name);
+				OffHit hit = segment_name_off(p.front, p.head, cli.name);
 				if (!hit.ok) {
 					valid = false;
 					continue;
@@ -543,7 +370,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 					valid = false;
 					continue;
 				}
-				valid &= query_seg(os, root, out, l.front, l.head, l.recs, cli.name, attr_mask, at, mode, tmp);
+				valid &= seg_query(os, root, out, l.front, l.head, l.recs, cli.name, attr_mask, at, mode, tmp);
 			}
 		}
 	} else {
@@ -561,7 +388,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 			if (at.only_buf && !str_eq(p.head.path, at.buf_rel)) {
 				continue;
 			}
-			OffHit hit = seg_name_off(p.front, p.head, cli.name);
+			OffHit hit = segment_name_off(p.front, p.head, cli.name);
 			if (!hit.ok) {
 				valid = false;
 				continue;
@@ -574,7 +401,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				valid = false;
 				continue;
 			}
-			valid &= query_seg(os, root, out, l.front, l.head, l.recs, cli.name, attr_mask, at, mode, tmp);
+			valid &= seg_query(os, root, out, l.front, l.head, l.recs, cli.name, attr_mask, at, mode, tmp);
 		}
 	}
 	out_flush(out);

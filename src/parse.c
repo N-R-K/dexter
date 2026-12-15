@@ -4,37 +4,12 @@
 
 //// declarations
 
-// what a name is: the symbol kind for a definition/declaration, the best guess
-// for a reference
-enum {
-	PK_NAME = 0, // a plain name, or a reference whose kind is unknown
-	PK_FUNC,
-	PK_TYPE,
-	PK_VAR,
-	PK_FIELD,
-	PK_ENUM,
-	PK_MACRO,
-	PK_PARAM,
-};
-
-// how a name appears
-enum {
-	PA_NONE = 0,
-	PA_DEF,
-	PA_DECL,
-	PA_CALL,
-	PA_USE,
-	PA_ASSIGN,
-};
-
-enum { LANG_NONE = 0, LANG_C, LANG_CPP, LANG_COUNT };
-
-typedef const TSLanguage *GrammarFn(void);
-
 static const struct { Str lib; Str symbol; } LANG_LIBS[LANG_COUNT] = {
 	[LANG_C]   = { S("libtree-sitter-c"), S("tree_sitter_c") },
 	[LANG_CPP] = { S("libtree-sitter-cpp"), S("tree_sitter_cpp") },
 };
+
+typedef struct { BAG(i32); } I32Bag;
 
 typedef struct {
 	Arena  *a;
@@ -47,30 +22,7 @@ typedef struct {
 	i32     last_scope_idx;
 } ParseCtx;
 
-typedef struct { i32 loaded; OsError err[LANG_COUNT]; } InitLangsRes;
-
-static u8     lang_of(Str rel);
-static Str    node_span(Str src, TSNode n);
-static bool   type_is(TSNode n, Str t);
-static TSNode field(TSNode n, Str name);
-static bool   node_has_error(TSNode n);
-static TSNode qual_tail(TSNode n);
-static TSNode decl_name(TSNode d);
-static TSNode decl_qualified(TSNode d);
-static bool   declarator_is_function(TSNode d);
-static bool   declarator_is_method(TSNode d);
-static Str    operator_cast_name(ParseCtx *c, TSNode n);
-static void   emit(ParseCtx *c, TSNode n, u8 kind, u8 attr, Str scope);
-static void   emit_named(ParseCtx *c, Str name, TSNode colnode, u8 kind, u8 attr, Str scope);
-static void   emit_both(ParseCtx *c, TSNode tail, TSNode qual, u8 kind, u8 attr, Str scope);
-static void   walk(ParseCtx *c, TSNode n, TSNode skip, Str scope);
-static void   walk_children(ParseCtx *c, TSNode n, TSNode skip, Str scope);
-static void   handle_call(ParseCtx *c, TSNode fn, Str scope);
-static void   walk_targs(ParseCtx *c, TSNode n, Str scope);
-static void   handle_assign(ParseCtx *c, TSNode n, Str scope);
-static bool   declaration_extern(ParseCtx *c, TSNode n);
-static Parsed parsed_finish(ParseCtx *c);
-static InitLangsRes parse_init_langs(Os *os, Arena *a, StrVec files, GrammarFn **langs);
+static void   parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope);
 
 //// helpers
 
@@ -119,7 +71,7 @@ type_is(TSNode n, Str t)
 }
 
 static TSNode
-field(TSNode n, Str name)
+parse_field(TSNode n, Str name)
 {
 	return ts_node_child_by_field_name(n, (const char *)name.s, CAST(u32, name.len));
 }
@@ -154,7 +106,7 @@ qual_tail(TSNode n)
 	       (type_is(cur, S("qualified_identifier")) ||
 		type_is(cur, S("template_function")) ||
 		type_is(cur, S("template_type")))) {
-		cur = field(cur, S("name"));
+		cur = parse_field(cur, S("name"));
 	}
 	return cur;
 }
@@ -178,9 +130,9 @@ decl_name(TSNode d)
 			if (node_has_error(cur)) {
 				return (TSNode){0};
 			}
-			next = field(cur, S("name"));
+			next = parse_field(cur, S("name"));
 		} else {
-			next = field(cur, S("declarator"));
+			next = parse_field(cur, S("declarator"));
 			if (ts_node_is_null(next)) {
 				next = ts_node_named_child(cur, 0);
 			}
@@ -208,7 +160,7 @@ decl_qualified(TSNode d)
 		    type_is(cur, S("destructor_name")) || type_is(cur, S("operator_name"))) {
 			return (TSNode){0};
 		}
-		TSNode next = field(cur, S("declarator"));
+		TSNode next = parse_field(cur, S("declarator"));
 		if (ts_node_is_null(next)) {
 			next = ts_node_named_child(cur, 0);
 		}
@@ -228,7 +180,7 @@ declarator_is_function(TSNode d)
 		if (type_is(cur, S("function_declarator"))) {
 			return true;
 		}
-		TSNode next = field(cur, S("declarator"));
+		TSNode next = parse_field(cur, S("declarator"));
 		if (ts_node_is_null(next)) {
 			break;
 		}
@@ -248,7 +200,7 @@ declarator_is_method(TSNode d)
 	TSNode cur = d;
 	while (!ts_node_is_null(cur)) {
 		if (type_is(cur, S("function_declarator"))) {
-			TSNode inner = field(cur, S("declarator"));
+			TSNode inner = parse_field(cur, S("declarator"));
 			if (!ts_node_is_null(inner) &&
 			    (type_is(inner, S("field_identifier")) ||
 			     type_is(inner, S("operator_name")))) {
@@ -261,7 +213,7 @@ declarator_is_method(TSNode d)
 			cur = ts_node_named_child(cur, 0);
 			continue;
 		}
-		TSNode next = field(cur, S("declarator"));
+		TSNode next = parse_field(cur, S("declarator"));
 		if (ts_node_is_null(next)) {
 			break;
 		}
@@ -270,27 +222,13 @@ declarator_is_method(TSNode d)
 	return false;
 }
 
-static Str
-str_rtrim_ws(Str s)
-{
-	while (s.len > 0) {
-		Str last = str_grab(s, 1, STR_TAIL);
-		if (!str_eq(last, S(" ")) && !str_eq(last, S("\t")) &&
-		    !str_eq(last, S("\n")) && !str_eq(last, S("\r"))) {
-			break;
-		}
-		s = str_grab(s, s.len - 1, STR_HEAD);
-	}
-	return s;
-}
-
 // an operator_cast node's span covers the conversion's declarator too
 // (`operator bool() const`): the name ends where its declarator begins
 static Str
 operator_cast_name(ParseCtx *c, TSNode n)
 {
 	Str span = node_span(c->src, n);
-	TSNode decl = field(n, S("declarator"));
+	TSNode decl = parse_field(n, S("declarator"));
 	Size cut;
 	if (!ts_node_is_null(decl)) {
 		cut = CAST(Size, ts_node_start_byte(decl) - ts_node_start_byte(n));
@@ -300,7 +238,7 @@ operator_cast_name(ParseCtx *c, TSNode n)
 	if (cut < 0 || cut > span.len) {
 		cut = span.len;
 	}
-	return str_rtrim_ws(str_grab(span, cut, STR_HEAD));
+	return str_trim(str_grab(span, cut, STR_HEAD), STR_WS, STR_TAIL);
 }
 
 // one record per named occurrence; a definition's own name node is passed down
@@ -340,7 +278,7 @@ emit_named(ParseCtx *c, Str name, TSNode colnode, u8 kind, u8 attr, Str scope)
 }
 
 static void
-emit(ParseCtx *c, TSNode n, u8 kind, u8 attr, Str scope)
+parse_emit(ParseCtx *c, TSNode n, u8 kind, u8 attr, Str scope)
 {
 	if (ts_node_is_null(n)) {
 		return;
@@ -365,7 +303,7 @@ emit_both(ParseCtx *c, TSNode tail, TSNode qual, u8 kind, u8 attr, Str scope)
 		Str qname = node_span(c->src, qual);
 		if (cast) {
 			Size cut = qname.len - node_span(c->src, tail).len + tname.len;
-			qname = str_rtrim_ws(str_grab(qname, cut, STR_HEAD));
+			qname = str_trim(str_grab(qname, cut, STR_HEAD), STR_WS, STR_TAIL);
 		}
 		emit_named(c, qname, tail, kind, attr, scope);
 	}
@@ -376,7 +314,7 @@ walk_children(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 {
 	Size count = CAST(Size, ts_node_named_child_count(n));
 	for (Size i = 0; i < count; ++i) {
-		walk(c, ts_node_named_child(n, CAST(u32, i)), skip, scope);
+		parse_walk(c, ts_node_named_child(n, CAST(u32, i)), skip, scope);
 	}
 }
 
@@ -406,7 +344,7 @@ handle_call(ParseCtx *c, TSNode fn, Str scope)
 		return;
 	}
 	if (type_is(fn, S("identifier"))) {
-		emit(c, fn, PK_FUNC, PA_CALL, scope);
+		parse_emit(c, fn, PK_FUNC, PA_CALL, scope);
 	} else if (type_is(fn, S("qualified_identifier"))) {
 		if (node_has_error(fn)) {
 			return;
@@ -414,13 +352,13 @@ handle_call(ParseCtx *c, TSNode fn, Str scope)
 		emit_both(c, qual_tail(fn), fn, PK_FUNC, PA_CALL, scope);
 		walk_targs(c, fn, scope);
 	} else if (type_is(fn, S("field_expression"))) {
-		TSNode arg = field(fn, S("argument"));
-		emit(c, field(fn, S("field")), PK_FUNC, PA_CALL, scope);
+		TSNode arg = parse_field(fn, S("argument"));
+		parse_emit(c, parse_field(fn, S("field")), PK_FUNC, PA_CALL, scope);
 		if (!ts_node_is_null(arg)) {
-			walk(c, arg, (TSNode){0}, scope);
+			parse_walk(c, arg, (TSNode){0}, scope);
 		}
 	} else {
-		walk(c, fn, (TSNode){0}, scope);
+		parse_walk(c, fn, (TSNode){0}, scope);
 	}
 }
 
@@ -432,20 +370,20 @@ handle_assign(ParseCtx *c, TSNode n, Str scope)
 		return;
 	}
 	if (type_is(n, S("identifier"))) {
-		emit(c, n, PK_NAME, PA_ASSIGN, scope);
+		parse_emit(c, n, PK_NAME, PA_ASSIGN, scope);
 	} else if (type_is(n, S("field_expression"))) {
-		TSNode arg = field(n, S("argument"));
-		emit(c, field(n, S("field")), PK_FIELD, PA_ASSIGN, scope);
+		TSNode arg = parse_field(n, S("argument"));
+		parse_emit(c, parse_field(n, S("field")), PK_FIELD, PA_ASSIGN, scope);
 		if (!ts_node_is_null(arg)) {
-			walk(c, arg, (TSNode){0}, scope);
+			parse_walk(c, arg, (TSNode){0}, scope);
 		}
 	} else if (type_is(n, S("pointer_expression"))) {
-		TSNode arg = field(n, S("argument"));
+		TSNode arg = parse_field(n, S("argument"));
 		if (!ts_node_is_null(arg)) {
 			handle_assign(c, arg, scope);
 		}
 	} else {
-		walk(c, n, (TSNode){0}, scope);
+		parse_walk(c, n, (TSNode){0}, scope);
 	}
 }
 
@@ -470,13 +408,13 @@ declaration_extern(ParseCtx *c, TSNode n)
 // type_definition case) for its fields, and an enum body keeps it, so enum
 // constants are scoped to where they are written, never to the enum
 static void
-walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
+parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 {
 	if (ts_node_is_null(n) || n.id == skip.id) {
 		return;
 	}
 	if (type_is(n, S("function_definition"))) {
-		TSNode decl = field(n, S("declarator"));
+		TSNode decl = parse_field(n, S("declarator"));
 		TSNode name = decl_name(decl);
 		Str fname = ts_node_is_null(name) ? (Str){0} : node_span(c->src, name);
 		// a conversion operator's name is its trimmed head, body scope too;
@@ -487,11 +425,11 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 		emit_both(c, name, decl_qualified(decl), PK_FUNC, PA_DEF, (Str){0});
 		// the return type is written at file scope; only the declarator and
 		// body belong to the function
-		TSNode ty = field(n, S("type"));
+		TSNode ty = parse_field(n, S("type"));
 		Size count = CAST(Size, ts_node_named_child_count(n));
 		for (Size i = 0; i < count; ++i) {
 			TSNode ch = ts_node_named_child(n, CAST(u32, i));
-			walk(c, ch, name, ch.id == ty.id ? scope : fname);
+			parse_walk(c, ch, name, ch.id == ty.id ? scope : fname);
 		}
 		return;
 	}
@@ -507,99 +445,99 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 				if (type_is(ch, S("operator_cast"))) {
 					emit_named(c, operator_cast_name(c, ch), ch,
 						PK_FUNC, PA_DECL, scope);
-					walk(c, ch, (TSNode){0}, scope);
+					parse_walk(c, ch, (TSNode){0}, scope);
 				} else {
 					TSNode name = decl_name(ch);
 					bool fn = declarator_is_function(ch);
 					emit_both(c, name, decl_qualified(ch),
 						fn ? PK_FUNC : PK_VAR,
 						(fn || ext) ? PA_DECL : PA_DEF, scope);
-					walk(c, ch, name, scope);
+					parse_walk(c, ch, name, scope);
 				}
 			} else {
-				walk(c, ch, skip, scope);
+				parse_walk(c, ch, skip, scope);
 			}
 		}
 		return;
 	}
 	if (type_is(n, S("field_declaration"))) {
-		TSNode decl = field(n, S("declarator"));
+		TSNode decl = parse_field(n, S("declarator"));
 		TSNode name = decl_name(decl);
 		bool method = declarator_is_method(decl);
-		emit(c, name, method ? PK_FUNC : PK_FIELD,
+		parse_emit(c, name, method ? PK_FUNC : PK_FIELD,
 			method ? PA_DECL : PA_DEF, scope);
 		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("parameter_declaration"))) {
-		TSNode name = decl_name(field(n, S("declarator")));
-		emit(c, name, PK_PARAM, PA_DEF, scope);
+		TSNode name = decl_name(parse_field(n, S("declarator")));
+		parse_emit(c, name, PK_PARAM, PA_DEF, scope);
 		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("type_definition"))) {
-		TSNode name = decl_name(field(n, S("declarator")));
+		TSNode name = decl_name(parse_field(n, S("declarator")));
 		Str tname = ts_node_is_null(name) ? (Str){0} : node_span(c->src, name);
-		emit(c, name, PK_TYPE, PA_DEF, scope);
+		parse_emit(c, name, PK_TYPE, PA_DEF, scope);
 		// an anonymous struct, union or class takes the typedef name as its
 		// fields' scope; a named tag wins inside the specifier case below
-		TSNode ty = field(n, S("type"));
+		TSNode ty = parse_field(n, S("type"));
 		bool anon = !ts_node_is_null(ty) &&
 			(type_is(ty, S("struct_specifier")) ||
 			 type_is(ty, S("union_specifier")) ||
 			 type_is(ty, S("class_specifier"))) &&
-			ts_node_is_null(field(ty, S("name")));
+			ts_node_is_null(parse_field(ty, S("name")));
 		Size count = CAST(Size, ts_node_named_child_count(n));
 		for (Size i = 0; i < count; ++i) {
 			TSNode ch = ts_node_named_child(n, CAST(u32, i));
 			if (anon && ch.id == ty.id) {
 				walk_children(c, ch, (TSNode){0}, tname);
 			} else {
-				walk(c, ch, name, scope);
+				parse_walk(c, ch, name, scope);
 			}
 		}
 		return;
 	}
 	if (type_is(n, S("alias_declaration"))) {
-		TSNode name = field(n, S("name"));
-		emit(c, name, PK_TYPE, PA_DEF, scope);
+		TSNode name = parse_field(n, S("name"));
+		parse_emit(c, name, PK_TYPE, PA_DEF, scope);
 		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("struct_specifier")) || type_is(n, S("union_specifier")) ||
 	    type_is(n, S("class_specifier"))) {
-		TSNode body = field(n, S("body"));
-		TSNode name = field(n, S("name"));
+		TSNode body = parse_field(n, S("body"));
+		TSNode name = parse_field(n, S("name"));
 		// an explicit specialization (`class Box<double>`) takes its
 		// template's name, so `def Box` finds every specialization
 		if (!ts_node_is_null(name) && type_is(name, S("template_type"))) {
-			name = field(name, S("name"));
+			name = parse_field(name, S("name"));
 		}
 		// an anonymous body keeps the enclosing scope: a local struct's
 		// fields are the function's, a nested union's are the outer tag's
 		Str tag = ts_node_is_null(name) ? scope : node_span(c->src, name);
 		// a bare tag mention (`struct S *p;`) is a declaration, a written-out
 		// body is the definition; the tag itself keeps the enclosing scope
-		emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
+		parse_emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
 		walk_children(c, n, name, tag);
 		return;
 	}
 	if (type_is(n, S("enum_specifier"))) {
-		TSNode body = field(n, S("body"));
-		TSNode name = field(n, S("name"));
-		emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
+		TSNode body = parse_field(n, S("body"));
+		TSNode name = parse_field(n, S("name"));
+		parse_emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
 		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("enumerator"))) {
-		TSNode name = field(n, S("name"));
-		emit(c, name, PK_ENUM, PA_DEF, scope);
+		TSNode name = parse_field(n, S("name"));
+		parse_emit(c, name, PK_ENUM, PA_DEF, scope);
 		walk_children(c, n, name, scope);
 		return;
 	}
 	if (type_is(n, S("preproc_def")) || type_is(n, S("preproc_function_def"))) {
-		TSNode name = field(n, S("name"));
-		emit(c, name, PK_MACRO, PA_DEF, scope);
+		TSNode name = parse_field(n, S("name"));
+		parse_emit(c, name, PK_MACRO, PA_DEF, scope);
 		walk_children(c, n, name, scope);
 		return;
 	}
@@ -607,28 +545,28 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 		return;
 	}
 	if (type_is(n, S("call_expression"))) {
-		TSNode fn = field(n, S("function"));
+		TSNode fn = parse_field(n, S("function"));
 		handle_call(c, fn, scope);
 		walk_children(c, n, fn, scope);
 		return;
 	}
 	if (type_is(n, S("assignment_expression"))) {
-		TSNode left = field(n, S("left"));
+		TSNode left = parse_field(n, S("left"));
 		handle_assign(c, left, scope);
 		walk_children(c, n, left, scope);
 		return;
 	}
 	if (type_is(n, S("update_expression"))) {
-		TSNode arg = field(n, S("argument"));
+		TSNode arg = parse_field(n, S("argument"));
 		handle_assign(c, arg, scope);
 		walk_children(c, n, arg, scope);
 		return;
 	}
 	if (type_is(n, S("field_expression"))) {
-		TSNode arg = field(n, S("argument"));
-		emit(c, field(n, S("field")), PK_FIELD, PA_USE, scope);
+		TSNode arg = parse_field(n, S("argument"));
+		parse_emit(c, parse_field(n, S("field")), PK_FIELD, PA_USE, scope);
 		if (!ts_node_is_null(arg)) {
-			walk(c, arg, skip, scope);
+			parse_walk(c, arg, skip, scope);
 		}
 		return;
 	}
@@ -644,7 +582,7 @@ walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 	}
 	if (type_is(n, S("identifier")) || type_is(n, S("type_identifier")) ||
 	    type_is(n, S("field_identifier"))) {
-		emit(c, n, PK_NAME, PA_USE, scope);
+		parse_emit(c, n, PK_NAME, PA_USE, scope);
 		return;
 	}
 	walk_children(c, n, skip, scope);
@@ -736,8 +674,10 @@ parse_init_langs(Os *os, Arena *a, StrVec files, GrammarFn **langs)
 			ret.err[lang] = err_fail(S("cannot create parser"));
 			continue;
 		}
-		const TSLanguage *grammar = fn(); // set_language accepts a NULL language
-		if (grammar == NULL || !ts_parser_set_language(probe, grammar)) {
+		// Grammar is the real language type behind the opaque name; it is never
+		// completed anywhere, so the cast is confined to the two parser sites
+		const Grammar *grammar = fn(); // set_language accepts a NULL language
+		if (grammar == NULL || !ts_parser_set_language(probe, (const TSLanguage *)grammar)) {
 			ts_parser_delete(probe);
 			ret.err[lang] = err_fail(S("incompatible grammar"));
 			continue;
@@ -764,7 +704,7 @@ parse_source(GrammarFn *langs[], Arena *a, Str rel, Str src)
 	if (parser == NULL) {
 		return none;
 	}
-	if (!ts_parser_set_language(parser, langs[lang]())) {
+	if (!ts_parser_set_language(parser, (const TSLanguage *)langs[lang]())) {
 		ts_parser_delete(parser);
 		return none;
 	}
@@ -780,7 +720,7 @@ parse_source(GrammarFn *langs[], Arena *a, Str rel, Str src)
 	ParseCtx c = {0};
 	c.a = a;
 	c.src = src;
-	walk(&c, ts_tree_root_node(tree), (TSNode){0}, (Str){0});
+	parse_walk(&c, ts_tree_root_node(tree), (TSNode){0}, (Str){0});
 
 	ts_tree_delete(tree);
 	ts_parser_delete(parser);

@@ -36,11 +36,6 @@ typedef struct {
 	bool ok; // false when the path is outside the root
 } SessionRel;
 
-static void       session_watch_dirs(Session *s, Os *os, AppCtx *ctx, StrVec *dirs, Arena scratch);
-static void       session_watch_files(Session *s, Os *os, AppCtx *ctx, StrVec *files, Str lo, bool seed, Arena scratch);
-static SessionRel session_rel(Str root, Str abs);
-static void       session_classify_new_dir(Session *s, Os *os, AppCtx *ctx, Str rel, Arena *req, ClassRes *res);
-
 static void
 session_warn_watch(Session *s, AppCtx *ctx, OsError e)
 {

@@ -1,98 +1,22 @@
 // on-disk index segment format (included by dexter.c)
 
-// index record: sorted here, laid out by the segment format
-// 16 bytes on disk: an i32 name offset, an i32 scope offset (-1 for none), i32
-// line, u16 col and the two one-byte role fields (kind, attr)
-// col stays u16: packed record field, clamped at emit (the clamp is the contract)
-typedef struct {
-	i32 name;  // name index while building, name-blob offset on disk
-	i32 scope; // name index while building, name-blob offset on disk, -1 = none
-	i32 line;
-	u16 col;
-	u8  kind;
-	u8  attr;
-} Rec;
-
-typedef struct { BAG(Rec); } RecBag;
-
-// a building name: the text slice plus the raw slot it was pushed at, so
-// sorting by text can still remap records to their unique rank
-typedef struct {
-	u8 *s;
-	i32 len;
-	i32 orig;
-} NameEnt;
-
-typedef struct { BAG(NameEnt); } NameBag;
-
-typedef struct {
-	StrBag names; // sorted and unique; len is the unique count
-	RecBag recs;
-} Parsed;
-
-typedef struct {
-	Str path;
-	i64 src_size;
-	i64 mtime_ns;
-	u64 src_hash;
-	u64 path_hash;
-} SegMeta;
-
-typedef struct {
-	bool ok;
-	Str  path;
-	i32  format;
-	i64  name_count;
-	i64  names_bytes;
-	i64  rec_count;
-	i64  src_size;
-	i64  mtime_ns;
-	u64  src_hash;
-	u64  path_hash;
-	Size front_len;
-} SegHead;
+_Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 
 // session-owned front-matter cache: an append-only pool of entries
 // {filename, front bytes, head}, newest first; {0} (rewind.beg NULL) caches
 // nothing. records are never stored — a hit reloads them whole-file. a
 // full pool flushes every entry; a front larger than the pool never caches
-typedef struct SegEntry {
+struct SegEntry {
 	struct SegEntry *next;
 	Str      name;
 	Str      front;
 	SegHead  head;
 	bool     valid;
-} SegEntry;
-
-typedef struct {
-	Arena     pool;
-	Arena     rewind; // the empty pool, assigned back on flush; never allocated through
-	SegEntry *ents;
-} SegsStore;
-
-enum { SEGS_WANT_RECS = 0x1 };
-
-// a segment's place in a `def` walk: `idx` indexes the listing, `score`
-// counts the path components it shares with the buffer file; sorted by
-// score descending, `idx` ascending on ties, so ties keep listing order
-typedef struct { Size idx; Size score; } SegOrder;
-
-static void      sort_rec(RecBag *v); // defined in sort.c
-static SegEntry *segs_lookup(SegsStore *store, Str name);
-static void      segs_invalidate(SegsStore *store, Str name);
-static void      segs_clear(SegsStore *store);
-static void      segs_insert(SegsStore *store, Str name, Str front, SegHead head);
-
-//// segment
-
-enum {
-	SEG_MAGIC_LEN = 8,
-	SEG_HEADER_LEN = 80,
-	SEG_REC_LEN = 16,
-	SEG_FORMAT = 3,
-	SEG_CODEC = 0,
 };
-_Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
+
+// a name's place in a segment: `idx` is -1 when it is absent, `ok` is false when
+// the table itself is damaged
+typedef struct { i32 idx; bool ok; } NameHit;
 
 static OsError
 segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
@@ -227,6 +151,139 @@ segment_head(Str bytes)
 	return ret;
 }
 
+// the segment's sorted name table searched in place, so no Str array has to be
+// built for it. the seg dir is user-writable, so the table is untrusted: every
+// offset is bounded by the blob and a name with no NUL in the blob is damage.
+static NameHit
+segment_bsearch(Str front, SegHead h, Str name)
+{
+	NameHit ret = { .idx = -1 };
+	const u8 *blob = front.s + SEG_HEADER_LEN + h.path.len;
+	const u8 *table = blob + h.names_bytes;
+	Size lo = 0;
+	Size hi = CAST(Size, h.name_count);
+	while (lo < hi) {
+		Size mid = lo + (hi - lo) / 2;
+		i64 off = load_i32le(table + mid * SIZEOF(i32));
+		if (off < 0 || off >= h.names_bytes) {
+			return ret;
+		}
+		Str rest = { (u8 *)blob + off, CAST(Size, h.names_bytes - off) };
+		Size end = str_index(rest, 0x0, 0x0);
+		if (end < 0) {
+			return ret; // the name runs into the offset table
+		}
+		Str got = { rest.s, end };
+		int cmp = str_cmp(got, name);
+		if (cmp < 0) {
+			lo = mid + 1;
+		} else if (cmp > 0) {
+			hi = mid;
+		} else {
+			ret.idx = CAST(i32, mid);
+			ret.ok = true;
+			return ret;
+		}
+	}
+	ret.ok = true; // a clean walk that found nothing
+	return ret;
+}
+
+// the blob offset of `name` in this segment's table, -1 when absent; `ok` is
+// false when the table itself is damaged
+static OffHit
+segment_name_off(Str front, SegHead h, Str name)
+{
+	OffHit ret = { .off = -1, .ok = true };
+	NameHit hit = segment_bsearch(front, h, name);
+	if (!hit.ok) {
+		ret.ok = false;
+		return ret;
+	}
+	if (hit.idx < 0) {
+		return ret;
+	}
+	const u8 *table = front.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
+	ret.off = load_i32le(table + CAST(Size, hit.idx) * SIZEOF(i32));
+	return ret;
+}
+
+// the scope text at a record's scope offset in this segment (-1 is empty),
+// bounded by the blob like a name; `ok` is false when the offset is damage
+static ScopeHit
+segment_scope_str(Str front, SegHead h, i32 off)
+{
+	ScopeHit ret = { .ok = true };
+	if (off == -1) {
+		return ret;
+	}
+	if (off < 0 || off >= h.names_bytes) {
+		ret.ok = false;
+		return ret;
+	}
+	const u8 *blob = front.s + SEG_HEADER_LEN + h.path.len;
+	Str rest = { (u8 *)blob + off, CAST(Size, h.names_bytes - off) };
+	Size end = str_index(rest, 0x0, 0x0);
+	if (end < 0) {
+		ret.ok = false;
+		return ret;
+	}
+	ret.text = (Str){ rest.s, end };
+	return ret;
+}
+
+static bool
+segment_data_ok(Str bytes, SegHead h)
+{
+	Size end = SEG_HEADER_LEN + h.path.len + CAST(Size, h.names_bytes)
+		+ CAST(Size, h.name_count) * SIZEOF(i32)
+		+ CAST(Size, h.rec_count) * SEG_REC_LEN;
+	if (end != bytes.len) {
+		return false;
+	}
+	const u8 *blob = bytes.s + SEG_HEADER_LEN + h.path.len;
+	const u8 *table = blob + h.names_bytes;
+	Size next = 0;
+	Str prev = {0};
+	for (Size i = 0; i < CAST(Size, h.name_count); ++i) {
+		i32 off = load_i32le(table + i * SIZEOF(i32));
+		if (off < 0 || CAST(Size, off) != next || next >= CAST(Size, h.names_bytes)) {
+			return false;
+		}
+		Str rest = { (u8 *)blob + next, CAST(Size, h.names_bytes) - next };
+		Size len = str_index(rest, 0x0, 0x0);
+		if (len <= 0) {
+			return false;
+		}
+		Str name = str_grab(rest, len, STR_HEAD);
+		if (i > 0 && str_cmp(prev, name) >= 0) {
+			return false;
+		}
+		prev = name;
+		next += len + 1;
+	}
+	if (next != CAST(Size, h.names_bytes)) {
+		return false;
+	}
+	const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
+	for (Size i = 0; i < CAST(Size, h.rec_count); ++i) {
+		const u8 *rec = recs + i * SEG_REC_LEN;
+		i32 off = load_i32le(rec);
+		if (off < 0 || off >= h.names_bytes || (off > 0 && blob[off - 1] != 0)) {
+			return false;
+		}
+		i32 soff = load_i32le(rec + 4);
+		if (soff != -1 && (soff < 0 || soff >= h.names_bytes ||
+			(soff > 0 && blob[soff - 1] != 0))) {
+			return false;
+		}
+		if (rec[14] > PK_PARAM || rec[15] >= 8) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static SegEntry *
 segs_lookup(SegsStore *store, Str name)
 {
@@ -288,6 +345,43 @@ segs_insert(SegsStore *store, Str name, Str front, SegHead head)
 	e->head.path = (Str){ pfront.s + SEG_HEADER_LEN, head.path.len };
 	e->next = store->ents;
 	store->ents = e;
+}
+
+static SegLoad
+segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags)
+{
+	SegLoad ret = {0};
+	Str name = str_chop(seg_path, '/', STR_REVERSE).tail;
+	SegEntry *entry = store ? segs_lookup(store, name) : NULL;
+	if (entry && !(flags & SEGS_WANT_RECS)) {
+		ret.front = entry->front;
+		ret.head = entry->head;
+		ret.ok = true;
+		return ret; // cache hit: recs.s stays NULL, no disk read
+	}
+	bool had = entry != NULL;
+	OsFile seg = os_read_file(os, a, seg_path);
+	if (!err_ok(seg.err)) {
+		if (had) {
+			segs_invalidate(store, name); // a failed reload evicts the stale front
+		}
+		return ret;
+	}
+	SegHead h = segment_head(seg.text);
+	if (!h.ok) {
+		if (had) {
+			segs_invalidate(store, name);
+		}
+		return ret;
+	}
+	ret.front = str_grab(seg.text, h.front_len, STR_HEAD);
+	ret.recs = str_shave(seg.text, h.front_len, STR_HEAD);
+	ret.head = h;
+	ret.ok = true;
+	if (store && !had) {
+		segs_insert(store, name, ret.front, ret.head);
+	}
+	return ret;
 }
 
 static Str

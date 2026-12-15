@@ -301,10 +301,10 @@ os_lock(Os *os, Str path, Arena scratch)
 	return (OsLock){ .fd = 8 };
 }
 
-extern const TSLanguage *tree_sitter_c(void); // the fake suite's linked grammars
-extern const TSLanguage *tree_sitter_cpp(void);
+extern const Grammar *tree_sitter_c(void); // the fake suite's linked grammars
+extern const Grammar *tree_sitter_cpp(void);
 
-static const TSLanguage *
+static const Grammar *
 null_grammar(void)
 {
 	return NULL;

@@ -1,22 +1,6 @@
 // sync stage: discover, index and sweep the sources (included by dexter.c)
 
 typedef struct {
-	Str     path;
-	OsError err;
-} PathRes;
-
-typedef struct {
-	StrVec  files;
-	OsError err;
-	bool    git; // the listing came from git ls-files, not the walk
-} DiscoverRes;
-
-typedef struct {
-	DiscoverRes disc;
-	bool        has_disc;
-} DiscoverIn;
-
-typedef struct {
 	OsError err;
 	bool    reset;
 } FormatRes;
@@ -59,41 +43,7 @@ typedef struct Worker {
 	iptr     os_thread_handle; // the platform's thread id, 0 until started
 } Worker;
 
-// the retained file table a session keeps across refreshes: paths and
-// stats in the keep arena, sorted by path; `langs` is a LANG_COUNT table.
-// sorted by path: the retained refresh merges it line-by-line with the
-// sorted discovery list (survivors keep their path and stat slots),
-// workers are addressed by index, and lookup is binary search — a
-// hash-trie would need a collect-and-sort rebuild to diff deletes and
-// gains nothing at repo scale
-typedef struct {
-	StrVec     files;
-	OsStat    *stats;
-	GrammarFn **langs;
-	bool       git;
-} FileTable;
-
 typedef struct { Size idx; OsStat old; } StatSave;
-
-// lookup output modes, shared with query.c (which is included after this
-// file, so the session loop needs the enum and the prototype up here)
-enum { LOOKUP_CLI = 0, LOOKUP_TSV };
-// which records a query answers: one bit per parse attribute
-enum { Q_ALL = 0xFF, Q_DEF = 1 << PA_DEF, Q_CALL = 1 << PA_CALL };
-static int lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli,
-                           u8 attr_mask, int mode, SegsStore *store, Arena scratch);
-static OsLock  sync_lock_file(Os *os, Str index, Out *err, Arena scratch);
-static OsLock  sync_lock_index(Os *os, Str index, Out *err, Arena scratch);
-static OsError sync_unlink_seg(Os *os, Str seg_path, Arena scratch);
-static OsError sync_maybe_highlight(Os *os, Str index, Str seg_dir, Out *err, Arena scratch);
-static Size    filetab_find(FileTable *tab, Str rel);
-static void    filetab_insert(FileTable *tab, Arena *perm, Str rel);
-static void    filetab_remove(FileTable *tab, Size idx);
-static bool    sync_delete_rel(Os *os, Str seg_dir, FileTable *tab, Out *err, Str rel, Arena scratch);
-static bool    sync_refresh_dirty(Os *os, AppCtx *ctx, Str root, Str index,
-                                 Str seg_dir, FileTable *tab, Arena *perm,
-                                 StrVec *dirty, StrVec *del, Arena *req,
-                                 bool force);
 
 // worker slices below this lose more to oom() than parallelism buys:
 // sqlite3.c (9.6 MB source) peaks at 27.7 MiB of worker arena
@@ -114,12 +64,6 @@ is_segment(OsEnt ent)
 {
 	return ent.kind == OS_FILE && str_match(ent.name, S(".seg"), STR_TAIL);
 }
-
-typedef struct {
-	Str     root;
-	Str     index;
-	OsError err;
-} IndexRes;
 
 static PathRes
 sync_init_root(Os *os, Arena *a, AppCtx *ctx, Str root_arg)
@@ -342,58 +286,6 @@ sync_discover(Os *os, Arena *a, Str root)
 		}
 	}
 	return (DiscoverRes){ .files = files, .git = git };
-}
-
-static bool
-segment_data_ok(Str bytes, SegHead h)
-{
-	Size end = SEG_HEADER_LEN + h.path.len + CAST(Size, h.names_bytes)
-		+ CAST(Size, h.name_count) * SIZEOF(i32)
-		+ CAST(Size, h.rec_count) * SEG_REC_LEN;
-	if (end != bytes.len) {
-		return false;
-	}
-	const u8 *blob = bytes.s + SEG_HEADER_LEN + h.path.len;
-	const u8 *table = blob + h.names_bytes;
-	Size next = 0;
-	Str prev = {0};
-	for (Size i = 0; i < CAST(Size, h.name_count); ++i) {
-		i32 off = load_i32le(table + i * SIZEOF(i32));
-		if (off < 0 || CAST(Size, off) != next || next >= CAST(Size, h.names_bytes)) {
-			return false;
-		}
-		Str rest = { (u8 *)blob + next, CAST(Size, h.names_bytes) - next };
-		Size len = str_index(rest, 0x0, 0x0);
-		if (len <= 0) {
-			return false;
-		}
-		Str name = str_grab(rest, len, STR_HEAD);
-		if (i > 0 && str_cmp(prev, name) >= 0) {
-			return false;
-		}
-		prev = name;
-		next += len + 1;
-	}
-	if (next != CAST(Size, h.names_bytes)) {
-		return false;
-	}
-	const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
-	for (Size i = 0; i < CAST(Size, h.rec_count); ++i) {
-		const u8 *rec = recs + i * SEG_REC_LEN;
-		i32 off = load_i32le(rec);
-		if (off < 0 || off >= h.names_bytes || (off > 0 && blob[off - 1] != 0)) {
-			return false;
-		}
-		i32 soff = load_i32le(rec + 4);
-		if (soff != -1 && (soff < 0 || soff >= h.names_bytes ||
-			(soff > 0 && blob[soff - 1] != 0))) {
-			return false;
-		}
-		if (rec[14] > PK_PARAM || rec[15] >= 8) {
-			return false;
-		}
-	}
-	return true;
 }
 
 static bool

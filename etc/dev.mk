@@ -16,16 +16,16 @@ SUITES = tests/test tests/posix-test tests/posix-test-tsan
 
 .PHONY: test lint hooks dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
 
-dexter-debug: $(wildcard src/*.c)
+dexter-debug: src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
 
-tests/test: tests/test.c tests/harness.c $(wildcard src/*.c)
+tests/test: tests/test.c tests/harness.c src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/test.c $(LDLIBS) -ltree-sitter-c -ltree-sitter-cpp
 
-tests/posix-test: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
+tests/posix-test: tests/posix-test.c tests/harness.c src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ tests/posix-test.c $(LDLIBS)
 
-tests/posix-test-tsan: tests/posix-test.c tests/harness.c $(wildcard src/*.c)
+tests/posix-test-tsan: tests/posix-test.c tests/harness.c src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(TSAN) $(DEPS) $(LDFLAGS) -o $@ tests/posix-test.c $(LDLIBS)
 
 # the first suite runs the core over a fake platform, the second the real POSIX

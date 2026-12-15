@@ -39,6 +39,7 @@ typedef intptr_t   iptr;
 		: (u64)0 - (u64)(X) <= (u64)0 - (u64)MINOF(T) \
 	), (T)(X))
 
+#include "dexter.h"
 #include "core.c"
 #include "utils.c"
 #include "segment.c"

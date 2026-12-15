@@ -15,7 +15,7 @@ LDLIBS += $(TS_LIBS)
 
 all: dexter
 
-dexter: src/main_posix.c $(wildcard src/*.c)
+dexter: src/main_posix.c src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
 
 install: dexter

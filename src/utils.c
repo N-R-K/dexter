@@ -130,3 +130,24 @@ path_canon(Arena *a, Str base, Str p)
 	}
 	return path_canon_join(a, out, p);
 }
+
+// defs in the same tree as the cursor file come first, so a same-named test
+// double cannot shadow the real implementation for Ctrl+]
+static Size
+path_common_score(Str src_rel, Str buf_rel)
+{
+	Size score = 0;
+	Str src = src_rel;
+	Str buf = buf_rel;
+	while (src.len > 0 && buf.len > 0) {
+		StrPair sp = str_chop(src, '/', 0x0);
+		StrPair bp = str_chop(buf, '/', 0x0);
+		if (!str_eq(sp.head, bp.head)) {
+			break;
+		}
+		++score;
+		src = sp.tail;
+		buf = bp.tail;
+	}
+	return score;
+}

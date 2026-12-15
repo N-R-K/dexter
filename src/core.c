@@ -1,82 +1,6 @@
 // building blocks shared by every part (included by dexter.c)
 
-//// declarations
-
-typedef struct {
-	u8  *s;
-	Size len;
-} Str;
-
-#define ASSERT_VALID_STR(X) \
-	ASSERT((X).len >= 0 && ((X).s != NULL || (X).len == 0))
-
-typedef struct {
-	Str  head;
-	Str  tail;
-	bool found;
-} StrPair;
-
-typedef enum {
-	STR_NOCASE  = 1 << 0,
-	STR_REVERSE = 1 << 1,
-	STR_HEAD    = 1 << 2,  STR_START = STR_HEAD, STR_PREFIX = STR_HEAD,
-	STR_TAIL    = 1 << 3,  STR_END   = STR_TAIL, STR_SUFFIX = STR_TAIL,
-	STR_ENDEX   = 1 << 4,
-} StrFlags;
-
 #define ASSERT_STR_FLAGS(FLAGS, ALLOWED) ASSERT((((int)(FLAGS)) & ~(int)(ALLOWED)) == 0)
-
-typedef struct {
-	u8 *beg;
-	u8 *end;
-} Arena;
-
-enum { ARENA_ZERO = 0x1, ARENA_SOFTFAIL = 0x2 };
-
-// opaque: main_posix.c defines it, a test platform defines its own
-typedef struct Os Os;
-
-// complete type in sync.c, its only consumer; the seam only names it
-typedef struct Worker Worker;
-
-enum { OS_FILE = 1, OS_DIR, OS_OTHER };
-typedef enum { OS_STAT_FOLLOW = 1 << 0 } OsStatFlags;
-
-// every primitive returns its payload with an error: `err_ok` says it worked,
-// otherwise `text` holds a static, lower case clause and `code` the refusal the
-// core may act on. the payload is not meaningful on failure (os_listing keeps
-// the entries it had already pushed: ignore them). no errno escapes.
-enum { OS_ERR_NONE = 0, OS_ERR_FAIL, OS_ERR_MISSING, OS_ERR_WOULDBLOCK };
-
-typedef struct { u8 code; Str text; } OsError;
-typedef struct { iptr fd; OsError err; } OsFd;
-typedef struct { Str text; OsError err; } OsFile;
-typedef struct { i64 size; i64 mtime_ns; u8 kind; OsError err; } OsStat;
-typedef struct { Str name; u8 kind; } OsEnt;
-typedef struct { OsEnt *data; Size len, cap; OsError err; } OsListing;
-
-typedef struct { iptr fd; OsError err; } OsLock;
-typedef struct { Str out; i32 status; OsError err; } OsSpawn;
-typedef struct { iptr sym; OsError err; } OsSymbol;
-
-// `s` slices the caller's buffer; a zero length with no error is EOF
-typedef struct { Str s; OsError err; } OsRead;
-
-// an opaque backend handle for a set of directory watches; the core never
-// sees a wd, an fd, a mask or a raw backend event
-typedef struct { iptr watch; OsError err; } OsWatcher;
-typedef struct { Str path; i32 flags; } WatchEvent; // path absolute, in the drain caller's arena
-typedef struct { Size len; OsError err; } OsWatchEvents; // events filled: evs[0..len)
-
-enum {
-	WATCH_CHANGED    = 1 << 0,
-	WATCH_CREATED    = 1 << 1,
-	WATCH_DELETED    = 1 << 2,
-	WATCH_MOVED_FROM = 1 << 3,
-	WATCH_MOVED_TO   = 1 << 4,
-	WATCH_ISDIR      = 1 << 5,
-	WATCH_OVERFLOW   = 1 << 6, // path empty: events were lost, do a full refresh
-};
 
 static bool
 err_ok(OsError err)
@@ -90,133 +14,6 @@ err_fail(Str text)
 {
 	return (OsError){ .code = OS_ERR_FAIL, .text = text };
 }
-
-typedef struct {
-	u8  *buf;
-	u8  *off;
-	u8  *end;
-	Os  *os;
-	iptr fd;
-	bool err; // sticky: the first failed write turns every later one into a no-op (the session clears it per request)
-} Out;
-
-static Out out_silent(void);
-
-// what the platform knows and the core needs; shiba's shape
-typedef struct {
-	Arena mem;   // the platform's block; copy it by value for scratch
-	Arena work;  // the arena commands allocate from: == mem one-shot, a carve of it in a session
-	Arena perm;  // session only: the retained carve out of work, front kept current; empty otherwise
-	Out  *out;   // buffered stdout, recreated by each dexter_run
-	Out  *err;   // buffered stderr, recreated by each dexter_run
-	Str  *args;  // argv[1..], borrowed from the platform
-	Size  nargs;
-	Str   cwd;   // absolute, borrowed
-	i32   ncpu;  // logical processors, at least 1
-	struct { // raw environment values, borrowed
-		Str DEXTER_NTHREADS; // s == NULL when unset
-	} env;
-} AppCtx;
-
-enum { OPT_ERR_UNKNOWN = 1, OPT_ERR_TOO_MANY, OPT_ERR_NOT_ENOUGH };
-
-typedef struct {
-	Str  *args;
-	Size  nargs;
-	Str   cur;
-	Str   flag;
-	Str   arg;
-	int   err;
-	bool  flag_accepted;
-	u8    shortopt_buf[2];
-} OptCtx;
-
-// the command line as dexter_run collects it: every field stays absent
-// (`s == NULL`) until its option is seen, and a command reads these instead of
-// looking at argv again
-typedef struct {
-	Str  root; // init's optional ROOT operand
-	Str  path; // a query's optional --path PATH
-	Str  name; // the one NAME the read commands take
-	Size at_line, at_col; // --at LINE:COL, 1-based; 0 when absent
-	bool has_at;
-} Cli;
-
-typedef struct {
-	Str  *data;
-	Size  len;
-	Size  cap;
-} StrVec;
-
-// 37 chunks: 8, 16, 32, ... up to 2^40-8 elements in total; {0} is empty and
-// chunks are allocated once and never moved (see the bag helpers below)
-#define BAG(T) \
-	T *bag_chunks[37]; \
-	Size len
-
-typedef struct { BAG(Str); } StrBag;
-typedef struct { BAG(i32); } I32Bag;
-
-//// platform seam: declared here, implemented by main_posix.c or a test
-
-// running out is non-local: the platform writes one line and exits
-_Noreturn static void oom(void);
-
-//   os_read_file: the whole regular file into `a`; a file larger than the
-//     arena's free space is an error, never oom()
-//   os_listing: one level, "." and ".." skipped, names copied into `a`,
-//     filesystem order, no sorting
-//   os_stat: lstat by default; OS_STAT_FOLLOW uses stat and reports the target
-//   os_create: truncating, never follows a symlink
-//   os_mkdir: one level; an existing directory is success, anything else
-//     already at the path is an error
-//   os_write: all the bytes or an error
-//   os_spawn: execvp, no shell; stdout captured into `a`, stderr discarded
-//   os_symbol: appends the platform library extension to `lib`, loads it by
-//     bare soname (the platform search path, never a path in `lib`), and
-//     resolves `symbol` in it; the address comes back in `sym` as an `iptr`,
-//     the library is never closed, and a failure's text is copied into `a`
-// every query refreshes under the exclusive lock: contenders wait and rerun
-// freshness rather than failing busy or reading before the first update finishes
-//   os_lock: blocking exclusive flock, retrying interruptions; fd holds it
-//     until os_close
-static OsFile    os_read_file(Os *os, Arena *a, Str path);
-static OsListing os_listing(Os *os, Arena *a, Str path);
-static OsStat    os_stat(Os *os, Str path, OsStatFlags flags, Arena scratch);
-static OsFd      os_create(Os *os, Str path, Arena scratch);
-static OsError   os_write(Os *os, iptr fd, u8 *buf, Size len);
-static OsError   os_close(Os *os, iptr fd);
-static OsError   os_rename(Os *os, Str from, Str to, Arena scratch);
-static OsError   os_unlink(Os *os, Str path, Arena scratch);
-static OsError   os_mkdir(Os *os, Str path, Arena scratch);
-static OsSpawn   os_spawn(Os *os, Arena *a, Str *argv, Size nargs);
-static OsLock    os_lock(Os *os, Str path, Arena scratch);
-static OsSymbol  os_symbol(Os *os, Arena *a, Str lib, Str symbol);
-//   os_parallel: run fn(ws+i) for i in [0, n), ws+0 on the caller and the rest
-//     on new threads; a slot whose thread cannot start is skipped (the
-//     shared queue in fn still covers its share). Returns when all have
-//     ended; n == 1 runs fn(ws) on the caller alone
-static void      os_parallel(Os *os, Worker *ws, i32 n, void (*fn)(Worker *));
-//   os_read: up to `len` bytes from `fd` into `buf`, allocating nothing;
-//     interruptions retry inside, a nonblocking fd with nothing ready
-//     reports OS_ERR_WOULDBLOCK
-static OsRead    os_read(Os *os, iptr fd, u8 *buf, Size len);
-//   watches report changes to entries directly inside a watched directory
-//     (non-recursive). `os_watch_add` is idempotent, and re-adding a renamed
-//     directory updates its registry path. `os_watch_open` and
-//     `os_watch_add` allocate the backend's retained state in `a`, so it
-//     must outlive the watcher; `os_watch_drain` allocates the event paths
-//     in its `a`, so they are consumed before the caller rewinds it.
-//     `os_watch_remove` retains nothing and takes scratch by value, like
-//     `os_stat`. `os_watch_drain` is nonblocking, returns at most `max`
-//     events, and nothing pending is lost silently: excess stays pending
-//     for the next drain, and a kernel overflow surfaces as one
-//     WATCH_OVERFLOW event
-static OsWatcher    os_watch_open(Os *os, Arena *a);
-static OsError      os_watch_close(Os *os, iptr watch);
-static OsError      os_watch_add(Os *os, iptr watch, Str dir, Arena *a);
-static OsError      os_watch_remove(Os *os, iptr watch, Str dir, Arena scratch);
-static OsWatchEvents os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a);
 
 // source bytes feed i32 offsets/lines in core, so the bound is enforced
 // once here, not per platform; os_read_file already stats, kind-checks
@@ -433,6 +230,26 @@ str_index_str(Str hay, Str needle, StrFlags flags)
 	#undef CH
 }
 
+static Str
+str_trim(Str s, Str trimset, StrFlags flags)
+{
+	ASSERT_STR_FLAGS(flags, STR_HEAD | STR_TAIL);
+	ASSERT(flags != 0);
+	ASSERT_VALID_STR(s);
+	ASSERT_VALID_STR(trimset);
+	if (flags & STR_HEAD) {
+		while (s.len > 0 && str_index(trimset, s.s[0], 0x0) >= 0) {
+			s = str_shave(s, 1, STR_HEAD);
+		}
+	}
+	if (flags & STR_TAIL) {
+		while (s.len > 0 && str_index(trimset, s.s[s.len - 1], 0x0) >= 0) {
+			s = str_shave(s, 1, STR_TAIL);
+		}
+	}
+	return s;
+}
+
 //// Arena
 
 static Arena
@@ -600,8 +417,6 @@ out_strv_(Out *out, Str *sv, Size n)
 		out_str(out, sv[i]);
 	}
 }
-#define out_strv(O, ...) \
-	out_strv_((O), (Str []){ __VA_ARGS__ }, ARRLEN((Str []){ __VA_ARGS__ }))
 
 static void
 out_i64(Out *out, i64 n)
@@ -645,8 +460,6 @@ out_str_pct(Out *out, Str s)
 		}
 	}
 }
-
-typedef struct { Str text; bool ok; } PctRes;
 
 static int
 pct_hexval(u8 ch)
@@ -788,17 +601,6 @@ hex_u64(u8 out[16], u64 x)
 	return (Str){ out, 16 };
 }
 
-// parse_i64's verdict: PARSE_OK carries the value in [lo, hi]; an empty `s`
-// is PARSE_EMPTY, never 0, and a magnitude past i64 range is reported against
-// the bound it passed (positive overflow is PARSE_TOO_HIGH, negative too low)
-enum {
-	PARSE_OK = 0,
-	PARSE_EMPTY,
-	PARSE_INVALID,
-	PARSE_TOO_LOW,
-	PARSE_TOO_HIGH,
-};
-typedef struct { i64 val; int err; } I64Res;
 
 // a whole decimal i64 in `s` (one optional leading '-') within [lo, hi]
 static I64Res
@@ -858,7 +660,6 @@ parse_i64(Str s, i64 lo, i64 hi)
 // an --at LINE:COL value: both halves positive i32-bounded values; the
 // session protocol parses the same field, so this lives with the other
 // core parsers
-typedef struct { Size line, col; bool ok; } AtHit;
 
 static AtHit
 at_parse(Str s)

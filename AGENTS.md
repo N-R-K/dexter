@@ -21,16 +21,17 @@ Reviewers load it too, and flag style violations in the review.
 
 ## Code map
 
-One translation unit per binary, no internal headers: `src/dexter.c` is the
-included umbrella (base types, `#include` chain, `dexter_run`), never
-compiled alone. Start from the task, not the file name:
+One translation unit per binary, one internal header: `src/dexter.c` is the
+included umbrella (base types, `src/dexter.h` for shared types and non-core cross-module declarations,
+`#include` chain, `dexter_run`), never compiled alone. Start from the task,
+not the file name:
 
 | Task | Start here |
 | --- | --- |
-| Command, flag, usage text, dispatch | `src/dexter.c` (`dexter_run`), then `src/query.c` or `src/sync.c` |
-| `Str`, `Arena`, `Out`, vec/bag, options, byte codecs | `src/core.c` |
-| Path joins, parents, `..` resolution | `src/utils.c` (`path_*`) |
-| Index record, segment format | `src/segment.c` (`Rec`, `SEG_FORMAT`) |
+| Command, flag, usage text, dispatch | `src/dexter.c` (`dexter_run`), `src/dexter.h` (non-core cross-module declarations), then `src/query.c` or `src/sync.c` |
+| `Str`, `Arena`, `Out`, vec/bag, options, byte codecs | `src/core.c` (`str_trim`) |
+| Path joins, parents, `..` resolution | `src/utils.c` (`path_*`, `path_common_score`) |
+| Index record, segment format | `src/segment.c` (`Rec`, `SEG_FORMAT`, `segment_load`, `segment_bsearch`, `segment_name_off`, `segment_scope_str`, `segment_data_ok`) |
 | Heap sort, sorted-`StrVec` search (`strs_lower_bound`, `strs_bsearch`, `strs_sortuniq`) | `src/sort.c` (`sort`, `sort_str`) |
 | Extraction, tree-sitter boundary, grammar/language loading | `src/parse.c` (`parse_source`, `parse_init_langs`, `EXTS`/`lang_of`) |
 | Discovery, `init`, refresh-before-query, dirty refresh, locking, threads, highlight cache | `src/sync.c` (`sync_refresh`, `sync_refresh_dirty`) |
@@ -72,8 +73,10 @@ here in the same change — the fix is not done until the repeat is
 prevented. Doc-specific repeats go to [docs/AGENTS.md](docs/AGENTS.md).
 
 - Put declarations (types and prototypes) in one `declarations` block at the
-  top of a module; let every definition follow it. (nrk-style does not
-  settle this; dexter does.)
+  top of a module; let every definition follow it. Cross-module declarations
+  live in `src/dexter.h` instead (core.c's own building blocks are declared
+  in core.c, first in the chain); subsystem-local ones get no declaration.
+  (nrk-style does not settle this; dexter does.)
 - Prefer the fake platform in `tests/test.c`; reach for `posix-test.c` only
   for what only real syscalls show (kinds, `lstat`, I/O errors, listing).
 - Never memmove a buffer a just-returned `Str` slice aliases; advance an

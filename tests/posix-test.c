@@ -199,7 +199,7 @@ run_init_big(Os *os, Str cwd, i32 ncpu, Str nthreads)
 }
 
 static Size
-segment_count(Os *os, Str index, Arena scratch)
+test_segment_count(Os *os, Str index, Arena scratch)
 {
 	Str seg_dir = path_join(&scratch, index, S("seg"));
 	OsListing ls = os_listing(os, &scratch, seg_dir);
@@ -214,7 +214,7 @@ segment_count(Os *os, Str index, Arena scratch)
 }
 
 static Str
-segment_for(Os *os, Arena *a, Str index, Str rel)
+test_segment_for(Os *os, Arena *a, Str index, Str rel)
 {
 	Arena scratch = *a;
 	Str seg_dir = path_join(&scratch, index, S("seg"));
@@ -523,13 +523,13 @@ test_init(Os *os)
 	CHECK(os_stat(os, path_join(&a, index, S("highlight")), 0, a).kind == OS_FILE);
 	CHECK(os_stat(os, path_join(&a, index, S("seg")), 0, a).kind == OS_DIR);
 	CHECK(os_stat(os, path_join(&a, index, S("root")), 0, a).err.code == OS_ERR_MISSING);
-	CHECK(segment_count(os, index, a) == 2);
+	CHECK(test_segment_count(os, index, a) == 2);
 	CHECK(run_cmd(os, sub, q, ARRLEN(q)) == 0);
 	CHECK(capture_has_c(cap_out, cstr(proj)));
 	CHECK(capture_lines(cap_out) == 1);
 
 	// an existing valid local index is a no-op, even when sources changed
-	Str seg_a = segment_for(os, &a, index, S("a.c"));
+	Str seg_a = test_segment_for(os, &a, index, S("a.c"));
 	CHECK(seg_a.s != NULL);
 	OsStat before = os_stat(os, seg_a, 0, a);
 	put(a_c, S("int add(void) { return 0; }\nint after_noop;\n"));
@@ -594,7 +594,7 @@ test_init(Os *os)
 	CHECK(capture_has(cap_out, S("indexed linked_root.c")) && capture_empty(cap_err));
 	Str real_index = path_join(&a, realroot, S(".dexter"));
 	CHECK(os_stat(os, path_join(&a, real_index, S("format")), 0, a).kind == OS_FILE);
-	CHECK(segment_count(os, real_index, a) == 1);
+	CHECK(test_segment_count(os, real_index, a) == 1);
 	Str sym_root[] = { S("def"), S("symlinked_root") };
 	CHECK(run_cmd(os, rootlink, sym_root, ARRLEN(sym_root)) == 0);
 	CHECK(capture_has(cap_out, S("linked_root.c:1:")) && capture_empty(cap_err));
@@ -654,7 +654,7 @@ test_cpp(Os *os)
 	CHECK(run_init(os, proj, (Str){0}) == 0);
 	CHECK(capture_empty(cap_err));
 	CHECK(capture_has(cap_out, S("files=2 indexed=2 skipped=0 removed=0 errors=0\n")));
-	CHECK(segment_count(os, index, mem) == 2);
+	CHECK(test_segment_count(os, index, mem) == 2);
 
 	Str def_draw[] = { S("def"), S("draw") };
 	CHECK(run_cmd(os, proj, def_draw, ARRLEN(def_draw)) == 0);
@@ -714,7 +714,7 @@ test_refresh(Os *os)
 	CHECK(str_index_str(hl_file.text, S("dexterDefine OLD_MACRO"), 0x0) >= 0);
 	CHECK(str_index_str(hl_file.text, S("syn keyword "), 0x0) < 0);
 
-	Str seg_a = segment_for(os, &a, index, S("a.c"));
+	Str seg_a = test_segment_for(os, &a, index, S("a.c"));
 	CHECK(seg_a.s != NULL);
 	OsStat unchanged = os_stat(os, seg_a, 0, a);
 	CHECK(run_cmd(os, proj, def_old, ARRLEN(def_old)) == 0);
@@ -765,16 +765,16 @@ test_refresh(Os *os)
 	Str def_added[] = { S("def"), S("added_name") };
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_has(cap_out, S("b.c:1:")) && capture_empty(cap_err));
-	CHECK(segment_count(os, index, a) == 2);
+	CHECK(test_segment_count(os, index, a) == 2);
 	CHECK(unlink(cstr(a_c)) == 0);
 	CHECK(run_cmd(os, proj, def_new, ARRLEN(def_new)) == 0);
 	CHECK(capture_empty(cap_out));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_has(cap_out, S("b.c:1:")));
-	CHECK(segment_count(os, index, a) == 1);
+	CHECK(test_segment_count(os, index, a) == 1);
 
 	// malformed data, a stale per-segment format and an old global format rebuild
-	Str seg_b = segment_for(os, &a, index, S("b.c"));
+	Str seg_b = test_segment_for(os, &a, index, S("b.c"));
 	CHECK(seg_b.s != NULL);
 	put(seg_b, S("junk"));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
@@ -933,7 +933,7 @@ test_symlink_and_git(Os *os)
 	CHECK(capture_empty(cap_out));
 	CHECK(run_cmd(os, walk, real_sym, ARRLEN(real_sym)) == 0);
 	CHECK(capture_has_c(cap_out, cstr(walk)));
-	CHECK(segment_count(os, path_join(&a, walk, S(".dexter")), a) == 1);
+	CHECK(test_segment_count(os, path_join(&a, walk, S(".dexter")), a) == 1);
 
 	// git's ignore rules are part of its discovery fast path
 	make_dir(gproj);
@@ -954,7 +954,7 @@ test_symlink_and_git(Os *os)
 	Str tracked_name[] = { S("def"), S("tracked_name") };
 	CHECK(run_cmd(os, gproj, tracked_name, ARRLEN(tracked_name)) == 0);
 	CHECK(capture_empty(cap_out));
-	CHECK(segment_count(os, path_join(&a, gproj, S(".dexter")), a) == 0);
+	CHECK(test_segment_count(os, path_join(&a, gproj, S(".dexter")), a) == 0);
 
 	// git lists a tracked symlink by name (the walk never reaches it):
 	// the stat pass skips it instead of failing every query
@@ -975,7 +975,7 @@ test_symlink_and_git(Os *os)
 	CHECK(run_cmd(os, lproj, api_name, ARRLEN(api_name)) == 0);
 	CHECK(capture_has(cap_out, S("api.c:1:")));
 	CHECK(!capture_has(cap_out, S("link.c")));
-	CHECK(segment_count(os, path_join(&a, lproj, S(".dexter")), a) == 1);
+	CHECK(test_segment_count(os, path_join(&a, lproj, S(".dexter")), a) == 1);
 
 	// a broken tracked symlink is skipped the same way: lstat sees the
 	// link itself, so no follow-stat ever reports it missing
@@ -995,7 +995,7 @@ test_symlink_and_git(Os *os)
 	CHECK(run_cmd(os, bproj, broken_name, ARRLEN(broken_name)) == 0);
 	CHECK(capture_has(cap_out, S("real.c:1:")));
 	CHECK(!capture_has(cap_out, S("broken.c")));
-	CHECK(segment_count(os, path_join(&a, bproj, S(".dexter")), a) == 1);
+	CHECK(test_segment_count(os, path_join(&a, bproj, S(".dexter")), a) == 1);
 
 	// replacing an indexed file with a symlink drops its segment on the
 	// next refresh instead of erroring, and the name stops answering
@@ -1012,7 +1012,7 @@ test_symlink_and_git(Os *os)
 	Str init_r[] = { S("init"), rproj };
 	CHECK(run_cmd(os, rproj, init_r, ARRLEN(init_r)) == 0);
 	Str rindex = path_join(&a, rproj, S(".dexter"));
-	CHECK(segment_count(os, rindex, a) == 2);
+	CHECK(test_segment_count(os, rindex, a) == 2);
 	CHECK(unlink(cstr(victim)) == 0);
 	make_symlink(other, victim);
 	// a plain second init takes the already-initialized shortcut; drop
@@ -1021,7 +1021,7 @@ test_symlink_and_git(Os *os)
 	CHECK(run_cmd(os, rproj, init_r, ARRLEN(init_r)) == 0);
 	CHECK(capture_has(cap_out, S("files=2 indexed=0 skipped=2 removed=1 errors=0\n")));
 	CHECK(capture_empty(cap_err));
-	CHECK(segment_count(os, rindex, a) == 1);
+	CHECK(test_segment_count(os, rindex, a) == 1);
 	Str victim_name[] = { S("def"), S("victim_name") };
 	CHECK(run_cmd(os, rproj, victim_name, ARRLEN(victim_name)) == 0);
 	CHECK(capture_empty(cap_out));
@@ -1110,7 +1110,7 @@ test_parallel(Os *os)
 		Size last = str_index_str(cap, S("indexed f63.c\n"), 0x0);
 		CHECK(first >= 0 && last > first);
 	}
-	CHECK(segment_count(os, index, perm) == 64);
+	CHECK(test_segment_count(os, index, perm) == 64);
 
 	// a plain second init takes the already-initialized shortcut; drop the
 	// highlight file to force a refresh, which must skip everything
@@ -1157,7 +1157,7 @@ test_parallel(Os *os)
 	CHECK(run_init_big(os, proj2, 8, S("4")) == 0);
 	CHECK(capture_lines(cap_out) == 9);
 	CHECK(capture_has(cap_out, S("files=8 indexed=8 skipped=0 removed=0 errors=0\n")));
-	CHECK(segment_count(os, index2, perm) == 8);
+	CHECK(test_segment_count(os, index2, perm) == 8);
 }
 
 static void

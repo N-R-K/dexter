@@ -19,9 +19,21 @@ the *why* behind this *what* — are in [PLAN.md](PLAN.md).
 
 ## Unity build
 
-One translation unit per binary, no internal headers, every internal symbol
-`static`. `src/dexter.c` is the umbrella — base types, the `#include` chain and
-`dexter_run` — and is included, never compiled alone. `src/main_posix.c`
+One translation unit per binary, every internal symbol `static`.
+`src/dexter.h` holds shared types/constants and the prototypes for
+everything not defined in `core.c`, grouped by defining file (core.c's
+building blocks need no declaration there: core.c is first in the chain,
+so its definitions precede every use; subsystem-local symbols get no
+declaration anywhere: define-before-use in their own file); it is
+included exactly once by `src/dexter.c` after the prelude, so it carries no
+include guard — the include-once invariant is stated in its top comment, and
+a second inclusion would fail loudly with redefinitions. It names no
+tree-sitter types: `Grammar` is opaque there, and only `parse.c` casts it to
+the real language type at its two `ts_parser_set_language` sites. One
+internal header is a deliberate deviation from the usual no-internal-headers
+unity layout, for this umbrella only. `src/dexter.c` is the umbrella — base
+types, `dexter.h`, the `#include` chain and `dexter_run` — and is included,
+never compiled alone. `src/main_posix.c`
 includes it and `watcher_inotify.c` (the inotify backend); `tests/test.c`
 includes it plus its own fake `os_*` and
 `tests/harness.c`; `tests/posix-test.c` includes `main_posix.c` under
