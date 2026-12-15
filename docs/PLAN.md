@@ -426,9 +426,11 @@ Arena lifetimes are the central refactor. The startup mapping is carved
 once: `perm` (128 MiB when at least 512 MiB remains, else a quarter)
 holds everything retained — the session struct, the sorted file table
 and stats, the grammar table, the input buffer, the watch backend's
-state — at roughly 2 MiB per 10k files; `work` is the remainder and is
-rewound per request. The ranges are disjoint and asserted so, which is
-what makes the two streams safe: allocations through a copied arena
+state — at roughly 2 MiB per 10k files; the `SegsStore` front-cache pool
+(64 MiB under the same threshold, else an eighth) sits between `perm` and
+`work`; `work` is the remainder and is rewound per request. The three
+ranges are disjoint, and the refresh asserts `perm` against `work`, which
+is what makes the streams safe: allocations through a copied arena
 that shares a front with a live stream overwrite it (two such bugs were
 caught by tests while building this: a snapshot arena allocated through
 after its owner moved on, and a reader that memmoved under its own
@@ -453,10 +455,14 @@ files in it; a file created in such a directory during startup, after
 discovery, likewise waits for the next full refresh (the initial
 refresh reuses the watch-registration snapshot);
 edits arriving over filesystems without local events (a remote NFS
-mount) can be missed until `refresh` or an overflow; segments are read
-from disk per query (no RAM segment cache yet) and `highlight` is
-regenerated whole after any change, an O(all segments) cost accepted
-for v1. The Vim client in `editors/vim/` drives the session (see
+mount) can be missed until `refresh` or an overflow; segment front matter is
+cached in the session pool across queries (records are read whole-file
+when a cached front contains the name; a cached front is not revalidated
+between queries, so a segment that fails `segment_head` is never cached
+and damage under an already-cached front surfaces on a records reload,
+which evicts the front so later probes re-read) and `highlight` is
+regenerated whole after any change, an O(all segments) cost accepted for
+v1. The Vim client in `editors/vim/` drives the session (see
 [vim-plugin.md](vim-plugin.md)).
 
 ## Open questions

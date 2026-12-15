@@ -81,7 +81,7 @@ enum { LOOKUP_CLI = 0, LOOKUP_TSV };
 // which records a query answers: one bit per parse attribute
 enum { Q_ALL = 0xFF, Q_DEF = 1 << PA_DEF, Q_CALL = 1 << PA_CALL };
 static int lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli,
-                           u8 attr_mask, int mode, Arena scratch);
+                           u8 attr_mask, int mode, SegsStore *store, Arena scratch);
 static OsLock  sync_lock_file(Os *os, Str index, Out *err, Arena scratch);
 static OsLock  sync_lock_index(Os *os, Str index, Out *err, Arena scratch);
 static OsError sync_unlink_seg(Os *os, Str seg_path, Arena scratch);

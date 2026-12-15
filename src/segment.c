@@ -49,14 +49,39 @@ typedef struct {
 	i64  mtime_ns;
 	u64  src_hash;
 	u64  path_hash;
+	Size front_len;
 } SegHead;
+
+// session-owned front-matter cache: an append-only pool of entries
+// {filename, front bytes, head}, newest first; {0} (rewind.beg NULL) caches
+// nothing. records are never stored — a hit reloads them whole-file. a
+// full pool flushes every entry; a front larger than the pool never caches
+typedef struct SegEntry {
+	struct SegEntry *next;
+	Str      name;
+	Str      front;
+	SegHead  head;
+	bool     valid;
+} SegEntry;
+
+typedef struct {
+	Arena     pool;
+	Arena     rewind; // the empty pool, assigned back on flush; never allocated through
+	SegEntry *ents;
+} SegsStore;
+
+enum { SEGS_WANT_RECS = 0x1 };
 
 // a segment's place in a `def` walk: `idx` indexes the listing, `score`
 // counts the path components it shares with the buffer file; sorted by
 // score descending, `idx` ascending on ties, so ties keep listing order
 typedef struct { Size idx; Size score; } SegOrder;
 
-static void sort_rec(RecBag *v); // defined in sort.c
+static void      sort_rec(RecBag *v); // defined in sort.c
+static SegEntry *segs_lookup(SegsStore *store, Str name);
+static void      segs_invalidate(SegsStore *store, Str name);
+static void      segs_clear(SegsStore *store);
+static void      segs_insert(SegsStore *store, Str name, Str front, SegHead head);
 
 //// segment
 
@@ -198,7 +223,71 @@ segment_head(Str bytes)
 	ret.mtime_ns = mtime_ns;
 	ret.src_hash = src_hash;
 	ret.path_hash = path_hash;
+	ret.front_len = bytes.len - left;
 	return ret;
+}
+
+static SegEntry *
+segs_lookup(SegsStore *store, Str name)
+{
+	for (SegEntry *e = store->ents; e != NULL; e = e->next) {
+		if (e->valid && str_eq(e->name, name)) {
+			return e;
+		}
+	}
+	return NULL;
+}
+
+static void
+segs_invalidate(SegsStore *store, Str name)
+{
+	for (SegEntry *e = store->ents; e != NULL; e = e->next) {
+		if (str_eq(e->name, name)) {
+			e->valid = false;
+		}
+	}
+}
+
+static void
+segs_clear(SegsStore *store)
+{
+	store->pool = store->rewind;
+	store->ents = NULL;
+}
+
+static void
+segs_insert(SegsStore *store, Str name, Str front, SegHead head)
+{
+	if (store->rewind.beg == NULL) {
+		return; // no pool: caching is off (the CLI's NULL-store case)
+	}
+	Size cache_cap = store->rewind.end - store->rewind.beg;
+	Size cache_three_quarters = cache_cap/4 * 3;
+	if (front.len > cache_three_quarters) {
+		return; // oversized: never cached, and never flushes the pool
+	}
+	ASSERT(front.len > 0 && name.len > 0);
+
+	Str pfront = str_dup_soft(&store->pool, front);
+	Str namecopy = str_dup_soft(&store->pool, name);
+	SegEntry *e = arena_item_soft(&store->pool, SegEntry);
+	if (pfront.s == NULL || namecopy.s == NULL || e == NULL) {
+		segs_clear(store);
+		pfront = str_dup(&store->pool, front);
+		namecopy = str_dup(&store->pool, name);
+		e = arena_item(&store->pool, SegEntry);
+	}
+	e->front = pfront;
+	e->name = namecopy;
+	e->valid = true;
+	// head.path is the one field slicing the caller's buffer: re-aim it at
+	// the pool copy (a front-only slice cannot re-parse: segment_head
+	// bounds rec_count against the record bytes a front does not hold)
+	ASSERT(head.ok && head.front_len == front.len);
+	e->head = head;
+	e->head.path = (Str){ pfront.s + SEG_HEADER_LEN, head.path.len };
+	e->next = store->ents;
+	store->ents = e;
 }
 
 static Str

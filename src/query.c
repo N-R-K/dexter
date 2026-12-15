@@ -26,13 +26,23 @@ typedef struct { bool use; bool only_buf; Str scope; Str buf_rel; } AtRes;
 typedef struct { i32 off; bool ok; } OffHit;
 typedef struct { Str text; bool ok; } ScopeHit;
 
+// one segment load: `recs.s == NULL` when records weren't loaded,
+// non-NULL (len 0 allowed) when they were
+typedef struct {
+	Str     front; // NULL when !ok
+	SegHead head;
+	Str     recs;  // NULL when not loaded; non-NULL (possibly len 0) when loaded
+	bool    ok;
+} SegLoad;
+
 static LineVec src_line_map(Arena *a, Str src);
 static Str     src_line(Str src, LineVec lines, Size line);
-static NameHit seg_bsearch(Str seg, SegHead h, Str name);
-static bool    query_seg(Os *os, Str root, Out *out, Str seg,
+static NameHit seg_bsearch(Str front, SegHead h, Str name);
+static SegLoad segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags);
+static bool    query_seg(Os *os, Str root, Out *out, Str front, SegHead head, Str recs,
                          Str query, u8 attr_mask, AtRes at, int mode, Arena scratch);
 static AtRes   resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli,
-                          OsListing ls, Arena *a, u8 attr_mask);
+                          OsListing ls, SegsStore *store, Arena *a, u8 attr_mask);
 static Size    seg_tree_score(Str src_rel, Str buf_rel);
 static QueryReady query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli);
 static int     cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask);
@@ -73,10 +83,10 @@ src_line(Str src, LineVec lines, Size line)
 // built for it. the seg dir is user-writable, so the table is untrusted: every
 // offset is bounded by the blob and a name with no NUL in the blob is damage.
 static NameHit
-seg_bsearch(Str seg, SegHead h, Str name)
+seg_bsearch(Str front, SegHead h, Str name)
 {
 	NameHit ret = { .idx = -1 };
-	const u8 *blob = seg.s + SEG_HEADER_LEN + h.path.len;
+	const u8 *blob = front.s + SEG_HEADER_LEN + h.path.len;
 	const u8 *table = blob + h.names_bytes;
 	Size lo = 0;
 	Size hi = CAST(Size, h.name_count);
@@ -110,10 +120,10 @@ seg_bsearch(Str seg, SegHead h, Str name)
 // the blob offset of `name` in this segment's table, -1 when absent; `ok` is
 // false when the table itself is damaged
 static OffHit
-seg_name_off(Str seg, SegHead h, Str name)
+seg_name_off(Str front, SegHead h, Str name)
 {
 	OffHit ret = { .off = -1, .ok = true };
-	NameHit hit = seg_bsearch(seg, h, name);
+	NameHit hit = seg_bsearch(front, h, name);
 	if (!hit.ok) {
 		ret.ok = false;
 		return ret;
@@ -121,7 +131,7 @@ seg_name_off(Str seg, SegHead h, Str name)
 	if (hit.idx < 0) {
 		return ret;
 	}
-	const u8 *table = seg.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
+	const u8 *table = front.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
 	ret.off = load_i32le(table + CAST(Size, hit.idx) * SIZEOF(i32));
 	return ret;
 }
@@ -129,7 +139,7 @@ seg_name_off(Str seg, SegHead h, Str name)
 // the scope text at a record's scope offset in this segment (-1 is empty),
 // bounded by the blob like a name; `ok` is false when the offset is damage
 static ScopeHit
-seg_scope_str(Str seg, SegHead h, i32 off)
+seg_scope_str(Str front, SegHead h, i32 off)
 {
 	ScopeHit ret = { .ok = true };
 	if (off == -1) {
@@ -139,7 +149,7 @@ seg_scope_str(Str seg, SegHead h, i32 off)
 		ret.ok = false;
 		return ret;
 	}
-	const u8 *blob = seg.s + SEG_HEADER_LEN + h.path.len;
+	const u8 *blob = front.s + SEG_HEADER_LEN + h.path.len;
 	Str rest = { (u8 *)blob + off, CAST(Size, h.names_bytes - off) };
 	Size end = str_index(rest, 0x0, 0x0);
 	if (end < 0) {
@@ -150,20 +160,54 @@ seg_scope_str(Str seg, SegHead h, i32 off)
 	return ret;
 }
 
+static SegLoad
+segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags)
+{
+	SegLoad ret = {0};
+	Str name = str_chop(seg_path, '/', STR_REVERSE).tail;
+	SegEntry *entry = store ? segs_lookup(store, name) : NULL;
+	if (entry && !(flags & SEGS_WANT_RECS)) {
+		ret.front = entry->front;
+		ret.head = entry->head;
+		ret.ok = true;
+		return ret; // cache hit: recs.s stays NULL, no disk read
+	}
+	bool had = entry != NULL;
+	OsFile seg = os_read_file(os, a, seg_path);
+	if (!err_ok(seg.err)) {
+		if (had) {
+			segs_invalidate(store, name); // a failed reload evicts the stale front
+		}
+		return ret;
+	}
+	SegHead h = segment_head(seg.text);
+	if (!h.ok) {
+		if (had) {
+			segs_invalidate(store, name);
+		}
+		return ret;
+	}
+	ret.front = str_grab(seg.text, h.front_len, STR_HEAD);
+	ret.recs = str_shave(seg.text, h.front_len, STR_HEAD);
+	ret.head = h;
+	ret.ok = true;
+	if (store && !had) {
+		segs_insert(store, name, ret.front, ret.head);
+	}
+	return ret;
+}
+
 // true when the segment could be used and the answer is complete; false on
 // stale format or damage that leaves the answer incomplete
 static bool
-query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at, int mode, Arena scratch)
+query_seg(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str query, u8 attr_mask, AtRes at, int mode, Arena scratch)
 {
-	SegHead h = segment_head(seg);
-	if (!h.ok) {
-		return false;
-	}
-	if (at.only_buf && !str_eq(h.path, at.buf_rel)) {
+	ASSERT(head.ok && recs.s != NULL);
+	if (at.only_buf && !str_eq(head.path, at.buf_rel)) {
 		return true; // a resolved local lives in the cursor's own segment
 	}
-	Size nrecs = CAST(Size, h.rec_count);
-	OffHit hit = seg_name_off(seg, h, query);
+	Size nrecs = CAST(Size, head.rec_count);
+	OffHit hit = seg_name_off(front, head, query);
 	if (!hit.ok) {
 		return false;
 	}
@@ -171,10 +215,8 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 	if (want < 0) {
 		return true;
 	}
-	const u8 *table = seg.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
-	const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
 
-	Str abs = path_join(&scratch, root, h.path);
+	Str abs = path_join(&scratch, root, head.path);
 	// session hits carry no source text, so the source file is never read
 	OsFile src = {0};
 	LineVec lines = {0};
@@ -185,7 +227,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 		}
 	}
 	for (Size i = 0; i < nrecs; ++i) {
-		const u8 *rec = recs + i * SEG_REC_LEN;
+		const u8 *rec = recs.s + i * SEG_REC_LEN;
 		if (load_i32le(rec) != want) {
 			continue;
 		}
@@ -197,7 +239,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 			continue;
 		}
 		if (at.use) {
-			ScopeHit sh = seg_scope_str(seg, h, load_i32le(rec + 4));
+			ScopeHit sh = seg_scope_str(front, head, load_i32le(rec + 4));
 			if (!sh.ok) {
 				return false;
 			}
@@ -239,7 +281,7 @@ query_seg(Os *os, Str root, Out *out, Str seg, Str query, u8 attr_mask, AtRes at
 // same-named local must not claim it. a miss anywhere leaves `use` false,
 // which is today's name-only answer
 static AtRes
-resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, Arena *a, u8 attr_mask)
+resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *store, Arena *a, u8 attr_mask)
 {
 	AtRes ret = {0};
 	Str cursor_scope = {0};
@@ -248,22 +290,26 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, Arena *a, u8
 		// read into `*a` itself: the scope dup below then allocates past the
 		// segment instead of over its start
 		Str seg_path = segment_path(a, seg_dir, buf_rel);
-		OsFile seg = os_read_file(os, a, seg_path);
-		if (!err_ok(seg.err)) {
+		SegLoad p = segment_load(store, os, a, seg_path, 0x0);
+		if (!p.ok || !str_eq(p.head.path, buf_rel)) {
 			return ret;
 		}
-		SegHead h = segment_head(seg.text);
-		if (!h.ok || !str_eq(h.path, buf_rel)) {
-			return ret;
-		}
-		OffHit hit = seg_name_off(seg.text, h, cli.name);
+		OffHit hit = seg_name_off(p.front, p.head, cli.name);
 		if (!hit.ok || hit.off < 0) {
 			return ret;
 		}
-		const u8 *table = seg.text.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
-		const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
-		for (Size i = 0; i < CAST(Size, h.rec_count); ++i) {
-			const u8 *rec = recs + i * SEG_REC_LEN;
+		SegLoad l = p.recs.s != NULL ? p : segment_load(store, os, a, seg_path, SEGS_WANT_RECS);
+		if (!l.ok) {
+			return ret;
+		}
+		if (p.recs.s == NULL) {
+			hit = seg_name_off(l.front, l.head, cli.name);
+			if (!hit.ok || hit.off < 0) {
+				return ret;
+			}
+		}
+		for (Size i = 0; i < CAST(Size, l.head.rec_count); ++i) {
+			const u8 *rec = l.recs.s + i * SEG_REC_LEN;
 			if (load_i32le(rec) != hit.off) {
 				continue;
 			}
@@ -275,7 +321,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, Arena *a, u8
 				if (rec[14] == PK_FIELD && rec[15] != PA_DEF) {
 					return ret; // a field use: name-wide, as today
 				}
-				ScopeHit sh = seg_scope_str(seg.text, h, load_i32le(rec + 4));
+				ScopeHit sh = seg_scope_str(l.front, l.head, load_i32le(rec + 4));
 				if (!sh.ok) {
 					return ret;
 				}
@@ -296,28 +342,32 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, Arena *a, u8
 			continue;
 		}
 		Str seg_path = path_join(&scratch, seg_dir, ls.data[i].name);
-		OsFile seg = os_read_file(os, &scratch, seg_path);
-		if (!err_ok(seg.err)) {
+		SegLoad p = segment_load(store, os, &scratch, seg_path, 0x0);
+		if (!p.ok) {
 			continue;
 		}
-		SegHead h = segment_head(seg.text);
-		if (!h.ok) {
-			continue;
-		}
-		bool in_buf = str_eq(h.path, buf_rel);
-		OffHit hit = seg_name_off(seg.text, h, cli.name);
+		bool in_buf = str_eq(p.head.path, buf_rel);
+		OffHit hit = seg_name_off(p.front, p.head, cli.name);
 		if (!hit.ok || hit.off < 0) {
 			continue;
 		}
-		const u8 *table = seg.text.s + SEG_HEADER_LEN + h.path.len + h.names_bytes;
-		const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
-		for (Size j = 0; j < CAST(Size, h.rec_count); ++j) {
-			const u8 *rec = recs + j * SEG_REC_LEN;
+		SegLoad l = p.recs.s != NULL ? p : segment_load(store, os, &scratch, seg_path, SEGS_WANT_RECS);
+		if (!l.ok) {
+			continue;
+		}
+		if (p.recs.s == NULL) {
+			hit = seg_name_off(l.front, l.head, cli.name);
+			if (!hit.ok || hit.off < 0) {
+				continue;
+			}
+		}
+		for (Size j = 0; j < CAST(Size, l.head.rec_count); ++j) {
+			const u8 *rec = l.recs.s + j * SEG_REC_LEN;
 			if (load_i32le(rec) != hit.off || rec[15] != PA_DEF) {
 				continue;
 			}
 			i32 soff = load_i32le(rec + 4);
-			ScopeHit sh = seg_scope_str(seg.text, h, soff);
+			ScopeHit sh = seg_scope_str(l.front, l.head, soff);
 			if (!sh.ok) {
 				continue;
 			}
@@ -408,7 +458,7 @@ query_prepare(Os *os, Arena *a, AppCtx *ctx, Cli cli)
 // ran but met damage (the CLI's "index changed while querying"). the
 // scan allocates in a working copy of the caller's `scratch` stream
 static int
-lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask, int mode, Arena scratch)
+lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask, int mode, SegsStore *store, Arena scratch)
 {
 	Arena scan = scratch;
 	Out *out = ctx->out;
@@ -436,7 +486,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 			}
 		}
 		if (cli.has_at && attr_mask != Q_CALL && have_rel && cli.path.s != NULL) {
-			at = resolve_at(os, seg_dir, buf_rel, cli, ls, &scan, attr_mask);
+			at = resolve_at(os, seg_dir, buf_rel, cli, ls, store, &scan, attr_mask);
 		}
 	}
 	bool valid = true;
@@ -456,15 +506,10 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 					continue;
 				}
 				Str seg_path = path_join(&tmp, seg_dir, ls.data[i].name);
-				OsFile seg = os_read_file(os, &tmp, seg_path);
+				SegLoad p = segment_load(store, os, &tmp, seg_path, 0x0);
 				Size score = 0;
-				if (err_ok(seg.err)) {
-					SegHead h = segment_head(seg.text);
-					if (h.ok) {
-						score = seg_tree_score(h.path, buf_rel);
-					} else {
-						valid = false;
-					}
+				if (p.ok) {
+					score = seg_tree_score(p.head.path, buf_rel);
 				} else {
 					valid = false;
 				}
@@ -477,12 +522,28 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				Size i = order[k].idx;
 				Arena tmp = scan;
 				Str seg_path = path_join(&tmp, seg_dir, ls.data[i].name);
-				OsFile seg = os_read_file(os, &tmp, seg_path);
-				if (!err_ok(seg.err)) {
+				SegLoad p = segment_load(store, os, &tmp, seg_path, 0x0);
+				if (!p.ok) {
 					valid = false;
 					continue;
 				}
-				valid &= query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
+				if (at.only_buf && !str_eq(p.head.path, at.buf_rel)) {
+					continue;
+				}
+				OffHit hit = seg_name_off(p.front, p.head, cli.name);
+				if (!hit.ok) {
+					valid = false;
+					continue;
+				}
+				if (hit.off < 0) {
+					continue;
+				}
+				SegLoad l = p.recs.s != NULL ? p : segment_load(store, os, &tmp, seg_path, SEGS_WANT_RECS);
+				if (!l.ok) {
+					valid = false;
+					continue;
+				}
+				valid &= query_seg(os, root, out, l.front, l.head, l.recs, cli.name, attr_mask, at, mode, tmp);
 			}
 		}
 	} else {
@@ -492,12 +553,28 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				continue;
 			}
 			Str seg_path = path_join(&tmp, seg_dir, ls.data[i].name);
-			OsFile seg = os_read_file(os, &tmp, seg_path);
-			if (!err_ok(seg.err)) {
+			SegLoad p = segment_load(store, os, &tmp, seg_path, 0x0);
+			if (!p.ok) {
 				valid = false;
 				continue;
 			}
-			valid &= query_seg(os, root, out, seg.text, cli.name, attr_mask, at, mode, tmp);
+			if (at.only_buf && !str_eq(p.head.path, at.buf_rel)) {
+				continue;
+			}
+			OffHit hit = seg_name_off(p.front, p.head, cli.name);
+			if (!hit.ok) {
+				valid = false;
+				continue;
+			}
+			if (hit.off < 0) {
+				continue;
+			}
+			SegLoad l = p.recs.s != NULL ? p : segment_load(store, os, &tmp, seg_path, SEGS_WANT_RECS);
+			if (!l.ok) {
+				valid = false;
+				continue;
+			}
+			valid &= query_seg(os, root, out, l.front, l.head, l.recs, cli.name, attr_mask, at, mode, tmp);
 		}
 	}
 	out_flush(out);
@@ -517,7 +594,7 @@ cmd_lookup(Os *os, AppCtx *ctx, Cli cli, u8 attr_mask)
 		return 1;
 	}
 	int status = lookup_prepared(os, ctx, ready.root, ready.index, cli,
-	                             attr_mask, LOOKUP_CLI, a);
+	                             attr_mask, LOOKUP_CLI, NULL, a);
 	Out *err = ctx->err;
 	if (status == 2) {
 		out_str(err, S("dexter: index changed while querying\n"));

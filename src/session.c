@@ -21,6 +21,7 @@ typedef struct {
 	Size       in_len;
 	bool       in_eof;
 	FileTable  tab;
+	SegsStore  segs;
 } Session;
 
 typedef struct {
@@ -243,6 +244,13 @@ session_drain_classify(Session *s, Os *os, AppCtx *ctx, Arena *req)
 static bool
 session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del, Arena *req)
 {
+	// evict only the changed files' fronts; the names alias `req`, compared now
+	for (Size i = 0; i < dirty->len; ++i) {
+		segs_invalidate(&s->segs, segment_name(req, dirty->data[i]));
+	}
+	for (Size i = 0; i < del->len; ++i) {
+		segs_invalidate(&s->segs, segment_name(req, del->data[i]));
+	}
 	Out *err = ctx->err;
 	Arena lc = *req;
 	OsLock lock = sync_lock_index(os, s->index, err, lc);
@@ -258,6 +266,7 @@ session_locked_dirty(Session *s, Os *os, AppCtx *ctx, StrVec *dirty, StrVec *del
 static int
 session_full_refresh(Session *s, Os *os, AppCtx *ctx, DiscoverIn pre, Arena scratch)
 {
+	segs_clear(&s->segs);
 	Out log = out_silent();
 	return sync_update_disc(os, ctx, s->root, s->index, &log, ctx->err, &s->perm, &s->tab, pre, scratch);
 }
@@ -456,10 +465,12 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	// the ranges are disjoint, so a perm allocation can never alias
 	// work scratch (the stomping case for two same-front streams)
 	Size remaining = a.end - a.beg;
-	Size permcap = remaining >= (Size)(512 << 20) ? (Size)(128 << 20) : remaining / 4;
+	Size permcap = remaining >= (512 << 20) ? (128 << 20) : remaining / 4;
 	Arena perm = arena_create(a.beg, permcap);
 	ctx->perm = perm;
-	ctx->work = arena_create(perm.end, a.end - perm.end);
+	Size poolcap = remaining >= (512 << 20) ? (64 << 20) : remaining / 8;
+	Arena pool = arena_create(perm.end, poolcap);
+	ctx->work = arena_create(pool.end, a.end - pool.end);
 
 	// s->perm is the one perm stream from here on: the local `perm`
 	// value must never allocate again, or two fronts over one range
@@ -467,6 +478,8 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 	Session *s = arena_item(&perm, Session);
 	*s = (Session){0};
 	s->perm = perm;
+	s->segs.pool = pool;
+	s->segs.rewind = pool;
 	s->root = str_dup(&s->perm, root_path);
 	s->index = str_dup(&s->perm, index);
 	s->seg_dir = path_join(&s->perm, s->index, S("seg"));
@@ -615,7 +628,7 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 		} else if (refresh != 0) {
 			session_reply_error(out, S("refresh failed"));
 		} else {
-			int status = lookup_prepared(os, ctx, s->root, s->index, qcli, mask, LOOKUP_TSV, req);
+			int status = lookup_prepared(os, ctx, s->root, s->index, qcli, mask, LOOKUP_TSV, &s->segs, req);
 			if (status == 0) {
 				out_str(out, S(".\tok\n"));
 			} else if (status == 2) {

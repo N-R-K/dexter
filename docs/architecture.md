@@ -54,13 +54,18 @@ core either.
 | Field | Meaning |
 | --- | --- |
 | `mem` | the platform's arena over one 1.5 GiB anonymous mapping; copy it by value for scratch |
-| `work` | the arena commands allocate from: `== mem` for one-shot commands (set by `dexter_run`); in a session, what remains after the `perm` carve, rewound per request |
-| `perm` | session only: the retained carve (128 MiB of an arena with ≥ 512 MiB left, else a quarter), front kept current in the context; disjoint from `work`, so neither stream can overwrite the other |
+| `work` | the arena commands allocate from: `== mem` for one-shot commands (set by `dexter_run`); in a session, the remainder after the `perm` and pool carves, rewound per request |
+| `perm` | session only: the retained carve (128 MiB of an arena with ≥ 512 MiB left, else a quarter), front kept current in the context; disjoint from the pool and `work`, so neither stream can overwrite the other |
 | `out`, `err` | buffered stdout/stderr, allocated from `mem` and recreated by each `dexter_run` |
 | `args` | `argv[1..]`, borrowed from the platform |
 | `cwd` | absolute path, borrowed; `s == NULL` if `getcwd` failed |
 | `ncpu` | logical processors, at least 1 |
 | `env` | raw environment values, borrowed; `env.DEXTER_NTHREADS` has `s == NULL` when unset |
+
+A session carves the mapping into three disjoint ranges: `perm`, then the
+`SegsStore` front-cache pool (64 MiB of an arena with ≥ 512 MiB left, else
+an eighth), then `work`; the pool's `Arena` and rewind point live in
+`Session.segs`.
 
 One environment value is read: `DEXTER_NTHREADS`, handed raw in `ctx.env`
 and parsed by `sync.c` (unset/garbage/≤ 0 means `ncpu`; see PLAN.md). The CLI
@@ -144,7 +149,7 @@ as its target does.
 | Thing | Lands in |
 | --- | --- |
 | `os_open`/`os_pread` (partial segment reads) | later; the queries read whole segments with `os_read_file` for now (`os_read` exists since the session, for its stdin) |
-| RAM segment cache; incremental highlight regeneration | later; the session reads segments from disk per query and regenerates `highlight` whole after a change — see PLAN.md |
+| incremental highlight regeneration | later; segment fronts are cached in-session (records read whole-file when a cached front contains the name) and `highlight` regenerates whole after a change — see PLAN.md |
 | kqueue/IOCP watch backends | later; the five watch primitives are backend-neutral, so each is one more `main_<platform>.c` |
 | `os_exit` (a fatal path that must flush first) | with that path |
 | `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see PLAN.md |
@@ -164,7 +169,7 @@ Counts are printed only when something failed.
 
 | Suite | Covers |
 | --- | --- |
-| `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the percent codec, the usage text and the C extraction, plus the session loop (protocol framing, dirty refresh at O(changed) stats, retained-arena stability) over a fake platform with scripted stdin and watch events |
+| `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the percent codec, the usage text and the C extraction, plus the session loop (protocol framing, dirty refresh at O(changed) stats, retained-arena stability, the segment-front cache and its invalidation) over a fake platform with scripted stdin and watch events |
 | `tests/posix-test.c` | the real seam in a Makefile-created temporary directory passed as `argv[1]` and removed by the Makefile whatever the binary's exit (including `os_read` and the watch primitives), plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight`, the blocking `lock` wait, and a forked `session` answered across a live source edit, so `make -j test` is safe |
 
 The Vim smoke suite (`vim-test`, part of `test`) and the manual `etc/vim.sh`

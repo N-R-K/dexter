@@ -88,6 +88,9 @@ prevented. Doc-specific repeats go to [docs/AGENTS.md](docs/AGENTS.md).
 - Discovery paths disagree on kinds (git lists links, walk doesn't); absorb
   that at the `lstat` stat gate: a non-regular source is `OUT_SKIPPED`,
   never an error that bricks queries.
+- `segment_head` bounds `rec_count` against the record bytes, so parse it on
+  the whole segment, never a front-only slice; to cache a head, carry it and
+  re-slice `head.path` into the cached front bytes.
 - Load the `git-commit` skill before writing any commit message.
 
 ## Keeping the docs true

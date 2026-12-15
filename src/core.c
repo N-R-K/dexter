@@ -481,12 +481,29 @@ arena_rewind(Arena *a, u8 *p)
 #define arena_item(A, T)      ((T *)arena_alloc((A), 1, SIZEOF(T), (Size)_Alignof(T), ARENA_ZERO))
 #define arena_array(A, T, N)  ((T *)arena_alloc((A), (N), SIZEOF(T), (Size)_Alignof(T), 0))
 #define arena_array_zero(A, T, N) ((T *)arena_alloc((A), (N), SIZEOF(T), (Size)_Alignof(T), ARENA_ZERO))
+#define arena_item_soft(A, T) ((T *)arena_alloc((A), 1, SIZEOF(T), (Size)_Alignof(T), ARENA_ZERO | ARENA_SOFTFAIL))
+#define arena_array_soft(A, T, N) ((T *)arena_alloc((A), (N), SIZEOF(T), (Size)_Alignof(T), ARENA_SOFTFAIL))
 
 static Str
 str_dup(Arena *a, Str s)
 {
 	ASSERT_VALID_STR(s);
 	Str ret = { arena_array(a, u8, s.len), s.len };
+	for (Size i = 0; i < s.len; ++i) {
+		ret.s[i] = s.s[i];
+	}
+	return ret;
+}
+
+// str_dup that reports failure as {NULL, 0} instead of taking the oom path
+static Str
+str_dup_soft(Arena *a, Str s)
+{
+	ASSERT_VALID_STR(s);
+	Str ret = { arena_array_soft(a, u8, s.len), s.len };
+	if (ret.s == NULL) {
+		return (Str){0};
+	}
 	for (Size i = 0; i < s.len; ++i) {
 		ret.s[i] = s.s[i];
 	}

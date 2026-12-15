@@ -16,6 +16,7 @@ typedef struct {
 	Str  text;
 	u8   kind;
 	bool fail_read; // os_read_file fails for this entry: worker-error injection
+	Size reads;     // os_read_file calls that found this entry; nothing resets it
 	i64  mtime_ns;  // 0 reads as the fake's default stat time (12345)
 	char pathbuf[256]; // stable storage for materialized paths
 } FakeEnt;
@@ -48,7 +49,7 @@ struct Os {
 	bool       watch_fail;
 	Size       lock_calls;
 	Size       fail_lock_at; // the lock call that fails (counted from 1); 0 = never
-	bool       hold_watch;   // the next os_watch_drain returns empty once, events stay queued
+	Size       hold_watch;   // that many os_watch_drain calls return empty first, events stay queued
 	Str        spawn_out; // canned os_spawn stdout; absent (`s == NULL`) fails the spawn
 	FakeEnt    ents[64];
 	Size       nents;
@@ -133,6 +134,7 @@ os_read_file(Os *os, Arena *a, Str path)
 	if (e == NULL) {
 		return (OsFile){ .err = { OS_ERR_MISSING, S("no such file or directory") } };
 	}
+	e->reads++;
 	if (e->kind != OS_FILE) {
 		return (OsFile){ .err = err_fail(S("not a regular file")) };
 	}
@@ -412,7 +414,7 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 		return ret;
 	}
 	if (os->hold_watch) {
-		os->hold_watch = false;
+		os->hold_watch--;
 		return ret;
 	}
 	Size n = os->qlen < max ? os->qlen : max;
@@ -1856,7 +1858,7 @@ test_session_lock_fail(Arena scratch)
 	FakeEnt *a_ent = fake_find(&os, S("/p/a.c"));
 	CHECK(a_ent != NULL);
 	a_ent->text = S("int beta; \n"); // same size and stat: startup skips it
-	os.hold_watch = true;
+	os.hold_watch = 1;
 	os.fail_lock_at = os.lock_calls + 2;
 	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
 	fake_feed(&os, S("def\tbeta\t\t\n"));
@@ -1870,6 +1872,350 @@ test_session_lock_fail(Arena scratch)
 	fake_feed(&os, S("def\tbeta\t\t\n"));
 	CHECK(session_run_feed(&os, scratch) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+}
+
+static FakeEnt *
+fake_seg_ent(Os *os, Arena scratch, Str rel)
+{
+	Arena tmp = scratch;
+	Str path = segment_path(&tmp, S("/p/.dexter/seg"), rel);
+	return fake_find(os, path);
+}
+
+// two identical absent-name queries in one session: startup reads each
+// segment twice (the layout check, then the full refresh's sync_current
+// gate), the first query probes each once and caches its front, the second
+// is served from the pool with no read — the same delta as one query alone
+static void
+test_session_segs_miss_hit(Arena scratch)
+{
+	Arena gen = scratch;
+	Arena *a = &gen;
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	FakeEnt *sa = fake_seg_ent(&os, *a, S("a.c"));
+	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
+	CHECK(sa != NULL && sb != NULL);
+	Size a0 = sa->reads, b0 = sb->reads;
+	fake_feed(&os, S("def\tnosuch\t\t\ndef\tnosuch\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n"));
+	CHECK(sa->reads == a0 + 3); // startup 2 + first probe 1 + second probe 0
+	CHECK(sb->reads == b0 + 3);
+	{
+		Os os1 = {0};
+		fake_add(&os1, S("/p"), S(""), OS_DIR);
+		fake_add(&os1, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+		fake_add(&os1, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+		session_fixture_init(&os1, *a, S("files=2 indexed=2"));
+		FakeEnt *s1a = fake_seg_ent(&os1, *a, S("a.c"));
+		FakeEnt *s1b = fake_seg_ent(&os1, *a, S("b.c"));
+		CHECK(s1a != NULL && s1b != NULL);
+		Size a1 = s1a->reads, b1 = s1b->reads;
+		fake_feed(&os1, S("def\tnosuch\t\t\n"));
+		CHECK(session_run_feed(&os1, *a) == 0);
+		check_str(captured1(&os1), S(".\thello\t1\t%2Fp\n.\tok\n"));
+		CHECK(s1a->reads == a1 + 3); // baseline: one query, same delta
+		CHECK(s1b->reads == b1 + 3);
+	}
+}
+
+// an edit landing between queries (the watch drain is held past startup
+// and the first query, so it lands on the second): only a.c's front is
+// invalidated and re-probed; b.c's second probe is a cache hit. both
+// segments gain the dirty refresh's whole-highlight read
+static void
+test_session_segs_edit(Arena scratch)
+{
+	Arena gen = scratch;
+	Arena *a = &gen;
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	FakeEnt *sa = fake_seg_ent(&os, *a, S("a.c"));
+	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
+	FakeEnt *src = fake_find(&os, S("/p/a.c"));
+	CHECK(sa != NULL && sb != NULL && src != NULL);
+	Size a0 = sa->reads, b0 = sb->reads, s0 = src->reads;
+	src->text = S("int beta; \n"); // same size and stat: startup skips it
+	os.hold_watch = 2;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\talpha\t\t\ndef\tbeta\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(
+		".\thello\t1\t%2Fp\n"
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	// a-seg: startup 2 + query1 probe 1 (a miss carries its records, so
+	// no reload read) + highlight 1 + query2 probe 1 (invalidated);
+	// b-seg: startup 2 + query1 probe 1 + highlight 1 + query2 hit 0
+	CHECK(sa->reads == a0 + 5);
+	CHECK(sb->reads == b0 + 4);
+	CHECK(src->reads == s0 + 1); // the dirty worker re-reads only a.c
+}
+
+// a deletion landing between queries: the second query finds no stale
+// hit for the deleted file's name (its segment is unlinked and its front
+// invalidated), and b.c's second probe is still a cache hit
+static void
+test_session_segs_delete(Arena scratch)
+{
+	Arena gen = scratch;
+	Arena *a = &gen;
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
+	CHECK(sb != NULL);
+	Size b0 = sb->reads;
+	os.hold_watch = 2;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_DELETED);
+	fake_feed(&os, S("def\talpha\t\t\ndef\talpha\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(
+		".\thello\t1\t%2Fp\n"
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
+		".\tok\n"));
+	CHECK(fake_seg_ent(&os, *a, S("a.c")) == NULL); // the segment went with it
+	// b-seg: startup 2 + query1 probe 1 + the dirty refresh's highlight
+	// (over the surviving segments) 1 + query2 cache-hit probe 0. re-found:
+	// unlinking a's segment shifted the fake ents array under `sb`
+	sb = fake_seg_ent(&os, *a, S("b.c"));
+	CHECK(sb != NULL && sb->reads == b0 + 4);
+}
+
+// an explicit refresh clears the cached fronts: the next query re-reads
+// every segment instead of answering from the old cache
+static void
+test_session_segs_refresh(Arena scratch)
+{
+	Arena gen = scratch;
+	Arena *a = &gen;
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	session_fixture_init(&os, *a, S("files=2 indexed=2"));
+	FakeEnt *sa = fake_seg_ent(&os, *a, S("a.c"));
+	FakeEnt *sb = fake_seg_ent(&os, *a, S("b.c"));
+	CHECK(sa != NULL && sb != NULL);
+	Size a0 = sa->reads, b0 = sb->reads;
+	fake_feed(&os, S("def\tnosuch\t\t\nrefresh\ndef\tnosuch\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n.\tok\n"));
+	// startup 2 + query1 probe 1 + refresh sync_current gate 1 + query2
+	// probe 1 (the refresh cleared the pool; without it query2 hits at 0)
+	CHECK(sa->reads == a0 + 5);
+	CHECK(sb->reads == b0 + 5);
+}
+
+// a session over a 64 KiB arena: after the output buffers the remaining
+// arena is ~44 KiB, so the pool carve is ~5.5 KiB and two ~3.3 KiB fronts
+// cannot both fit — the second insert flushes the first, every query
+// re-probes, and answers stay correct with no oom
+static void
+test_session_segs_tiny_pool(Arena scratch)
+{
+	Arena gen = scratch;
+	Os os = {0};
+	// 270 lines of "int <tag>NNNNNN;\n" per file: 8 bytes of blob and 4
+	// of offsets per 7-char name make each front ~3.3 KiB (segment ~7.6
+	// KiB, under FAKE_CAP)
+	Str srcs[2];
+	for (Size f = 0; f < 2; ++f) {
+		u8 *buf = arena_array(&gen, u8, 270 * 13 + 1);
+		Size p = 0;
+		for (Size i = 0; i < 270; ++i) {
+			buf[p++] = 'i';
+			buf[p++] = 'n';
+			buf[p++] = 't';
+			buf[p++] = ' ';
+			buf[p++] = (u8)(f == 0 ? 'a' : 'b');
+			Size v = i;
+			for (Size d = 6; d > 0; --d) {
+				buf[p + d - 1] = (u8)('0' + (v % 10));
+				v /= 10;
+			}
+			p += 6;
+			buf[p++] = ';';
+			buf[p++] = '\n';
+		}
+		srcs[f] = (Str){ buf, p };
+	}
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), srcs[0], OS_FILE);
+	fake_add(&os, S("/p/b.c"), srcs[1], OS_FILE);
+	session_fixture_init(&os, gen, S("files=2 indexed=2"));
+	FakeEnt *sa = fake_seg_ent(&os, gen, S("a.c"));
+	FakeEnt *sb = fake_seg_ent(&os, gen, S("b.c"));
+	CHECK(sa != NULL && sb != NULL);
+	Size a0 = sa->reads, b0 = sb->reads;
+	Arena small = arena_create(test_mem + (512 << 10), 64 << 10);
+	fake_feed(&os, S("def\tnosuch\t\t\ndef\tnosuch\t\t\n"));
+	CHECK(session_run_feed(&os, small) == 0);
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n"));
+	// startup 2 + one probe per query (the flush evicted the other front)
+	CHECK(sa->reads == a0 + 4);
+	CHECK(sb->reads == b0 + 4);
+}
+
+// segment_load over a carved pool, called directly: a cache-hit probe
+// reads nothing and reports recs.s == NULL; a records reload reads whole
+// and never inserts; a full pool flushes on insert; a damaged reload
+// evicts and every later probe re-reads (a failed reload evicts too);
+// a front larger than the pool is never cached and never flushes
+static void
+test_segment_load(Arena scratch)
+{
+	Arena gen = scratch;
+	Arena *a = &gen;
+	Os os = {0};
+	Str seg_dir = S("/p/.dexter/seg");
+	Str path_a = segment_path(a, seg_dir, S("a.c"));
+	Str path_b = segment_path(a, seg_dir, S("b.c"));
+	Parsed pa = {0};
+	*bag_push(&pa.names, a) = S("bar");
+	*bag_push(&pa.names, a) = S("foo");
+	*bag_push(&pa.recs, a) = (Rec){ 1, 0, 30, 2, 2, 0 };
+	*bag_push(&pa.recs, a) = (Rec){ 0, -1, 10, 1, 1, 0 };
+	*bag_push(&pa.recs, a) = (Rec){ 1, 1, 5, 3, 2, 0 };
+	SegMeta ma = {0};
+	ma.path = S("src/main.c");
+	ma.src_size = 123;
+	ma.mtime_ns = 456;
+	ma.src_hash = str_hash(S("src"));
+	ma.path_hash = str_hash(ma.path);
+	Parsed pb = {0};
+	*bag_push(&pb.names, a) = S("zap");
+	*bag_push(&pb.recs, a) = (Rec){ 0, -1, 1, 1, 1, 0 };
+	SegMeta mb = {0};
+	mb.path = S("src/other.c");
+	mb.src_size = 9;
+	mb.mtime_ns = 8;
+	mb.src_hash = str_hash(S("x"));
+	mb.path_hash = str_hash(mb.path);
+	Arena wr = *a;
+	CHECK(err_ok(segment_write(&os, FAKE_SEG_FD, pa, ma, wr)));
+	Str bytes_a = str_dup(a, (Str){ os.seg, os.seg_len });
+	fake_add(&os, path_a, bytes_a, OS_FILE);
+	wr = *a;
+	os.seg_len = 0; // fresh staged bytes (segment_write does not truncate)
+	CHECK(err_ok(segment_write(&os, FAKE_SEG_FD, pb, mb, wr)));
+	Str bytes_b = str_dup(a, (Str){ os.seg, os.seg_len });
+	fake_add(&os, path_b, bytes_b, OS_FILE);
+	// c: a front larger than the 512-byte pool below (60 long unique names)
+	Str path_c = segment_path(a, seg_dir, S("c.c"));
+	Parsed pc = {0};
+	u8 *nb = arena_array(a, u8, 60 * 20);
+	for (Size i = 0; i < 60; ++i) {
+		u8 *nm = nb + i * 20;
+		nm[0] = 'n';
+		nm[1] = 'a';
+		nm[2] = 'm';
+		nm[3] = 'e';
+		Size v = i;
+		for (Size d = 12; d > 0; --d) {
+			nm[4 + d - 1] = (u8)('0' + (v % 10));
+			v /= 10;
+		}
+		*bag_push(&pc.names, a) = (Str){ nm, 16 };
+	}
+	*bag_push(&pc.recs, a) = (Rec){ 0, -1, 1, 1, 1, 0 };
+	SegMeta mc = {0};
+	mc.path = S("src/big.c");
+	mc.src_size = 9;
+	mc.mtime_ns = 8;
+	mc.src_hash = str_hash(S("x"));
+	mc.path_hash = str_hash(mc.path);
+	wr = *a;
+	os.seg_len = 0;
+	CHECK(err_ok(segment_write(&os, FAKE_SEG_FD, pc, mc, wr)));
+	Str bytes_c = str_dup(a, (Str){ os.seg, os.seg_len });
+	fake_add(&os, path_c, bytes_c, OS_FILE);
+	FakeEnt *ea = fake_find(&os, path_a);
+	FakeEnt *eb = fake_find(&os, path_b);
+	FakeEnt *ec = fake_find(&os, path_c);
+	CHECK(ea != NULL && eb != NULL && ec != NULL);
+	SegHead ha = segment_head(bytes_a);
+	CHECK(ha.ok);
+	Str front_a = str_grab(bytes_a, ha.front_len, STR_HEAD);
+
+	// a 512-byte pool holds one ~290-byte entry (front + name + entry)
+	u8 *pm = arena_array(a, u8, 512);
+	SegsStore store = {0};
+	store.pool = arena_create(pm, 512);
+	store.rewind = store.pool;
+	Arena rd = *a;
+	SegLoad l = segment_load(&store, &os, &rd, path_a, 0x0);
+	CHECK(l.ok && l.recs.s != NULL && ea->reads == 1); // miss: read + cached
+	CHECK(str_eq(l.front, front_a) && str_eq(l.head.path, S("src/main.c")));
+	u8 *pool_after_a = store.pool.beg;
+	l = segment_load(&store, &os, &rd, path_a, 0x0);
+	CHECK(l.ok && l.recs.s == NULL && ea->reads == 1); // hit: no read
+	CHECK(str_eq(l.front, front_a) && str_eq(l.head.path, S("src/main.c")));
+	l = segment_load(&store, &os, &rd, path_a, SEGS_WANT_RECS);
+	CHECK(l.ok && l.recs.s != NULL && l.recs.len == 48 && ea->reads == 2);
+	CHECK(store.pool.beg == pool_after_a); // a reload never inserts
+	l = segment_load(&store, &os, &rd, path_b, 0x0);
+	CHECK(l.ok && eb->reads == 1); // inserting b flushed a
+	l = segment_load(&store, &os, &rd, path_a, 0x0);
+	CHECK(l.ok && ea->reads == 3); // a is a miss again (and flushes b)
+	l = segment_load(&store, &os, &rd, path_c, 0x0);
+	CHECK(l.ok && l.recs.s != NULL && ec->reads == 1); // oversized: read, not cached
+	CHECK(l.head.front_len > 512); // the premise: c's front alone busts the pool
+	l = segment_load(&store, &os, &rd, path_a, 0x0);
+	CHECK(l.ok && l.recs.s == NULL && ea->reads == 3); // ...and it never flushed a
+	{ u8 bad = 'X'; buf_put(ea->text.s, &bad, 1); } // damage the segment under the cached front
+	l = segment_load(&store, &os, &rd, path_a, 0x0);
+	CHECK(l.ok && l.recs.s == NULL && ea->reads == 3); // cached fronts are not revalidated per query
+	l = segment_load(&store, &os, &rd, path_a, SEGS_WANT_RECS);
+	CHECK(!l.ok && ea->reads == 4); // the damaged reload evicts
+	l = segment_load(&store, &os, &rd, path_a, 0x0);
+	CHECK(!l.ok && ea->reads == 5); // re-read, never re-cached
+	l = segment_load(&store, &os, &rd, path_a, 0x0);
+	CHECK(!l.ok && ea->reads == 6);
+
+	// a front larger than the pool is never cached and never flushes
+	u8 *pm64 = arena_array(a, u8, 64);
+	SegsStore tiny = {0};
+	tiny.pool = arena_create(pm64, 64);
+	tiny.rewind = tiny.pool;
+	l = segment_load(&tiny, &os, &rd, path_b, 0x0);
+	CHECK(l.ok && l.recs.s != NULL && eb->reads == 2);
+	l = segment_load(&tiny, &os, &rd, path_b, 0x0);
+	CHECK(l.ok && l.recs.s != NULL && eb->reads == 3);
+	CHECK(tiny.ents == NULL);
+	// a front over three-quarters of the pool is likewise never cached:
+	// b's 99-byte front busts a 128-byte pool's limit, leaving the
+	// reserved quarter for the entry and name it would need
+	u8 *pm128 = arena_array(a, u8, 128);
+	SegsStore small = {0};
+	small.pool = arena_create(pm128, 128);
+	small.rewind = small.pool;
+	l = segment_load(&small, &os, &rd, path_b, 0x0);
+	CHECK(l.ok && eb->reads == 4);
+	l = segment_load(&small, &os, &rd, path_b, 0x0);
+	CHECK(l.ok && eb->reads == 5);
+	CHECK(small.ents == NULL);
+	// a failed reload evicts like a damaged one: the next probe re-reads
+	// instead of serving the stale front, and caches again once it reads
+	l = segment_load(&store, &os, &rd, path_b, 0x0);
+	CHECK(l.ok && eb->reads == 6); // miss: read + cached (flushes a)
+	eb->fail_read = true;
+	l = segment_load(&store, &os, &rd, path_b, SEGS_WANT_RECS);
+	CHECK(!l.ok && eb->reads == 7); // the failed reload evicts
+	l = segment_load(&store, &os, &rd, path_b, 0x0);
+	CHECK(!l.ok && eb->reads == 8); // re-read, not the stale front
+	eb->fail_read = false;
+	l = segment_load(&store, &os, &rd, path_b, 0x0);
+	CHECK(l.ok && l.recs.s != NULL && eb->reads == 9); // miss again: read + cached
 }
 
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
@@ -1954,6 +2300,18 @@ main(void)
 	test_session_nonregular_dirty(a);
 	a = fresh_arena();
 	test_session_lock_fail(a);
+	a = fresh_arena();
+	test_session_segs_miss_hit(a);
+	a = fresh_arena();
+	test_session_segs_edit(a);
+	a = fresh_arena();
+	test_session_segs_delete(a);
+	a = fresh_arena();
+	test_session_segs_refresh(a);
+	a = fresh_arena();
+	test_session_segs_tiny_pool(a);
+	a = fresh_arena();
+	test_segment_load(a);
 	a = fresh_arena();
 	test_usage(&a);
 	a = fresh_arena();
