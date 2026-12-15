@@ -113,11 +113,14 @@ EOF
 "$bin" init "$tmp/pr ojé%41" >/dev/null
 
 # a shim that delays only the session subcommand, so the smoke can pin the
-# 256 ms cancel, the busy fail-fast and the drain recovery headlessly
+# 256 ms cancel, the busy fail-fast and the drain recovery headlessly. The
+# marker beside the shim records when the delay ends, so a wait can anchor
+# on the spawn actually completing instead of a deadline guessed past it
 cat >"$tmp/dexter-shim" <<'EOF'
 #!/bin/sh
 if [ "$1" = session ]; then
-	sleep 1
+	sleep 0.4
+	touch "$(dirname "$0")/session-started"
 fi
 exec "$DEXTER_BIN" "$@"
 EOF

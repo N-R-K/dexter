@@ -352,9 +352,11 @@ highlight pins behind the same shim (`BufEnter` returns before the delayed
 reply, the cache then lands with no further `BufEnter`, repeated
 `BufEnter`s during the spawn delay coalesce onto the latest buffer, and
 a late reply for one project leaves both the buffer switched to and the
-proj2 buffer without `dexter_hl_mtime` at the bounded-poll deadline --
-the 1 s shim against a 10 s deadline makes the reply's landing inferred,
-not observed -- its keywords appearing on return to proj2), plus the
+proj2 buffer without `dexter_hl_mtime` once the shim's started marker
+(written as its delay ends) plus a grace for the greeting/reply
+round-trip have passed -- the marker proves the delayed spawn completed,
+the grace is margin for its reply to land and be dropped -- its keywords
+appearing on return to proj2), plus the
 external-clear restore pin (a still-loaded buffer whose dexter groups
 were cleared externally re-applies on the next `BufEnter` despite the
 unchanged cache mtime), plus the reload-restore pin (an `L` reload of

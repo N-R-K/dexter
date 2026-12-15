@@ -24,6 +24,18 @@ def WaitHlMtime()
     'highlight sourced for ' .. bufname('%'))
 enddef
 
+# checktime keys on the file mtime in whole seconds, so before an external
+# write wait until the current second is past the file's old mtime: the
+# write then lands in a later second than the buffer recorded, instead of
+# sleeping a guessed 1 s after a write that may share the old second
+def WaitNextSecond(old: number)
+  var deadline = reltimefloat(reltime()) + 2.0
+  while reltimefloat(reltime()) < deadline && localtime() <= old
+    sleep 5m
+  endwhile
+  assert_true(localtime() > old, 'second ticked past file mtime ' .. old)
+enddef
+
 filetype on
 syntax on
 call g:DexterOptionsSet({'executable': $DEXTER_BIN})
@@ -170,8 +182,9 @@ try
     autocmd FileChangedShell * v:fcs_choice = 'reload'
   augroup END
   var before_reload = readfile($DEXTER_PROJ .. '/src/a.c')
+  var reload_ftime = getftime($DEXTER_PROJ .. '/src/a.c')
+  WaitNextSecond(reload_ftime)
   writefile(before_reload + ['// afterreload'], $DEXTER_PROJ .. '/src/a.c')
-  sleep 1
   checktime
   assert_equal(len(before_reload) + 1, line('$'), 'reload took the external edit')
   var reloaddeadline = reltimefloat(reltime()) + 10.0
@@ -179,8 +192,9 @@ try
     sleep 5m
   endwhile
   assert_equal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'reload restored without BufEnter')
+  var reload_ftime2 = getftime($DEXTER_PROJ .. '/src/a.c')
+  WaitNextSecond(reload_ftime2)
   writefile(before_reload, $DEXTER_PROJ .. '/src/a.c')
-  sleep 1
   checktime
   var reloaddeadline2 = reltimefloat(reltime()) + 10.0
   while reltimefloat(reltime()) < reloaddeadline2 && synIDattr(synID(25, 9, 1), 'name') != 'dexterDefine'
@@ -557,8 +571,8 @@ try
   # a session that answers slowly: the 256 ms budget cancels the first query
   # as a miss, the next fails fast busy, and once the delayed reply has
   # drained a fresh query over the same session answers. The shim (see
-  # vim-smoke.sh) sleeps 1 s before starting a session; headless timers do
-  # fire during :sleep, so the drain is observable here
+  # vim-smoke.sh) sleeps past the 256 ms budget before starting a session;
+  # headless timers do fire during :sleep, so the drain is observable here
   var proj2 = fnamemodify($DEXTER_PROJ, ':h') .. '/proj2'
   mkdir(proj2 .. '/src', 'p')
   writefile(['int zeta2(void)', '{', "\treturn 2;", '}', '',
@@ -570,7 +584,7 @@ try
   systemlist([$DEXTER_BIN, 'init', proj2])
   assert_equal(0, v:shell_error, 'proj2 init')
   call g:DexterOptionsSet({'executable': $DEXTER_SHIM})
-  # async highlight, behind the same 1 s spawn shim: BufEnter sends and
+  # async highlight, behind the same delayed spawn shim: BufEnter sends and
   # returns (the reply cannot land while the spawn still sleeps), then the
   # cache sources on completion with no further BufEnter
   execute 'edit! ' .. fnameescape(proj2 .. '/src/z.c')
@@ -583,20 +597,29 @@ try
   # it must not source proj2's keywords into the buffer landed in (nor, on
   # drop, into proj2's own buffer while it is not current)
   dexter#StopAll()
+  var hlxmarker = fnamemodify($DEXTER_SHIM, ':h') .. '/session-started'
+  if filereadable(hlxmarker)
+    call delete(hlxmarker)
+  endif
+  assert_true(!filereadable(hlxmarker), 'stale session marker cleared')
   execute 'edit! ' .. fnameescape(proj2 .. '/src/z.c')
   assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'async highlight: prompt return after respawn')
   var zbuf = bufnr('%')
   var hlx = fnamemodify($DEXTER_PROJ, ':h') .. '/outside/hlx.c'
   writefile(['int hluse = PROJ2HL;'], hlx)
   execute 'edit ' .. fnameescape(hlx)
-  # bounded poll, not a fixed sleep: the shim delays the session 1 s, far
-  # inside this 10 s deadline, so the reply landing is inferred, never
-  # directly observed -- what the asserts below pin is the end state (the
-  # loop breaks early only if proj2's buffer unexpectedly gains the mtime)
+  # poll the shim's started marker (see vim-smoke.sh), written when the
+  # spawn delay ends, then a 2 s grace for the greeting and highlight
+  # reply round-trip after exec: that round-trip is local pipe I/O, so
+  # the grace is margin for a loaded box, not a deadline the reply must
+  # beat to be caught -- the marker proves the spawn completed, and the
+  # asserts below pin that its reply was dropped, not sourced
   var hlxdeadline = reltimefloat(reltime()) + 10.0
-  while reltimefloat(reltime()) < hlxdeadline && getbufvar(zbuf, 'dexter_hl_mtime', -1) == -1
-    sleep 100m
+  while reltimefloat(reltime()) < hlxdeadline && !filereadable(hlxmarker)
+    sleep 5m
   endwhile
+  assert_true(filereadable(hlxmarker), 'delayed session spawn completed')
+  sleep 2
   assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'late reply not sourced into the wrong buffer')
   assert_equal(-1, getbufvar(zbuf, 'dexter_hl_mtime', -1), 'late reply dropped, not applied to proj2')
   assert_notequal('dexterDefine', synIDattr(synID(1, 13, 1), 'name'), 'proj2 keyword unresolved in wrong buffer')
