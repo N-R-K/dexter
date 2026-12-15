@@ -46,6 +46,7 @@ not the file name:
 
 	make                        # ./dexter, release
 	make -s -f etc/dev.mk test  # both suites under ASan/UBSan, then the smoke check
+	make -s -f etc/dev.mk unit  # fake-platform suite only, the fast edit loop; test stays the gate
 	make -s -f etc/dev.mk -j4 lint analyze  # diff reminders + strict static analysis, one run (see below)
 
 Success is silent: `make -s -f etc/dev.mk test` prints nothing and exits 0.
@@ -89,6 +90,7 @@ prevented. Doc-specific repeats go to [docs/AGENTS.md](docs/AGENTS.md).
   original local (two fronts, one range, silent overwrite).
 - `OUT_PENDING` is 0: a zero-filled `FileOutcome` array reads as fully
   queued, so mark unqueued outcomes non-pending before queueing workers.
+- Inline a helper or flag with a single caller. KISS.
 - CAST only where width narrows or sign actually changes; an identity cast after
   a range check (e.g. `ssize_t` to `Size`) is noise.
 - Discovery paths disagree on kinds (git lists links, walk doesn't); absorb

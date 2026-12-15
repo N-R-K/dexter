@@ -69,7 +69,7 @@ function settled(   name) {
 	}
 	# `.s[` reaches past the str_* helpers (and their asserts) to the bytes
 	if (t ~ /\.s[ \t]*\[|->s[ \t]*\[/) {
-		report(line, "direct `Str` indexing: nrk-style violation. use `str_` helpers, adding one if needed.")
+		report(line, "direct Str indexing: possible `nrk-style` violation; load the skill and verify")
 	}
 	if (depth > 0) {
 		sig = sig " " t

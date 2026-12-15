@@ -14,7 +14,7 @@ TSAN = -O1 -g -DDEBUG -fsanitize=thread -fno-omit-frame-pointer
 # one target per suite, so `make -j test` runs them together
 SUITES = tests/test tests/posix-test tests/posix-test-tsan
 
-.PHONY: test lint analyze analyze-gcc analyze-clang-tidy hooks dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
+.PHONY: test unit lint analyze analyze-gcc analyze-clang-tidy hooks dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
 
 dexter-debug: src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
@@ -31,6 +31,9 @@ tests/posix-test-tsan: tests/posix-test.c tests/harness.c src/dexter.h $(wildcar
 # the first suite runs the core over a fake platform, the second the real POSIX
 # seam against a temporary directory of its own, so -j is safe
 test: $(addsuffix .run,$(SUITES)) smoke vim-test
+
+# the fast loop while editing: the fake-platform suite alone; test stays the gate
+unit: tests/test.run
 
 # one rule for all of them: make skips implicit rule search for a .PHONY target,
 # so a plain `%.run: %` would quietly run nothing. The fresh directory goes to
