@@ -157,6 +157,39 @@ try
   endif
   win_gotoid(srcwin)
 
+  # an L reload of the still-current buffer: BufReadPost forgets the mtime
+  # and the Syntax rebuild clears the items, but no BufEnter follows, so
+  # only FileChangedShellPost re-asks; poll the resolution itself --
+  # WaitHlMtime's unlet would force the gate open and mask a missing
+  # re-ask. The stub choice is the prompt's L, without a prompt. The
+  # fixture is restored afterwards so later line numbers do not move.
+  augroup smoke_reload
+    autocmd!
+    autocmd FileChangedShell * v:fcs_choice = 'reload'
+  augroup END
+  var before_reload = readfile($DEXTER_PROJ .. '/src/a.c')
+  writefile(before_reload + ['// afterreload'], $DEXTER_PROJ .. '/src/a.c')
+  sleep 1
+  checktime
+  assert_equal(len(before_reload) + 1, line('$'), 'reload took the external edit')
+  var reloaddeadline = reltimefloat(reltime()) + 10.0
+  while reltimefloat(reltime()) < reloaddeadline && synIDattr(synID(25, 9, 1), 'name') != 'dexterDefine'
+    sleep 5m
+  endwhile
+  assert_equal('dexterDefine', synIDattr(synID(25, 9, 1), 'name'), 'reload restored without BufEnter')
+  writefile(before_reload, $DEXTER_PROJ .. '/src/a.c')
+  sleep 1
+  checktime
+  var reloaddeadline2 = reltimefloat(reltime()) + 10.0
+  while reltimefloat(reltime()) < reloaddeadline2 && synIDattr(synID(25, 9, 1), 'name') != 'dexterDefine'
+    sleep 5m
+  endwhile
+  assert_equal(len(before_reload), line('$'), 'reload fixture restored')
+  augroup smoke_reload
+    autocmd!
+  augroup END
+  win_gotoid(srcwin)
+
   # a planted cache is parsed as data, never sourced: under the old :source a
   # bare `call` line in it runs, while now only the plugin's own constructed
   # `syntax keyword` commands reach Ex. The non-ASCII token is dropped but its

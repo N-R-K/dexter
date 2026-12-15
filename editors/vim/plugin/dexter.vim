@@ -40,6 +40,10 @@ augroup dexter
   # the query refreshes them itself, and the miss is silent until `dexter init`;
   # the highlight_keywords gate and the .dexter guard live in Highlight()
   autocmd BufEnter *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx dexter#Highlight()
+  # an in-place reload (L at the changed-file prompt, or 'autoread') fires
+  # BufReadPost and rebuilds the syntax, clearing the keywords, but never
+  # BufEnter; FileChangedShellPost lands after that rebuild, so ask again
+  autocmd FileChangedShellPost *.c,*.h,*.cc,*.cpp,*.cxx,*.hh,*.hpp,*.hxx dexter#Highlight()
   # the string form resolves the autoload function on first use
   autocmd FileType c,cpp if dexter#Enabled('bind_tagfunc') | setlocal tagfunc=dexter#Def | endif
   # the quickfix window has no file of its own: its entries name theirs, so a

@@ -26,8 +26,9 @@ binary. The Makefile target is the recipe of record.
 
 Nothing is mapped by default. Two ambient behaviours are **on by default** and
 can be vetoed (see "Configuration"): `Ctrl+]` rides `'tagfunc'`, and
-macro/type/enum highlighting is asked for on `BufEnter` and applied
-when the reply lands. The commands and
+macro/type/enum highlighting is asked for on `BufEnter` (and after an
+in-place reload, where no `BufEnter` follows) and applied when the
+reply lands. The commands and
 `<Plug>` mappings below are always registered, whatever the options — but
 `:DexterDef` and `<Plug>(dexter-def)` work through `'tagfunc'`, so a
 `bind_tagfunc` veto leaves them on stock tags behaviour, while
@@ -126,9 +127,9 @@ so loading it costs nothing; every function lives in
 effective the plugin sets `'tagfunc'` for C/C++ and quickfix filetypes; when
 `highlight_keywords` is effective it asks for highlight keywords on
 `BufEnter` and applies them on completion, but only for a file with a
-`.dexter` above it (`Highlight()` checks both, and
-`BufReadPost` forgets `b:dexter_hl_mtime` and `b:dexter_hl_group` the
-same way so a reload re-applies them).
+`.dexter` above it (`Highlight()` checks both). `BufReadPost` forgets
+`b:dexter_hl_mtime` and `b:dexter_hl_group`, and an in-place reload
+re-asks on `FileChangedShellPost` (see "Highlight cache" below).
 
 Every query goes to a long-lived `dexter session --path PATH` process over
 a newline-mode channel (`out_mode: 'nl'`, stderr merged in via
@@ -256,8 +257,14 @@ a zero-byte file:
 
 The glue clears those groups before each apply, so a renamed name stops
 matching, and links with `hi def link` so Vim's own keywords survive. It
-asks on `BufEnter` and applies the cache on completion, for C/C++ buffers
-only, only when `highlight_keywords` is effective and the file is in a
+asks on `BufEnter` and, for an in-place reload, on
+`FileChangedShellPost` -- a reload (`L` at the changed-file prompt, or
+`'autoread'`) fires `BufReadPost`, rebuilds the syntax and so clears
+the keywords, but never `BufEnter`; the `BufReadPost` has already
+forgotten the recorded mtime/group, so the re-ask re-applies instead of
+taking the unchanged-mtime fast path below. It applies the cache on
+completion, for C/C++ buffers only, only when `highlight_keywords` is
+effective and the file is in a
 dexter project (a `.dexter` above it), and only when `getftime()` differs
 from `b:dexter_hl_mtime` -- or, when it does not, when the probed group's
 items are gone: a scoped `:syntax list` on `b:dexter_hl_group` (the first
@@ -350,7 +357,9 @@ the 1 s shim against a 10 s deadline makes the reply's landing inferred,
 not observed -- its keywords appearing on return to proj2), plus the
 external-clear restore pin (a still-loaded buffer whose dexter groups
 were cleared externally re-applies on the next `BufEnter` despite the
-unchanged cache mtime), plus the planted-cache pin (a pipe-injection line
+unchanged cache mtime), plus the reload-restore pin (an `L` reload of
+the still-current buffer re-applies with no `BufEnter`, via
+`FileChangedShellPost`), plus the planted-cache pin (a pipe-injection line
 runs nothing -- a marker file stays absent -- while a valid line applies and
 a non-ASCII token is dropped but its group's ASCII names still apply), plus
 `:DexterInit` over
