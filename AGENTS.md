@@ -46,15 +46,14 @@ not the file name:
 
 ## Build and test
 
-	make                        # ./dexter, release
-	make -s -f etc/dev.mk -j4 test  # both suites under ASan/UBSan, then the smoke check
-	make -s -f etc/dev.mk unit  # fake-platform suite only, the fast edit loop; test stays the gate
-	make -s -f etc/dev.mk -j4 lint analyze  # diff reminders + strict static analysis, one run (see below)
+	make   # ./dexter, release
+	make -sf etc/dev.mk unit   # fake-platform suite only, the fast edit loop; gate is below
+	make -sf etc/dev.mk -j4 test lint analyze   # full gate: all test suites + CLI/Vim smoke, diff reminders, strict static analysis
 
-Success is silent: `make -s -f etc/dev.mk -j4 test` prints nothing and exits 0.
+Success is silent: the tests print nothing and exit 0.
 Failure prints diagnostics, so keep suites and recipes that way.
 
-***ALWAYS run `lint+analyze` before a new commit*** and act on
+***ALWAYS run the full gate before a new commit*** and act on
 what it prints. `lint` reads the unstaged diff (HEAD's own patch on a clean tree)
 and names the NRK arena pitfalls the compiler cannot judge (see the
 nrk-style skill); `analyze` runs strict alongside it: gcc `-fanalyzer` and
