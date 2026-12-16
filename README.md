@@ -1,14 +1,14 @@
-# Dexter: Treesitter Based Code Indexer
+# Dexter
 
-Dexter is a code indexer using [tree-sitter][] for parsing.
+Dexter is a code indexer that uses [tree-sitter][] for parsing.
 Comes with a vim plugin (the primary use-case). Queries support jump
-to definition, show all references, and call sites. The vim plugin is
+to definition, show all references and call sites. The vim plugin is
 also capable of highlighting types, macros and constants providing a
 richer semantic syntax highlighting.
 
 Dexter supports auto-refreshing the index on query, a long-lived session
 to do incremental reindexing of only the files that changed, including
-an in-memory cache to avoid unnecessary disk IO. Fast and multi-threaded by
+an in-memory cache to avoid unnecessary disk IO. Fast, multi-threaded by
 default. `git` aware, avoids indexing ignored files.
 
 Currently only supports C and C++.
@@ -16,7 +16,7 @@ Currently only supports C and C++.
 ## Quickstart
 
 Index a project once (after [installing](#installation)), then navigate
-in Vim or from a terminal:
+in vim or from a terminal:
 
 ```console
 $ dexter init ~/src/dexter
@@ -29,11 +29,11 @@ The index is saved inside a `.dexter/` directory created in the project root.
 Consider adding it in your global gitignore.
 
 ```vim
-" …or from inside Vim, with the project root as the argument:
+" …or from inside vim, with the project root as the argument:
 :DexterInit ~/src/dexter
 ```
 
-Open any C/C++ file under the indexed root in Vim and press `Ctrl+]` on a
+Open any C/C++ file under the indexed root in vim and press `Ctrl+]` on a
 symbol, or use `:DexterRefs` / `:DexterCallers`. No further setup: queries
 auto-refresh the index when sources change.
 
@@ -50,13 +50,12 @@ highlighting on buffer enter, are on by default but can be turned off,
 all of them or one at a time:
 
 ```vim
-" The plugin must be loaded before this call. Interactively it
-" already is; in vimrc, packadd dexter first, or use the
-" User DexterSetup autocmd (see :help dexter-options):
 call g:DexterOptionsSet({'enable_defaults': 0})  " all ambient behaviour off
 call g:DexterOptionsSet({'bind_tagfunc': 0})     " only Ctrl-] back to stock tags
 ```
 
+The plugin must be loaded before calls to `g:DexterOptionsSet`.
+`packadd dexter` first, or use the `User DexterSetup` autocmd.
 See `:help dexter-options` for all the knobs.
 
 ## Dependencies
@@ -71,7 +70,7 @@ See `:help dexter-options` for all the knobs.
   only one needed, which fails indexing
 - `git` (optional): inside a git repository dexter discovers sources with
   `git ls-files`, otherwise it walks the filesystem
-- Vim 9.2 or later, for the vim plugin.
+- vim 9.2 or later, for the vim plugin.
 
 ## Building
 
@@ -84,28 +83,37 @@ Options follow the usual variables: `PREFIX` (default `/usr/local`),
 
 ## Installation
 
-Build, then install both steps: the Vim plugin is a separate, explicit
-install by design:
+Build and install the CLI:
 
 ```console
 $ make
 $ make install   # binary + manpage, under $PREFIX
-$ make install-vim VIM_INSTALL_DIR="$HOME/.config/vim/pack/dexter/start/dexter"
 ```
 
-`make install-vim` refuses to run without `VIM_INSTALL_DIR`: there is no
-default Vim package directory. It installs `plugin/`, `autoload/`, and
-`doc/`. In Vim, run `:helptags` on the installed `doc/` directory once so
-`:help dexter` works:
+Installing the vim plugin using vim's default package location:
+
+```
+$ make install-vim VIM_INSTALL_DIR="$HOME/.vim/pack/dexter/start/dexter"
+```
+
+In vim, run `:helptags` on the installed `doc/` directory once so `:help dexter`
+works:
 
 ```vim
-:helptags ~/.config/vim/pack/dexter/start/dexter/doc
+:helptags ~/.vim/pack/dexter/start/dexter/doc
+```
+
+Alternatively, use [vim-plug][] to manage both the plugin and CLI (assumes
+`~/.local/bin` is in `$PATH`):
+
+```vim
+Plug 'N-R-K/dexter', { 'rtp': 'editors/vim', 'do': 'make PREFIX=$HOME/.local install' }
 ```
 
 ## Documentation
 
 - `man dexter`: full CLI reference.
-- `:help dexter`: full Vim plugin reference.
+- `:help dexter`: full vim plugin reference.
 
 ## License
 
@@ -114,3 +122,4 @@ modify, publish, and distribute, with or without attribution.
 
 
 [tree-sitter]: https://tree-sitter.github.io/tree-sitter/
+[vim-plug]: https://github.com/junegunn/vim-plug

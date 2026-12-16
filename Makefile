@@ -26,7 +26,7 @@ install: dexter
 
 # separate from install: the vim package dir has no PREFIX default, so it must be given explicitly
 install-vim:
-	@test -n "$(VIM_INSTALL_DIR)" || { echo "install-vim: VIM_INSTALL_DIR is unset or empty; e.g. make install-vim VIM_INSTALL_DIR=$$HOME/.config/vim/pack/dexter/start/dexter" >&2; exit 1; }
+	@test -n "$(VIM_INSTALL_DIR)" || { echo "install-vim: VIM_INSTALL_DIR is unset or empty; name a start dir on 'packpath' (:echo &packpath), shaped <config>/pack/dexter/start/dexter" >&2; exit 1; }
 	install -d $(VIM_INSTALL_DIR)/plugin $(VIM_INSTALL_DIR)/autoload $(VIM_INSTALL_DIR)/doc
 	install -m 644 editors/vim/plugin/dexter.vim $(VIM_INSTALL_DIR)/plugin/dexter.vim
 	install -m 644 editors/vim/autoload/dexter.vim $(VIM_INSTALL_DIR)/autoload/dexter.vim

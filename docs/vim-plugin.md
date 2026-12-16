@@ -1,12 +1,12 @@
 # dexter Vim plugin
 
 Developer internals only. The user-facing surface — commands, mappings,
-`g:DexterOptionsSet(...)` options, install, and highlighting behaviour —
+`g:DexterOptionsSet(...)` options and highlighting behaviour —
 is owned by `editors/vim/doc/dexter.txt` (`:help dexter`); change it
 there, not here. What remains below is what core work does not need but
 Vim-side work does: how the glue calls the CLI, the highlight-cache
 contract, the Vim behaviours the glue is shaped around, and the Vim
-tests. Requirements (Vim 9.2+) and install live in the help doc.
+tests. Requirements (Vim 9.2+) live in the help doc, install in `README.md`.
 
 ## How the glue calls the CLI
 
