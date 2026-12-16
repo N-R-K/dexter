@@ -642,27 +642,55 @@ test_usage(Arena *a)
 	ctx.mem = *a;
 	ctx.ncpu = 1;
 	CHECK(dexter_run(&os, &ctx) == 2);
-	check_str(str_from_span(os.capture, os.capture + os.captured), S(
-		"usage: dexter <command> [options]\n"
-		"\n"
-		"commands:\n"
-		"  init [ROOT]                          initialize ROOT's local index\n"
-		"  session [--path PATH] [ROOT]         long-lived server over stdin/stdout\n"
-		"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
-		"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
-		"  callers [--path PATH] NAME           list every caller of NAME\n"
-		"  vim-highlight [--path PATH]          print the cached highlight file path\n"));
+	check_str(str_from_span(os.capture, os.capture + os.captured), CLI_USAGE);
+	CHECK(os.captured1 == 0); // the usage never touches stdout
+}
+
+// --help/--version are global: before the NAME operand, with or without a
+// subcommand; stdout, exit 0, stderr silent
+static void
+test_help_version(Arena scratch)
+{
+	struct {
+		Str args[4];
+		Size nargs;
+		bool version;
+	} cases[] = {
+		{ { S("--help") }, 1, false },
+		{ { S("-h") }, 1, false },
+		{ { S("def"), S("--help") }, 2, false },
+		{ { S("vim-highlight"), S("-h") }, 2, false },
+		{ { S("--version") }, 1, true },
+		{ { S("-v") }, 1, true },
+		{ { S("session"), S("--version") }, 2, true },
+	};
+	for (Size i = 0; i < ARRLEN(cases); ++i) {
+		Os os = {0};
+		AppCtx ctx = {0};
+		ctx.mem = scratch;
+		ctx.ncpu = 1;
+		ctx.args = cases[i].args;
+		ctx.nargs = cases[i].nargs;
+		CHECK_ROW("help-version", i, dexter_run(&os, &ctx) == 0);
+		check_str(str_from_span(os.capture1, os.capture1 + os.captured1),
+			cases[i].version ? CLI_VERSION : CLI_USAGE);
+		CHECK(os.captured == 0); // nothing on stderr
+	}
 }
 
 static void
 test_cli_errors(Arena scratch)
 {
+	// built before ctx.mem copies the arena: an unknown subcommand bails with
+	// the same usage, one diagnostic line in front of it
+	Str sync_err = str_cat(&scratch, S("dexter: unknown subcommand: sync\n"), CLI_USAGE);
 	Os os = {0};
 	AppCtx ctx = {0};
 	ctx.mem = scratch;
 	ctx.ncpu = 1;
 	Str *cases[] = {
 		(Str[]){ S("sync") },
+		(Str[]){ S("--bogus") },
 		(Str[]){ S("def"), S("--root"), S("/tmp"), S("foo") },
 		(Str[]){ S("refs"), S("-q"), S("foo") },
 		(Str[]){ S("init"), S("--path"), S("/tmp") },
@@ -682,11 +710,12 @@ test_cli_errors(Arena scratch)
 		(Str[]){ S("session"), S("--at"), S("1:1") },
 		(Str[]){ S("session"), S("--path"), S("/tmp"), S("/p") },
 	};
-	Size nargs[] = { 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 4 };
+	Size nargs[] = { 1, 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 4 };
 	// the exact diagnostic per case, in case order: any single byte of output
 	// must not pass for the right complaint
 	Str wants[] = {
-		CLI_USAGE,
+		sync_err,
+		SC("dexter: option `--bogus`: unknown flag\n"),
 		SC("dexter: option `--root`: unknown flag\n"),
 		SC("dexter: option `-q`: unknown flag\n"),
 		SC("dexter: option `--path`: unknown flag\n"),
@@ -2509,6 +2538,8 @@ main(void)
 	RUN_TEST("segment_load", test_segment_load(a));
 	a = fresh_arena();
 	RUN_TEST("usage", test_usage(&a));
+	a = fresh_arena();
+	RUN_TEST("help-version", test_help_version(a));
 	a = fresh_arena();
 	RUN_TEST("cli_errors", test_cli_errors(a));
 	a = fresh_arena();

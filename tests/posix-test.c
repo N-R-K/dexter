@@ -442,6 +442,29 @@ test_scope(Os *os)
 	CHECK(capture_empty(cap_out));
 	CHECK(capture_has(cap_err, S("dexter: option `--at`: invalid LINE:COL\n")));
 
+	// --help and --version go to stdout with exit 0, on their own and after a
+	// subcommand; a bare invocation is a usage error on stderr
+	Str help_args[] = { S("--help") };
+	CHECK(run_cmd(os, proj, help_args, ARRLEN(help_args)) == 0);
+	CHECK(capture_has(cap_out, S("usage: dexter")));
+	CHECK(capture_empty(cap_err));
+	Str ver_args[] = { S("-v") };
+	CHECK(run_cmd(os, proj, ver_args, ARRLEN(ver_args)) == 0);
+	CHECK(capture_has(cap_out, S("dexter v")));
+	CHECK(capture_empty(cap_err));
+	Str help_after[] = { S("def"), S("--help") };
+	CHECK(run_cmd(os, proj, help_after, ARRLEN(help_after)) == 0);
+	CHECK(capture_has(cap_out, S("usage: dexter")));
+	CHECK(capture_empty(cap_err));
+	Str no_args[] = { S("unused") }; // nargs 0: the array is never read
+	CHECK(run_cmd(os, proj, no_args, 0) == 2);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("usage: dexter")));
+	Str bogus[] = { S("--bogus") };
+	CHECK(run_cmd(os, proj, bogus, ARRLEN(bogus)) == 2);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_has(cap_err, S("dexter: option `--bogus`: unknown flag\n")));
+
 	// two files with a same-named function holding a same-named local: the
 	// cursor's own file wins, the other file's local is not an answer
 	Str proj2 = under(&perm, "scope2/proj");

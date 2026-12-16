@@ -45,16 +45,24 @@ $(addsuffix .run,$(SUITES)): %.run: %
 	rm -rf $$d; \
 	exit $$status
 
-# no command exists yet: the usage text on stderr and exit 2 are all there is
+# only the compiled binary proves it boots: --help and --version answer at
+# exit 0, a bare invocation is a usage error at exit 2. Both streams are
+# merged here, which stream each lands on is pinned by the suites
 smoke: dexter-debug
-	@msg=$$(./dexter-debug 2>&1 >/dev/null); status=$$?; \
-	if [ $$status -ne 2 ]; then \
-		echo "FAIL smoke: exit $$status, want 2"; exit 1; \
-	fi; \
-	case "$$msg" in \
-	"usage: dexter"*) ;; \
-	*) echo "FAIL smoke: no usage text on stderr"; exit 1;; \
-	esac
+	@check() { \
+		want_rc=$$1; want=$$2; shift 2; \
+		got=$$(./dexter-debug "$$@" 2>&1); status=$$?; \
+		if [ $$status -ne $$want_rc ]; then \
+			echo "FAIL smoke: $${*:-bare} exit $$status, want $$want_rc"; exit 1; \
+		fi; \
+		case "$$got" in \
+		"$$want"*) ;; \
+		*) echo "FAIL smoke: $${*:-bare} output does not start '$$want'"; exit 1;; \
+		esac; \
+	}; \
+	check 0 "usage: dexter" --help; \
+	check 0 "dexter v" --version; \
+	check 2 "usage: dexter"
 
 # the glue in editors/vim is Vim9script, so its check is a headless Vim rather than
 # a compiler; without vim on the box the script prints its one note and exits 0.

@@ -53,11 +53,33 @@ static const Str CLI_USAGE = S(
 	"\n"
 	"commands:\n"
 	"  init [ROOT]                          initialize ROOT's local index\n"
-	"  session [--path PATH] [ROOT]         long-lived server over stdin/stdout\n"
 	"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
 	"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
 	"  callers [--path PATH] NAME           list every caller of NAME\n"
-	"  vim-highlight [--path PATH]          print the cached highlight file path\n");
+	"  session [--path PATH] [ROOT]         long-lived server over stdin/stdout\n"
+	"  vim-highlight [--path PATH]          print the cached highlight file path\n"
+	"\n"
+	"common options:\n"
+	"  -h, --help                           print this usage text and exit\n"
+	"  -v, --version                        print version and exit\n"
+);
+
+static const Str CLI_VERSION = S(
+	"dexter v0.0.0\n"
+	"Copyright (C) 2026 NRK.\n"
+	"License: public domain (Unlicense) <https://unlicense.org>\n"
+	"Upstream: <https://github.com/N-R-K/dexter>\n"
+);
+
+// rc 0 answers on stdout, anything else is the usage bail-out on stderr
+static int
+print_bail(AppCtx *ctx, int rc, Str s)
+{
+	Out *o = rc == 0 ? ctx->out : ctx->err;
+	out_str(o, s);
+	out_flush(o);
+	return rc == 0 && o->err ? 1 : rc;
+}
 
 static int
 dexter_run(Os *os, AppCtx *ctx)
@@ -83,22 +105,18 @@ dexter_run(Os *os, AppCtx *ctx)
 	} else if (str_eq(cmd, S("vim-highlight"))) {
 		id = CMD_VIM_HIGHLIGHT;
 	}
-	if (id == CMD_NONE) {
-		out_str(err, CLI_USAGE);
-		out_flush(err);
-		return 2;
-	}
 	bool named = id == CMD_DEF || id == CMD_REFS || id == CMD_CALLERS;
+	bool cmd_valid = id != CMD_NONE;
 
 	Cli cli = {0};
-	OptCtx o = { .args = ctx->args + 1, .nargs = ctx->nargs - 1 };
+	OptCtx o = { .args = ctx->args + cmd_valid, .nargs = ctx->nargs - cmd_valid };
 	while (opt_next(&o)) {
 		Str arg = {0};
 		if (id != CMD_INIT && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
 			cli.path = arg;
-		}
-		if ((id == CMD_DEF || id == CMD_REFS) && opt(&o, 0, S("at")) &&
-		    opt_arg(&o, &arg)) {
+		} else if ((id == CMD_DEF || id == CMD_REFS) && opt(&o, 0, S("at")) &&
+		           opt_arg(&o, &arg))
+		{
 			AtHit at = at_parse(arg);
 			if (!at.ok) {
 				out_str(err, S("dexter: option `--at`: invalid LINE:COL\n"));
@@ -108,13 +126,24 @@ dexter_run(Os *os, AppCtx *ctx)
 			cli.at_line = at.line;
 			cli.at_col = at.col;
 			cli.has_at = true;
+		} else if (opt(&o, 'h', S("help"))) {
+			return print_bail(ctx, 0, CLI_USAGE);
+		} else if (opt(&o, 'v', S("version"))) {
+			return print_bail(ctx, 0, CLI_VERSION);
 		}
 	}
 	if (o.err) {
 		out_strv(err, S("dexter: option `"), o.flag, S("`: "),
-			OPT_ERR_MSG[o.err], S("\n"));
+		         OPT_ERR_MSG[o.err], S("\n"));
 		out_flush(err);
 		return 2;
+	}
+	if (!cmd_valid) {
+		// an empty first argument is the usage bail-out, not a subcommand
+		if (cmd.len > 0 && !str_match(cmd, S("-"), STR_PREFIX)) {
+			out_strv(err, S("dexter: unknown subcommand: "), cmd, S("\n"));
+		}
+		return print_bail(ctx, 2, CLI_USAGE);
 	}
 	if (named) {
 		if (o.nargs != 1) {

@@ -13,6 +13,8 @@ dexter \- tree\-sitter based C/C++ code indexer
 \fBdexter session\fR [\fB\-\-path\fR \fIPATH\fR] [\fIROOT\fR]
 .PP
 \fBdexter vim\-highlight\fR [\fB\-\-path\fR \fIPATH\fR]
+.PP
+\fBdexter\fR \fB<\-\-help|\-\-version>\fR
 .SH DESCRIPTION
 .B dexter
 indexes C and C++ source files with tree\-sitter and answers name queries
@@ -42,8 +44,7 @@ scopes and files. \fB\-\-path\fR and \fB\-\-at\fR narrow the common
 cases (see \fBOPTIONS\fR).
 .PP
 For the Vim plugin, which wraps these commands, see the Vim help
-document \fIdexter.txt\fR (\fB:help dexter\fR). With no command, dexter
-prints a usage summary to standard error and exits 2.
+document \fIdexter.txt\fR (\fB:help dexter\fR).
 .SH COMMANDS
 .TP
 \fBinit\fR [\fIROOT\fR]
@@ -83,6 +84,13 @@ first non\-option argument), and the \fB\-\-flag=value\fR form is
 accepted wherever \fB\-\-flag\fR \fIvalue\fR is shown. A lone \-\- ends
 option parsing.
 .TP
+\fB\-h\fR, \fB\-\-help\fR
+Print the usage summary to standard output and exit 0. Accepted with or
+without a subcommand.
+.TP
+\fB\-v\fR, \fB\-\-version\fR
+Print the version to standard output and exit 0.
+.TP
 \fB\-\-path\fR \fIPATH\fR
 Find the index by walking up from \fIPATH\fR: from \fIPATH\fR itself
 if it is a directory, otherwise from its parent. Without
@@ -117,7 +125,8 @@ least 1), and an overflowing value is capped.
 .SH "EXIT STATUS"
 .TP
 .B 0
-Success, including a query with no hits.
+Success, including a query with no hits and a successful \fB\-\-help\fR or
+\fB\-\-version\fR.
 .TP
 .B 1
 Failure: no index found, an unreadable or damaged index, a failed
