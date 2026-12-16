@@ -12,7 +12,8 @@ loads `editors/vim/` that way); this branch is for the clean clone only.
 
 Where: plugin source is `editors/vim/plugin/dexter.vim` and
 `editors/vim/autoload/dexter.vim`; install requirements and the plugin
-surface are owned by `docs/vim-plugin.md`; the version coupling is the
+surface are owned by `editors/vim/doc/dexter.txt` (internals in
+`docs/vim-plugin.md`); the version coupling is the
 session protocol in `src/session.c` (`cmd_session`) and
 `vim-highlight` (`cmd_vim_highlight` in `src/query.c`) reaching
 `sync_maybe_highlight` in `src/sync.c` via `sync_refresh_disc`.
@@ -29,7 +30,7 @@ Approach, decided at filing: orphan branch with incremental commits,
 fast-forward pushes only (not `git subtree split`).
 
 - First tagged release: create the orphan `vim` branch. Root commit
-  holds `plugin/` and `autoload/` copied from that tag's `editors/vim/`,
+  holds `plugin/`, `autoload/` and `doc/` copied from that tag's `editors/vim/`,
   `UNLICENSE` from the repo root at that tag, and a branch-only README
   (its source of truth lives on the `vim` branch, not the
   full-source branch).
@@ -45,15 +46,15 @@ fast-forward pushes only (not `git subtree split`).
   fast-forward.
 
 Branch README contents: the manager install forms (branch and tagged
-pin), a short summary of the requirements in `docs/vim-plugin.md`,
+pin), a short summary of the requirements in `editors/vim/doc/dexter.txt`,
 and the pairing rule — `vim-vX.Y.Z` pairs with dexter `vX.Y.Z`, the
 branch tip pairs with the latest tagged release, never with a dev
 build. The fuller pairing investigation (a protocol version
 handshake) is an open question in `docs/PLAN.md`, not part of this
 ticket.
 
-Verification needed, per release: the branch's `plugin/` and
-`autoload/` trees diff empty against the source tag's `editors/vim/`,
+Verification needed, per release: the branch's `plugin/`,
+`autoload/` and `doc/` trees diff empty against the source tag's `editors/vim/`,
 and the branch's `UNLICENSE` diffs empty against the tag's repo-root
 `UNLICENSE`, before pushing (the orphan copy is manual; these are
 its completeness checks), and the push is fast-forward. At first

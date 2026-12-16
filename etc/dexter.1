@@ -1,0 +1,189 @@
+.TH DEXTER 1 "December 16, 2026" "" "User Commands"
+.SH NAME
+dexter \- tree\-sitter based C/C++ code indexer
+.SH SYNOPSIS
+\fBdexter init\fR [\fIROOT\fR]
+.PP
+\fBdexter def\fR [\fB\-\-path\fR \fIPATH\fR] [\fB\-\-at\fR \fILINE:COL\fR] \fINAME\fR
+.PP
+\fBdexter refs\fR [\fB\-\-path\fR \fIPATH\fR] [\fB\-\-at\fR \fILINE:COL\fR] \fINAME\fR
+.PP
+\fBdexter callers\fR [\fB\-\-path\fR \fIPATH\fR] \fINAME\fR
+.PP
+\fBdexter session\fR [\fB\-\-path\fR \fIPATH\fR] [\fIROOT\fR]
+.PP
+\fBdexter vim\-highlight\fR [\fB\-\-path\fR \fIPATH\fR]
+.SH DESCRIPTION
+.B dexter
+indexes C and C++ source files with tree\-sitter and answers name queries
+over the index: definitions, every occurrence, and callers.
+.PP
+Indexing is per project root. The \fBinit\fR command creates an index
+directory named \fI.dexter\fR in the root, and the query commands find
+the nearest \fI.dexter\fR at or above the starting point (see
+\fB\-\-path\fR below), refresh it if sources changed, and then answer.
+Source discovery when the index is built or refreshed uses
+.BR git\-ls\-files (1)
+(tracked and untracked, non\-ignored files) when the root is a git work
+tree and \fBdexter\fR can run \fBgit\fR; otherwise it walks the
+filesystem, skipping dotfiles and dot\-directories.
+.PP
+Indexed extensions are \fI.c\fR and \fI.h\fR for C, and \fI.cc\fR,
+\fI.cpp\fR, \fI.cxx\fR, \fI.hh\fR, \fI.hpp\fR and \fI.hxx\fR for C++.
+\fI.h\fR files are always parsed as C. The tree\-sitter grammars
+\fIlibtree\-sitter\-c\fR and \fIlibtree\-sitter\-cpp\fR are loaded at
+runtime from the normal library search path; see \fBLIMITATIONS\fR for
+what a missing grammar does.
+.PP
+dexter is name\-based: it records where each name is defined, used, and
+called, with the enclosing scope name, but it does not resolve types. A
+query for a name can therefore return same\-named symbols from other
+scopes and files. \fB\-\-path\fR and \fB\-\-at\fR narrow the common
+cases (see \fBOPTIONS\fR).
+.PP
+For the Vim plugin, which wraps these commands, see the Vim help
+document \fIdexter.txt\fR (\fB:help dexter\fR). With no command, dexter
+prints a usage summary to standard error and exits 2.
+.SH COMMANDS
+.TP
+\fBinit\fR [\fIROOT\fR]
+Create the index for \fIROOT\fR (default: the current directory, which
+must be a directory) and index its sources. Prints
+"already initialized" and exits successfully when a current index
+already exists; otherwise
+it builds or repairs and refreshes the index. Queries refresh the
+index automatically when sources change.
+.TP
+\fBdef\fR [\fB\-\-path\fR \fIPATH\fR] [\fB\-\-at\fR \fILINE:COL\fR] \fINAME\fR
+Print the definitions of \fINAME\fR.
+.TP
+\fBrefs\fR [\fB\-\-path\fR \fIPATH\fR] [\fB\-\-at\fR \fILINE:COL\fR] \fINAME\fR
+Print every occurrence of \fINAME\fR: definitions, uses, and calls.
+.TP
+\fBcallers\fR [\fB\-\-path\fR \fIPATH\fR] \fINAME\fR
+Print every call site of \fINAME\fR.
+.PP
+All three queries print one hit per line as
+\fIpath\fR:\fIline\fR:\fIcol\fR: followed by the source line, with
+paths absolute. No hits prints nothing and still exits successfully.
+With \fB\-\-path\fR, \fBdef\fR orders its hits nearest\-first by
+closeness of the defining file to the given file.
+.TP
+\fBsession\fR [\fB\-\-path\fR \fIPATH\fR] [\fIROOT\fR]
+Internal. Used by editor plugins for long\-lived queries and
+file\-change notifications. Give at most one of \fB\-\-path\fR or
+\fIROOT\fR.
+.TP
+\fBvim\-highlight\fR [\fB\-\-path\fR \fIPATH\fR]
+Internal. Used by editor plugins to print the path of the cached
+highlight file.
+.SH OPTIONS
+Options must appear before \fINAME\fR (option parsing stops at the
+first non\-option argument), and the \fB\-\-flag=value\fR form is
+accepted wherever \fB\-\-flag\fR \fIvalue\fR is shown. A lone \-\- ends
+option parsing.
+.TP
+\fB\-\-path\fR \fIPATH\fR
+Find the index by walking up from \fIPATH\fR: from \fIPATH\fR itself
+if it is a directory, otherwise from its parent. Without
+\fB\-\-path\fR, the walk starts at the current directory. For
+\fBdef\fR and \fBrefs\fR, \fIPATH\fR also names the buffer file a
+cursor position in \fB\-\-at\fR refers to.
+.TP
+\fB\-\-at\fR \fILINE:COL\fR
+\fBdef\fR and \fBrefs\fR only; the position is 1-based, and it only
+takes effect together with \fB\-\-path\fR (without \fB\-\-path\fR the
+answer is the plain name\-wide one). Treat \fILINE:COL\fR as a cursor
+position in the \fB\-\-path\fR file and narrow the answer to that
+cursor's scope: for \fBdef\fR, definitions in the scope enclosing the
+cursor are preferred, then file\-scope definitions, then the plain
+name\-wide answer; for \fBrefs\fR, only an enclosing local variable or
+parameter of that name in that scope (a global's uses stay name\-wide).
+When the cursor does not resolve to such a scope, the answer is the
+plain name\-wide one.
+.SH FILES
+.TP
+\fIROOT/.dexter\fR
+The index directory created by \fBinit\fR, holding one segment file
+per source file under \fIseg/\fR plus cached highlight data. Do not
+edit it by hand; delete it and re\-run \fBdexter init\fR to rebuild
+from scratch.
+.SH ENVIRONMENT
+.TP
+.B DEXTER_NTHREADS
+Number of worker threads used while refreshing the index. A positive
+decimal integer; unset or invalid uses the number of online CPUs (at
+least 1), and an overflowing value is capped.
+.SH "EXIT STATUS"
+.TP
+.B 0
+Success, including a query with no hits.
+.TP
+.B 1
+Failure: no index found, an unreadable or damaged index, a failed
+refresh, or no usable grammar for the discovered sources.
+Diagnostics go to standard error, prefixed \fBdexter:\fR.
+.TP
+.B 2
+Usage error: unknown command or option, a missing or extra argument,
+or an invalid \fB\-\-at\fR value.
+.SH EXAMPLES
+Index a project and look up a function:
+.PP
+.nf
+$ cd ~/src/dexter
+$ dexter init .
+indexed src/core.c
+\&...
+files=15 indexed=15 skipped=0 removed=0 errors=0
+$ dexter def str_trim
+~/src/dexter/src/core.c:233:1: str_trim(Str s, ...)
+.fi
+.PP
+Every use of a function name, from a cursor in one of its callers
+(\fB\-\-at\fR narrows only locals and parameters; see \fBOPTIONS\fR):
+.PP
+.nf
+$ dexter refs \-\-path tests/test.c \-\-at 745:12 str_trim
+~/src/dexter/tests/test.c:745:12: check_str(str_trim(...), ...);
+\&...
+.fi
+.PP
+Every caller of a function, from anywhere under the indexed root:
+.PP
+.nf
+$ dexter callers \-\-path src/core.c str_trim
+~/src/dexter/tests/test.c:745:12: check_str(str_trim(...), ...);
+\&...
+.fi
+.SH LIMITATIONS
+.IP \(bu 2
+C and C++ only, with the extensions listed under \fBDESCRIPTION\fR;
+\fI.h\fR files always parse as C, even when they contain C++.
+.IP \(bu 2
+Namespaces are not indexed as scopes, though a qualified C++ name such
+as \fBWidget::draw\fR is recorded under both its tail and its full
+spelling, so either form finds it. Template parameter lists are not
+walked, and a few constructs the C++ grammar misparses (some
+conversion operators) extract nothing.
+.IP \(bu 2
+Name\-based matching only (see \fBDESCRIPTION\fR): field accesses such
+as \fBp.x\fR cannot be resolved to a particular struct, and same\-named
+locals in other functions can appear in name\-wide answers.
+.IP \(bu 2
+A missing or incompatible tree\-sitter grammar drops its whole
+language from the index with a diagnostic naming the language and
+library; other languages still index. If files were discovered and no
+needed grammar loads at all, indexing fails.
+.IP \(bu 2
+dexter requires inotify file\-change notification at the OS level for
+its editor sessions; it is developed and tested on Linux. Other POSIX
+systems providing inotify (for example BSDs via libinotify) are
+untested and may need build adjustments (inotify headers and library)
+to build at all.
+.SH "SEE ALSO"
+.BR git\-ls\-files (1),
+.BR vim (1)
+.PP
+Vim plugin documentation: \fB:help dexter\fR (installed
+\fIdexter.txt\fR).

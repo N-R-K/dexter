@@ -13,7 +13,8 @@ serves one already-initialized root over stdin/stdout and refreshes only
 what its directory watches report changed, instead of paying a full stat
 pass per query (the protocol and the lifetime rules are in
 [PLAN.md](PLAN.md#session-built)). The Vim glue that consumes these commands lives in `editors/vim/` and is
-documented in [vim-plugin.md](vim-plugin.md); it is disclosed there so a core
+documented in [vim-plugin.md](vim-plugin.md) (internals; the user surface
+is in `editors/vim/doc/dexter.txt`); it is disclosed there so a core
 change need not load it. The format, refresh model and threading decision —
 the *why* behind this *what* — are in [PLAN.md](PLAN.md).
 

@@ -8,14 +8,14 @@ if v:version < 902
   finish
 endif
 # dexter: commands and <Plug> mappings only. No key is mapped by default;
-# the surface is documented in docs/vim-plugin.md in the dexter tree. Every
-# function lives in autoload/, so loading this file costs nothing.
+# the surface is documented in editors/vim/doc/dexter.txt (:help dexter).
+# Every function lives in autoload/, so loading this file costs nothing.
 if exists('g:loaded_dexter')
   finish
 endif
 g:loaded_dexter = 1
 
-# options go through g:DexterOptionsSet() below; see docs/vim-plugin.md
+# options go through g:DexterOptionsSet() below; see :help dexter-options
 
 # calling it loads the autoload on first use
 def g:DexterOptionsSet(opts: dict<any>)

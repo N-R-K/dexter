@@ -1,0 +1,123 @@
+*dexter.txt*       Code navigation for Vim, via dexter
+
+                                  dexter
+                        Code navigation for Vim
+
+*dexter*
+
+INTRODUCTION                                                    *dexter-intro*
+
+dexter indexes source files with tree-sitter (`init`, `def`, `refs`,
+`callers`; see `man dexter`). This plugin wraps it for Vim:
+
+  - `Ctrl-]` jumps to a definition.
+  - References and callers open in the quickfix list.
+  - Macro, type and enum names from the index are highlighted.
+
+Requirements: Vim 9.2 or later, a `dexter` binary on $PATH (or the
+`executable` option, |dexter-options|), and one index per project,
+built with `:DexterInit DIR` (below). Currently indexes C and C++.
+
+
+COMMANDS                                                                *dexter-commands*
+
+    :DexterDef [NAME]        jump to the definition of NAME
+    :DexterRefs [NAME]       all occurrences of NAME, in quickfix
+    :DexterCallers [NAME]    all call sites of NAME, in quickfix
+    :DexterInit DIR          build the index for DIR (argument required)
+
+With no NAME, the word under the cursor is used. NAME may be qualified
+for C++, such as `Widget::draw`. In a quickfix window the name and file
+come from the entry under the cursor (`Ctrl-]` there still asks for its
+usual name; only the file comes from the entry).
+
+Several definitions: jump to the first, open quickfix on all (unless
+`multi_def_qflist` is off; `:copen` still reaches the list).
+
+An empty refs/callers answer prints `dexter: no hits for NAME` and
+leaves the previous quickfix list unchanged.
+
+On a miss, `:DexterDef` falls back to searching through 'path'
+`#include`s (:ijump style, for a prototype in a header dexter never
+indexed), then to a 'tags' file if you have one. With no index above
+the file you get `no index above ... (run :DexterInit DIR)`: run
+`:DexterInit DIR` at the project root. Queries
+refresh the index after edits; no save hook is needed.
+
+MAPPINGS                                                                *dexter-mappings*
+
+Nothing is mapped by default except `Ctrl-]` (via 'tagfunc'). Map the
+<Plug> wrappers to whatever you like:
+
+    nmap <leader>d <Plug>(dexter-def)
+    nmap <leader>r <Plug>(dexter-refs)
+    nmap <leader>c <Plug>(dexter-callers)
+
+`:DexterInit` has no <Plug> mapping: it takes a directory argument.
+
+OPTIONS                                                                *dexter-options*
+
+Call `g:DexterOptionsSet({...})` to merge options (only named keys
+change). For auto-loaded installs, define a `User DexterSetup` autocmd
+first; the plugin fires it at load:
+
+    augroup dexter-setup
+      autocmd!
+      autocmd User DexterSetup call g:DexterOptionsSet({'bind_tagfunc': 0})
+    augroup end
+
+Key                Meaning                                   Unset
+-----------------  ----------------------------------------  --------
+enable_defaults    master switch for the ambient features    on
+bind_tagfunc       'tagfunc' in C/C++ and quickfix buffers   inherit
+highlight_keywords keyword highlighting on buffer enter      inherit
+multi_def_qflist   quickfix on a multi-definition jump       inherit
+executable         dexter binary to run                      'dexter'
+
+Values: `v:true`/`v:false`, `1`/`0`, or strings (truthy unless `''` or
+`'0'`). The three feature keys inherit: specific key, then
+`enable_defaults`, then on. `v:null` removes a key again. An unknown
+key is refused with a message naming the valid ones.
+
+    {'bind_tagfunc': 0}        only Ctrl-] back to stock tags
+    {'enable_defaults': 0}     all ambient behaviour off (commands stay live)
+    {'executable': '/path/to/dexter'}   binary not on $PATH
+
+Edits apply on next enter or reload, except 'tagfunc' binding, which
+is re-read only when a filetype is (re)set: reopen, or `:setfiletype`.
+
+HIGHLIGHTING                                                        *dexter-highlight*
+
+In an indexed project, opening a C/C++ buffer highlights indexed
+names: macros as `dexterDefine` (linked to `cDefine`), typedefs and
+struct/union/enum tags as `dexterType` (linked to `cType`), and enum
+constants as `dexterConstant` (linked to `Constant`). Links are
+`hi def link`, so your own `:highlight` definitions win. No index, or
+`highlight_keywords` off, means no highlighting and no error.
+
+TROUBLESHOOTING                                                      *dexter-troubleshooting*
+
+"no index above <path>":
+    Run `:DexterInit DIR` at the project root, an ancestor of the
+    file. Indexing a subdirectory does not cover files above it.
+
+"dexter: requires Vim 9.2 or later":
+    Older Vim refuses to load the plugin and registers nothing.
+
+"dexter: not found (executable option)":
+    Install dexter, or set {'executable': '/path/to/dexter'}.
+
+`Ctrl-]` does the wrong thing, or stays stock:
+    It rides 'tagfunc' only in C/C++ and quickfix buffers inside an
+    indexed project, and only when `bind_tagfunc` is on (see
+    |dexter-options| for the mid-session re-read rule).
+
+A name is not found, or the wrong same-named symbol shows up:
+    Matching is by name, not by type, so same-named symbols in other
+    scopes or files can appear; a cursor in a source buffer narrows
+    `:DexterDef` and `:DexterRefs` to that scope. Headers are read as
+    C, so C++-only spellings in a `.h` file may miss. If a whole
+    language is missing, its tree-sitter grammar is probably not
+    installed: `dexter init DIR` in a terminal says so on stderr.
+
+vim:tw=78:ts=8:ft=help:norl:

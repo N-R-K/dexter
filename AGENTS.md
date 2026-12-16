@@ -12,8 +12,9 @@ is the index that owns the fuller trigger table when editing docs:
   (unity build, `os_*` contracts, deferred work, test suites).
 - Changing a decided behaviour, or asking why: [docs/PLAN.md](docs/PLAN.md)
   (segment format, extraction limits, threading, rejected alternatives).
-- Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (`editors/vim/` glue,
-  highlight cache, smoke test) — disclosed, never loaded for core work.
+- Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (internals:
+  `editors/vim/` glue, highlight cache, smoke test; user surface in
+  `editors/vim/doc/dexter.txt`) — disclosed, never loaded for core work.
 
 Style: C11 / NRK conventions. Load the nrk-style skill for any new code, and
 before adding an interface, function or data type. ***DO NOT SKIP THIS.***
@@ -40,7 +41,8 @@ not the file name:
 | POSIX syscalls (`os_read`, inotify watches), `main`, the startup 1.5 GiB arena, `os_oom` | `src/main_posix.c` (includes `src/watcher_inotify.c`) — the only platform files |
 | Unit tests over a fake platform | `tests/test.c` + `tests/harness.c` |
 | Real POSIX seam and end-to-end CLI behaviour | `tests/posix-test.c` |
-| Vim commands, mappings, highlight sourcing | `editors/vim/` — read [docs/vim-plugin.md](docs/vim-plugin.md) first |
+| Vim commands, mappings, highlight sourcing | `editors/vim/` — read `editors/vim/doc/dexter.txt` (user surface) and [docs/vim-plugin.md](docs/vim-plugin.md) (internals) first |
+| User-facing docs (README advertisement/onboarding, manpage, Vim help) | `README.md`, `etc/dexter.1`, `editors/vim/doc/dexter.txt` — manpage owns CLI, Vim help owns plugin surface |
 
 ## Build and test
 
