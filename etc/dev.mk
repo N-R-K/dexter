@@ -14,7 +14,7 @@ TSAN = -O1 -g -DDEBUG -fsanitize=thread -fno-omit-frame-pointer
 # one target per suite, so `make -j test` runs them together
 SUITES = tests/test tests/posix-test tests/posix-test-tsan
 
-.PHONY: test unit lint analyze analyze-gcc analyze-clang-tidy hooks dev-clean smoke vim-test $(addsuffix .run,$(SUITES))
+.PHONY: test unit lint analyze analyze-gcc analyze-clang-tidy hooks dev-clean smoke vim-test vim-test-main vim-test-slow $(addsuffix .run,$(SUITES))
 
 dexter-debug: src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
@@ -57,9 +57,13 @@ smoke: dexter-debug
 	esac
 
 # the glue in editors/vim is Vim9script, so its check is a headless Vim rather than
-# a compiler; without vim on the box the script prints its one note and exits 0
-vim-test: dexter-debug
-	@./tests/vim-smoke.sh ./dexter-debug
+# a compiler; without vim on the box the script prints its one note and exits 0.
+# two shards as separate targets, each building its own fixture, so make's -j
+# schedules them against the suites instead of serially inside one recipe
+vim-test: vim-test-main vim-test-slow
+
+vim-test-main vim-test-slow: vim-test-%: dexter-debug
+	@./tests/vim-smoke.sh ./dexter-debug $*
 
 # Reminders the compiler cannot give, over the change at hand: a clean run is
 # silent, and whatever it prints is worth acting on before a commit. Run

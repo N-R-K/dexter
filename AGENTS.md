@@ -45,11 +45,11 @@ not the file name:
 ## Build and test
 
 	make                        # ./dexter, release
-	make -s -f etc/dev.mk test  # both suites under ASan/UBSan, then the smoke check
+	make -s -f etc/dev.mk -j4 test  # both suites under ASan/UBSan, then the smoke check
 	make -s -f etc/dev.mk unit  # fake-platform suite only, the fast edit loop; test stays the gate
 	make -s -f etc/dev.mk -j4 lint analyze  # diff reminders + strict static analysis, one run (see below)
 
-Success is silent: `make -s -f etc/dev.mk test` prints nothing and exits 0.
+Success is silent: `make -s -f etc/dev.mk -j4 test` prints nothing and exits 0.
 Failure prints diagnostics, so keep suites and recipes that way.
 
 ***ALWAYS run `lint+analyze` before a new commit*** and act on

@@ -340,8 +340,11 @@ terminals differ in which they send for Ctrl-\.
 
 ## Tests
 
-`tests/vim-smoke.sh` (the phony `vim-test`, part of `make test`) runs the
-glue in a headless Vim over a fixture project that ran `dexter init` once,
+`tests/vim-smoke.sh` (the phony `vim-test-main`/`vim-test-slow` targets
+behind `vim-test`, part of `make test`) runs the glue in a headless Vim
+per shard -- main (the a.c narrative, options and weird path) and slow
+(the delayed-session block) -- each over its own fixture tree that ran
+`dexter init` once (the shards run concurrently under `make -j`),
 pinning the behaviours above (`systemlist()` merging stderr, `tagfunc` `cmd`
 coordinates, the miss/error shape, plus the session transport: warm answers,
 an external edit, both hit-text paths, the quickfix-stack restore

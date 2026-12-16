@@ -40,8 +40,18 @@ filetype on
 syntax on
 call g:DexterOptionsSet({'executable': $DEXTER_BIN})
 var index = $DEXTER_PROJ .. '/.dexter'
+# two shards run concurrently (see vim-smoke.sh): main is the a.c narrative,
+# slow is the delayed-session block; their fixture files are disjoint.
+# srcwin/savecwd are declared here so both main parts share them across
+# the slow branch in between
+var shard = empty($DEXTER_SHARD) ? 'main' : $DEXTER_SHARD
+assert_true(shard ==# 'main' || shard ==# 'slow',
+  'DEXTER_SHARD is main or slow, got "' .. shard .. '"')
+var srcwin = 0
+var savecwd = ''
 
 try
+  if shard != 'slow'
   # the fixture ran `dexter init` before Vim: the index is local and complete,
   # with no root file and nothing else written
   assert_equal(3, len(glob(index .. '/seg/*.seg', false, true)), 'init built the segments')
@@ -51,7 +61,7 @@ try
 
   # the FileType autocmd wired Ctrl+] to dexter
   execute 'edit ' .. fnameescape($DEXTER_PROJ .. '/src/a.c')
-  var srcwin = win_getid()  # the quickfix window steals the cursor
+  srcwin = win_getid()  # the quickfix window steals the cursor
   assert_equal('dexter#Def', &l:tagfunc, 'tagfunc')
 
   # warm the session before pinning on it: the first query in a fresh session
@@ -503,7 +513,7 @@ try
   mkdir(inittree .. '/src', 'p')
   writefile(['int initsym(void)', '{', "\treturn 3;", '}', '',
     'int useinit(void)', '{', "\treturn initsym();", '}'], inittree .. '/src/i.c')
-  var savecwd = getcwd()
+  savecwd = getcwd()
   execute 'cd ' .. fnameescape(inittree)
   execute 'edit ' .. fnameescape(inittree .. '/src/i.c')
   messages clear
@@ -567,6 +577,8 @@ try
   assert_true(!isdirectory(inittree .. '/nosuchdir'), 'failed DexterInit creates nothing')
   execute 'cd ' .. fnameescape(savecwd)
   win_gotoid(srcwin)
+  endif
+  if shard == 'slow'
 
   # a session that answers slowly: the 256 ms budget cancels the first query
   # as a miss, the next fails fast busy, and once the delayed reply has
@@ -588,6 +600,7 @@ try
   # returns (the reply cannot land while the spawn still sleeps), then the
   # cache sources on completion with no further BufEnter
   execute 'edit! ' .. fnameescape(proj2 .. '/src/z.c')
+  srcwin = win_getid()
   assert_equal(-1, get(b:, 'dexter_hl_mtime', -1), 'async highlight: BufEnter did not wait')
   WaitHlMtime()
   assert_true(get(b:, 'dexter_hl_mtime', -1) != -1, 'async highlight lands without another BufEnter')
@@ -667,6 +680,8 @@ try
   assert_equal('int zeta2(void)', getqflist()[0].text, 'hit text from disk')
   call g:DexterOptionsSet({'executable': $DEXTER_BIN, 'highlight_keywords': v:null})
   win_gotoid(srcwin)
+  endif
+  if shard != 'slow'
 
   # a binary speaking the wrong protocol version: the greeting mismatch
   # kills the session and the query misses, with one clear message. All
@@ -840,6 +855,7 @@ try
   assert_equal(['w.c:1:5', 'w.c:8:9'], Coords(getqflist()), 'percent-coded path hits')
   assert_equal(weird .. '/src/w.c', fnamemodify(bufname(getqflist()[0].bufnr), ':p'),
     'decoded hit path')
+  endif
 catch
   v:errors->add('exception: ' .. v:exception .. ' @ ' .. v:throwpoint)
 endtry

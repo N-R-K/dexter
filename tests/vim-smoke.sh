@@ -3,7 +3,8 @@
 # queries, the highlight list, and the automatic refresh behind every query. The
 # fixture is a local `.dexter` that `dexter init` built once, up front. Vim is no
 # dependency of the core, so a missing vim or binary is a skip with one note, not
-# a failure.
+# a failure. Usage: vim-smoke.sh BIN [main|slow] -- one shard per invocation;
+# dev.mk's vim-test-main/-slow targets run the two shards under make's -j.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,6 +13,11 @@ bin=${1:-./dexter-debug}
 case $bin in
 /*) ;;
 *) bin=$root/$bin ;;
+esac
+shard=${2:-main}
+case $shard in
+main|slow) ;;
+*) echo "FAIL vim-test: shard $shard is not main or slow" >&2; exit 1 ;;
 esac
 
 if ! command -v vim >/dev/null 2>&1; then
@@ -145,17 +151,22 @@ EOF
 chmod +x "$tmp/dexter-count"
 
 # -u NONE leaves 'loadplugins' off, so ask for the plugin on the runtimepath;
-# the test then talks to the plugin as any other user's Vim would
-DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_BADVER=$tmp/dexter-badver DEXTER_COUNT_SHIM=$tmp/dexter-count DEXTER_PROJ=$proj \
+# the test then talks to the plugin as any other user's Vim would. One shard
+# per invocation: main is the a.c narrative, slow the delayed-session block.
+# Each invocation builds its own fixture above, so the shards share nothing
+# and dev.mk can schedule them as separate targets under make's -j.
+DEXTER_BIN=$bin DEXTER_SHIM=$tmp/dexter-shim DEXTER_BADVER=$tmp/dexter-badver DEXTER_COUNT_SHIM=$tmp/dexter-count DEXTER_PROJ=$proj DEXTER_SHARD=$shard \
 	vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/editors/vim" --cmd 'set loadplugins' \
 		-S "$here/vim-smoke.vim"
 
-# User DexterSetup fires at the end of plugin load, before the first file:
+# main only: User DexterSetup fires at the end of plugin load, before the first file:
 # defined in --cmd (before plugins source), its veto leaves the opened
 # file's 'tagfunc' unset. This is the auto-loaded install's config path.
-vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/editors/vim" --cmd 'set loadplugins' \
-	--cmd "autocmd User DexterSetup call g:DexterOptionsSet({'bind_tagfunc': 0})" \
-	"$proj/src/toggle.c" \
-	-c "call writefile([&l:tagfunc], '$tmp/user-setup.out')" -c 'qall!'
-test -f "$tmp/user-setup.out"
-test -z "$(cat "$tmp/user-setup.out")"
+if [ "$shard" = main ]; then
+	vim -es -N -u NONE -i NONE --cmd "set runtimepath^=$root/editors/vim" --cmd 'set loadplugins' \
+		--cmd "autocmd User DexterSetup call g:DexterOptionsSet({'bind_tagfunc': 0})" \
+		"$proj/src/toggle.c" \
+		-c "call writefile([&l:tagfunc], '$tmp/user-setup.out')" -c 'qall!'
+	test -f "$tmp/user-setup.out"
+	test -z "$(cat "$tmp/user-setup.out")"
+fi
