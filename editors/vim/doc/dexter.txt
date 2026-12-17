@@ -8,10 +8,10 @@
 INTRODUCTION                                                    *dexter-intro*
 
 dexter indexes source files with tree-sitter (`init`, `def`, `refs`,
-`callers`; see `man dexter`). This plugin wraps it for Vim:
+`assign`, `callers`; see `man dexter`). This plugin wraps it for Vim:
 
   - `Ctrl-]` jumps to a definition.
-  - References and callers open in the quickfix list.
+  - References, assignments and callers open in the quickfix list.
   - Macro, type and enum names from the index are highlighted.
 
 Requirements: Vim 9.2 or later, a `dexter` binary on $PATH (or the
@@ -23,6 +23,7 @@ COMMANDS                                                                *dexter-
 
     :DexterDef [NAME]        jump to the definition of NAME
     :DexterRefs [NAME]       all occurrences of NAME, in quickfix
+    :DexterAssign [NAME]     assignment sites of NAME, in quickfix
     :DexterCallers [NAME]    all call sites of NAME, in quickfix
     :DexterInit DIR          build the index for DIR (argument required)
 
@@ -34,7 +35,7 @@ usual name; only the file comes from the entry).
 Several definitions: jump to the first, open quickfix on all (unless
 `multi_def_qflist` is off; `:copen` still reaches the list).
 
-An empty refs/callers answer prints `dexter: no hits for NAME` and
+An empty refs/assign/callers answer prints `dexter: no hits for NAME` and
 leaves the previous quickfix list unchanged.
 
 On a miss, `:DexterDef` falls back to searching through 'path'
@@ -52,6 +53,7 @@ Nothing is mapped by default except `Ctrl-]` (via 'tagfunc'). Map the
     nmap <leader>d <Plug>(dexter-def)
     nmap <leader>r <Plug>(dexter-refs)
     nmap <leader>c <Plug>(dexter-callers)
+    nmap <leader>a <Plug>(dexter-assign)
 
 `:DexterInit` has no <Plug> mapping: it takes a directory argument.
 
@@ -115,8 +117,9 @@ TROUBLESHOOTING                                                      *dexter-tro
 A name is not found, or the wrong same-named symbol shows up:
     Matching is by name, not by type, so same-named symbols in other
     scopes or files can appear; a cursor in a source buffer narrows
-    `:DexterDef` and `:DexterRefs` to that scope. Headers are read as
-    C, so C++-only spellings in a `.h` file may miss. If a whole
+    `:DexterDef`, `:DexterRefs` and `:DexterAssign` to that scope.
+    Headers are read as C, so C++-only spellings in a `.h` file may miss.
+    If a whole
     language is missing, its tree-sitter grammar is probably not
     installed: `dexter init DIR` in a terminal says so on stderr.
 

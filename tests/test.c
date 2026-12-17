@@ -585,8 +585,10 @@ test_cli_errors(Arena scratch)
 		(Str[]){ S("session"), S("one"), S("two") },
 		(Str[]){ S("session"), S("--at"), S("1:1") },
 		(Str[]){ S("session"), S("--path"), S("/tmp"), S("/p") },
+		(Str[]){ S("assign") },
+		(Str[]){ S("assign"), S("--at"), S("1"), S("foo") },
 	};
-	Size nargs[] = { 1, 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 4 };
+	Size nargs[] = { 1, 1, 4, 3, 3, 3, 2, 1, 4, 3, 3, 4, 4, 4, 4, 4, 4, 3, 3, 4, 1, 4 };
 	// the exact diagnostic per case, in case order: any single byte of output
 	// must not pass for the right complaint
 	Str wants[] = {
@@ -610,6 +612,8 @@ test_cli_errors(Arena scratch)
 		SC("dexter: session accepts at most one ROOT\n"),
 		SC("dexter: option `--at`: unknown flag\n"),
 		SC("dexter: session accepts --path or ROOT, not both\n"),
+		SC("dexter: assign needs one NAME\n"),
+		SC("dexter: option `--at`: invalid LINE:COL\n"),
 	};
 	for (Size i = 0; i < ARRLEN(cases); ++i) {
 		os.captured = 0;
@@ -653,7 +657,7 @@ test_segment(Arena *a)
 
 	SegHead h = segment_head((Str){ os.seg, os.seg_len });
 	CHECK(h.ok);
-	CHECK(h.format == 3); // the on-disk format version, pinned as a literal
+	CHECK(h.format == 4); // the on-disk format version, pinned as a literal
 	CHECK(h.name_count == 2);
 	CHECK(h.rec_count == 3);
 	CHECK(h.src_size == 123);
@@ -1206,7 +1210,7 @@ test_session(Arena *a)
 	Os os = {0};
 	fake_add(&os, S("/p"), S(""), OS_DIR);
 	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
-	fake_add(&os, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("int bsym;\nint setb(void) { bsym = 1; }\n"), OS_FILE); // bsym write at 2:18
 	fake_add(&os, S("/p/sub"), S(""), OS_DIR);
 	fake_add(&os, S("/p/sub/deep"), S(""), OS_DIR);
 	fake_add(&os, S("/p/sub/deep/c.c"), S("int csym;\n"), OS_FILE);
@@ -1217,12 +1221,14 @@ test_session(Arena *a)
 	// protocol basics over one scripted stdin: hits are TSV with no text
 	// field, framing ends each reply, a bad request errors and the loop
 	// continues, and quit ends the session (the last def is never read)
-	fake_feed(&os, S("def\talpha\t\t\nrefs\talpha\t\t\nbogus\ndef\t%zz\t\t\ndef\t\nquit\textra\nrefresh\textra\nhighlight\textra\nquit\ndef\talpha\t\t\n"));
+	fake_feed(&os, S("def\talpha\t\t\nrefs\talpha\t\t\nassign\talpha\t\t\nassign\tbsym\t\t\nbogus\ndef\t%zz\t\t\ndef\t\nquit\textra\nrefresh\textra\nhighlight\textra\nquit\ndef\talpha\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
 	check_str(captured1(&os), S(
 		".\thello\t1\t%2Fp\n"
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
+		".\tok\n"
+		"%2Fp%2Fb.c\t2\t18\n.\tok\n"
 		"!\tunknown request\n.\terror\n"
 		"!\tbad request\n.\terror\n"
 		"!\tbad request\n.\terror\n"

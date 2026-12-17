@@ -248,7 +248,7 @@ enum {
 	SEG_MAGIC_LEN = 8,
 	SEG_HEADER_LEN = 80,
 	SEG_REC_LEN = 16,
-	SEG_FORMAT = 3,
+	SEG_FORMAT = 4,
 	SEG_CODEC = 0,
 };
 
@@ -303,7 +303,7 @@ typedef struct { i32 loaded; OsError err[LANG_COUNT]; } InitLangsRes;
 // so the session loop needs the enum and the prototype up here)
 enum { LOOKUP_CLI = 0, LOOKUP_TSV };
 // which records a query answers: one bit per parse attribute
-enum { Q_ALL = 0xFF, Q_DEF = 1 << PA_DEF, Q_CALL = 1 << PA_CALL };
+enum { Q_ALL = 0xFF, Q_DEF = 1 << PA_DEF, Q_CALL = 1 << PA_CALL, Q_ASSIGN = 1 << PA_ASSIGN };
 
 typedef struct {
 	Str     path;

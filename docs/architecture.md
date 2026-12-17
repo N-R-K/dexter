@@ -2,12 +2,13 @@
 
 `dexter init [ROOT]` discovers the C/C++ sources under ROOT (default cwd),
 parses each with tree-sitter, and writes one index segment per file beneath
-`ROOT/.dexter`. `dexter def`, `refs` and `callers` find the nearest `.dexter`
-above `--path` (default cwd), refresh that index, and print the records whose
-attribute the command selects: definitions, every occurrence, or call sites.
+`ROOT/.dexter`. `dexter def`, `refs`, `assign` and `callers` find the
+nearest `.dexter` above `--path` (default cwd), refresh that index, and
+print the records whose attribute the command selects: definitions, every
+occurrence, assignment sites, or call sites.
 `dexter vim-highlight [--path PATH]` prints the path of the cached highlight
 file. `dexter session [--path PATH] [ROOT]` is the long-lived form of the
-three queries (plus `highlight`, which answers with the highlight-cache
+four queries (plus `highlight`, which answers with the highlight-cache
 path): it greets with its protocol version and the resolved root, then
 serves one already-initialized root over stdin/stdout and refreshes only
 what its directory watches report changed, instead of paying a full stat
@@ -46,7 +47,8 @@ includes it plus its own fake `os_*` and
 tree-sitter boundary), `sync.c` (`init`,
 the refresh-before-query update, which also writes the highlight cache, and
 the session's dirty refresh),
-`query.c` (the read path: `def`, `refs`, `callers`, `vim-highlight`, and the
+`query.c` (the read path: `def`, `refs`, `assign`, `callers`,
+`vim-highlight`, and the
 session's TSV answers — one-shot and session share `lookup_prepared`) and
 `session.c` (the session loop).
 
@@ -248,12 +250,10 @@ is answered by vendoring that grammar's `parser.c`, not by changing code.
 | incremental highlight regeneration | later; `highlight` regenerates whole after any change — see [session.md](session.md) |
 | kqueue/IOCP watch backends | later; the five watch primitives are backend-neutral, so each is one more `main_<platform>.c` |
 | `os_exit` (a fatal path that must flush first) | with that path |
-| `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see [Open questions](#open-questions) |
+| naming the *calling function* of a call site in `callers` output | declined; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) |
 
 ## Open questions
 
-- `assign`: the `PA_ASSIGN` mask bit exists; the command's output shape does
-  not.
 - C++ specifics: `--at` narrowing to a class scope for methods (method
   bodies are scoped to the method name today), and parsing `.h` files as
   C++ when they contain C++ rather than always as C.
@@ -280,7 +280,7 @@ Counts are printed only when something failed.
 | Suite | Covers |
 | --- | --- |
 | `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the percent codec, the usage text and the C extraction, plus the session loop (protocol framing, dirty refresh at O(changed) stats, retained-arena stability, the segment-front cache and its invalidation) over a fake platform with scripted stdin and watch events |
-| `tests/posix-test.c` | the real seam in a Makefile-created temporary directory passed as `argv[1]` and removed by the Makefile whatever the binary's exit (including `os_read` and the watch primitives), plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight`, the blocking `lock` wait, and a forked `session` answered across a live source edit, so `make -j test` is safe |
+| `tests/posix-test.c` | the real seam in a Makefile-created temporary directory passed as `argv[1]` and removed by the Makefile whatever the binary's exit (including `os_read` and the watch primitives), plus end-to-end `init`, refresh-before-query `def`/`refs`/`assign`/`callers`/`vim-highlight`, the blocking `lock` wait, and a forked `session` answered across a live source edit, so `make -j test` is safe |
 | `tests/posix-test-tsan` | `tests/posix-test.c` under ThreadSanitizer (`-fsanitize=thread`); the race check for the parallel refresh, in the `test` target alongside the plain suites |
 
 The Vim smoke suite (`vim-test`, part of `test`) and the manual `etc/vim.sh`

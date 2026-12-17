@@ -344,6 +344,40 @@ try
   assert_match('dexter: no hits', execute('messages'), 'no-hits message')
   win_gotoid(srcwin)
 
+  # assign: the writes only, from the cursor word and through <Plug>; the
+  # definition and the read are in no list. The lines are appended, asked
+  # about and removed again, so every line number below stays put.
+  var orig_last = line('$')
+  append(orig_last, ['', 'int assignme;', '', 'int setassign(void)', '{',
+    "\tassignme = 1;", "\tassignme += 2;", "\treturn assignme;", '}'])
+  write
+  cursor(orig_last + 6, 2)  # on the first `assignme` write
+  execute 'DexterAssign'
+  assert_equal(['a.c:' .. (orig_last + 6) .. ':2', 'a.c:' .. (orig_last + 7) .. ':2'],
+    Coords(getqflist()), 'DexterAssign coords')
+  assert_equal('dexter assign assignme', getqflist({'title': 1}).title, 'assign list title')
+  win_gotoid(srcwin)
+  WaitHlMtime()
+  cursor(orig_last + 6, 2)
+  execute "normal \<Plug>(dexter-assign)"
+  assert_equal(2, len(getqflist()), '<Plug>(dexter-assign)')
+  assert_equal('dexter assign assignme', getqflist({'title': 1}).title, '<Plug> assign list title')
+  win_gotoid(srcwin)
+  WaitHlMtime()
+  cursor(1, 1)
+  setqflist([], 'r')
+  execute 'DexterAssign assignme'
+  assert_equal(['a.c:' .. (orig_last + 6) .. ':2', 'a.c:' .. (orig_last + 7) .. ':2'],
+    Coords(getqflist()), 'DexterAssign NAME coords')
+  win_gotoid(srcwin)
+  WaitHlMtime()
+  deletebufline('%', orig_last + 1, '$')
+  write
+  dexter#Refs('alpha')
+  assert_equal(4, len(getqflist()), 'refs after the assign lines are removed')
+  win_gotoid(srcwin)
+  WaitHlMtime()
+
   # a source change written to disk is picked up by the next query: there is no
   # save hook and no explicit sync left, the CLI refreshes the index itself
   var segsizes_before: list<number> = []
@@ -358,7 +392,7 @@ try
     Coords(getqflist()), 'refreshed ref coords')
   # exactly one segment rebuilt, growing by the delta records: one new name
   # (6 blob bytes + 4 offset) and two 16-byte records (delta def, alpha call).
-  # format-3 layout: bump this with SEG_FORMAT (pinned in tests/test.c too)
+  # format-4 layout: bump this with SEG_FORMAT (pinned in tests/test.c too)
   var segsizes_after: list<number> = []
   for segf in segfiles
     segsizes_after->add(getfsize(segf))

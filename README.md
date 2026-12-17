@@ -1,10 +1,10 @@
 # Dexter
 
 Dexter is a code indexer that uses [tree-sitter][] for parsing.
-Comes with a vim plugin (the primary use-case). Queries support jump
-to definition, show all references and call sites. The vim plugin is
-also capable of highlighting types, macros and constants providing a
-richer semantic syntax highlighting.
+Comes with a vim plugin (the primary use-case). Queries support jump to
+definition, show all references, assignments and call sites. The vim
+plugin is also capable of highlighting types, macros and constants
+providing a richer semantic syntax highlighting.
 
 Dexter supports auto-refreshing the index on query, a long-lived session
 to do incremental reindexing of only the files that changed, including
@@ -34,15 +34,16 @@ Consider adding it in your global gitignore.
 ```
 
 Open any C/C++ file under the indexed root in vim and press `Ctrl+]` on a
-symbol, or use `:DexterRefs` / `:DexterCallers`. No further setup: queries
-auto-refresh the index when sources change.
+symbol, or use `:DexterRefs`, `:DexterAssign` and `:DexterCallers`. No
+further setup: queries auto-refresh the index when sources change.
 
 Nothing is mapped by default except `Ctrl+]` (via `'tagfunc'`), so bind
-refs and callers yourself with the `<Plug>` mappings:
+refs, assign and callers yourself with the `<Plug>` mappings:
 
 ```vim
 nmap <leader>r <Plug>(dexter-refs)
 nmap <leader>c <Plug>(dexter-callers)
+nmap <leader>a <Plug>(dexter-assign)
 ```
 
 The ambient behaviours, `Ctrl+]` riding `'tagfunc'` and keyword

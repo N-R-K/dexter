@@ -25,11 +25,13 @@ enddef
 command! -nargs=? DexterDef dexter#DefCmd(<q-args>)
 command! -nargs=? DexterRefs dexter#Refs(<q-args>)
 command! -nargs=? DexterCallers dexter#Callers(<q-args>)
+command! -nargs=? DexterAssign dexter#Assign(<q-args>)
 command! -nargs=? -complete=dir DexterInit dexter#Init(<q-args>)
 
 nnoremap <silent> <Plug>(dexter-def) <C-]>
 nnoremap <silent> <Plug>(dexter-refs) <Cmd>DexterRefs<CR>
 nnoremap <silent> <Plug>(dexter-callers) <Cmd>DexterCallers<CR>
+nnoremap <silent> <Plug>(dexter-assign) <Cmd>DexterAssign<CR>
 
 augroup dexter
   autocmd!

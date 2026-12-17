@@ -23,6 +23,7 @@ root is re-resolved from the file exactly as a one-shot query resolves it.
   ```
   def       <name> <path> <at>    at = LINE:COL or empty; `callers` has no <at>
   refs      <name> <path> <at>
+  assign    <name> <path> <at>
   callers   <name> <path>
   highlight                     refresh like a query, then reply with the highlight-cache path
   refresh                       force a full stat refresh now

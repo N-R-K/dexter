@@ -26,13 +26,21 @@ dexter callers
 .IR PATH ]
 .I NAME
 .PP
+dexter assign
+.RB [ \-\-path
+.IR PATH ]
+.RB [ \-\-at
+.IR LINE:COL ]
+.I NAME
+.PP
 dexter
 .RB "<" \-\-help "|" \-\-version ">"
 
 .SH DESCRIPTION
 .B dexter
 indexes C and C++ source files with tree\-sitter and answers name
-queries over the index: definitions, every occurrence, and callers.
+queries over the index: definitions, every occurrence, callers, and
+assignments.
 .PP
 Indexing is per project root. The
 .B init
@@ -111,8 +119,14 @@ definitions, uses, and calls.
 .BI "callers [\-\-path " PATH "] " NAME
 Print every call site of
 .IR NAME .
+.TP
+.BI "assign [\-\-path " PATH "] [\-\-at " LINE:COL "] " NAME
+Print every assignment site of
+.IR NAME :
+plain, compound and ++/-- writes count; an initializer, a dereference
+write and a subscript write do not.
 .PP
-All three queries print one hit per line as
+All four queries print one hit per line as
 .IR path : line : col :
 followed by the source line, with paths absolute. No hits prints nothing
 and still exits successfully. With
@@ -156,18 +170,18 @@ from
 itself if it is a directory, otherwise from its parent. Without
 .BR \-\-path ,
 the walk starts at the current directory. For
-.B def
-and
-.BR refs ,
+.BR def ","
+.BR refs " and"
+.BR assign ","
 .I PATH
 also names the buffer file a cursor position in
 .B \-\-at
 refers to.
 .TP
 .BI "\-\-at " LINE:COL
-.B def
-and
-.B refs
+.BR def ","
+.BR refs " and"
+.B assign
 only; the position is 1\-based, and it only takes effect together with
 .B \-\-path
 (without
@@ -180,9 +194,10 @@ file and narrow the answer to that cursor's scope: for
 .BR def ,
 definitions in the scope enclosing the cursor are preferred, then
 file\-scope definitions, then the plain name\-wide answer; for
-.BR refs ,
+.BR refs " and"
+.BR assign ","
 only an enclosing local variable or parameter of that name in that
-scope (a global's uses stay name\-wide). When the cursor does not
+scope (a global stays name\-wide). When the cursor does not
 resolve to such a scope, the answer is the plain name\-wide one.
 
 .SH FILES

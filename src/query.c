@@ -123,8 +123,10 @@ seg_query(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str que
 // segment are preferred in that record's scope, then file-scope definitions
 // anywhere; with neither, the answer stays name-wide. scoped to the buffer
 // segment only, so a same-named function in another file cannot match. `def`
-// takes any resolved scope; `refs` only a non-empty one whose definition is a
-// local variable or parameter, since a global's uses live in many scopes. a
+// takes any resolved scope; `refs` and `assign` only a non-empty one whose
+// definition is a local variable or parameter, since a global's uses live in
+// many scopes (and an assign record carries its enclosing function, never
+// the empty file scope, so strict scoping would answer nothing for globals). a
 // field use (`p.x`) never resolves: the parser cannot know its struct, so a
 // same-named local must not claim it. a miss anywhere leaves `use` false,
 // which is today's name-only answer
@@ -242,7 +244,7 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 		return ret; // no definition in either scope: name-wide, as today
 	}
 	if (attr_mask == Q_DEF ||
-	    (attr_mask == Q_ALL && dscope.len > 0 && dlocal))
+	    ((attr_mask == Q_ALL || attr_mask == Q_ASSIGN) && dscope.len > 0 && dlocal))
 	{
 		ret.use = true;
 		ret.scope = dscope;
@@ -407,8 +409,9 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 	return valid ? 0 : 2;
 }
 
-// the three query commands are one read path over an attribute mask: `refs`
-// answers everything, `def` definitions only, `callers` call sites only.
+// the query commands are one read path over an attribute mask: `refs`
+// answers everything, `def` definitions only, `callers` call sites only,
+// `assign` assignment sites only.
 // one-shot calls find and refresh the index first, then scan it in CLI
 // framing; the session scans the already-refreshed retained index in TSV
 static int

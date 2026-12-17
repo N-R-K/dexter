@@ -807,8 +807,9 @@ export def Def(pattern: string, flags: string, info: dict<any>): any
   return items
 enddef
 
-# :DexterRefs and :DexterCallers: the hits are the quickfix list. With no hits
-# the previous list stays, so a mistyped name does not lose the last one.
+# :DexterRefs, :DexterAssign and :DexterCallers: hits are the quickfix list.
+# With no hits the previous list stays, so a mistyped name does not lose the
+# last one.
 def Qf(cmd: string, name: string)
   var from_word = name == ''
   var n = from_word ? Word() : name
@@ -816,10 +817,10 @@ def Qf(cmd: string, name: string)
     Warn('dexter: no name under the cursor')
     return
   endif
-  # refs from the word under the cursor resolve by location; callers and a
-  # name typed in the quickfix window stay name-wide
+  # refs and assign from the word under the cursor resolve by location;
+  # callers and a name typed in the quickfix window stay name-wide
   var at = ''
-  if from_word && cmd == 'refs' && &buftype !=# 'quickfix'
+  if from_word && (cmd == 'refs' || cmd == 'assign') && &buftype !=# 'quickfix'
     at = At()
   endif
   var hits = SessionQuery(cmd, n, File(), at).hits
@@ -838,6 +839,10 @@ enddef
 
 export def Callers(name: string)
   Qf('callers', name)
+enddef
+
+export def Assign(name: string)
+  Qf('assign', name)
 enddef
 
 # :DexterInit DIR: build the index for DIR with a one-shot command,

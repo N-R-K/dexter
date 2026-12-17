@@ -380,7 +380,7 @@ handle_assign(ParseCtx *c, TSNode n, Str scope)
 	} else if (type_is(n, S("pointer_expression"))) {
 		TSNode arg = parse_field(n, S("argument"));
 		if (!ts_node_is_null(arg)) {
-			handle_assign(c, arg, scope);
+			parse_walk(c, arg, (TSNode){0}, scope);
 		}
 	} else {
 		parse_walk(c, n, (TSNode){0}, scope);

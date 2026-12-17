@@ -428,7 +428,7 @@ test_scope(Os *os)
 	CHECK(capture_once(cap_out, S("scope.c:4:6:")));
 	CHECK(capture_once(cap_out, S("scope.c:9:6:")));
 
-	// --at is a def/refs option only, and only well-formed
+	// --at is a def/refs/assign option only, and only well-formed
 	Str callers_at[] = { S("callers"), S("--path"), file, S("--at"), S("5:9"), S("shared") };
 	CHECK(run_cmd(os, proj, callers_at, ARRLEN(callers_at)) == 2);
 	CHECK(capture_empty(cap_out));
@@ -486,6 +486,136 @@ test_scope(Os *os)
 	CHECK(capture_once(cap_out, S("a.c:2:19:")));
 	CHECK(capture_once(cap_out, S("a.c:2:38:")));
 	CHECK(!capture_has(cap_out, S("b.c:")));
+}
+
+// assign lists only the writes to the named object or field: plain,
+// compound and ++/-- writes count, initializers do not, and a dereference
+// or subscript write is a use of its base, never an assignment to it
+static void
+test_assign(Os *os)
+{
+	Arena perm = fresh_arena();
+	Str proj = under(&perm, "assign/proj");
+	Str file = under(&perm, "assign/proj/assign.c");
+	make_dir(under(&perm, "assign"));
+	make_dir(proj);
+	put(file, S("int gx;\n"                          // 1
+		"struct S { int x; };\n"                     // 2, field x at col 16
+		"int f(void)\n"                              // 3
+		"{\n"                                        // 4
+		"\tint x = 5;\n"                             // 5, x at col 6 (initializer)
+		"\tx = 1;\n"                                 // 6, x at col 2
+		"\tx += 2;\n"                                // 7, x at col 2
+		"\tx++;\n"                                   // 8, x at col 2
+		"\tint a[2] = {0};\n"                        // 9
+		"\ta[0] = 3;\n"                              // 10, a at col 2 (a use)
+		"\tint *p = &x;\n"                           // 11, p at col 7
+		"\t*p = 9;\n"                                // 12, p at col 3 (a use)
+		"\tstruct S s;\n"                            // 13
+		"\ts.x = 3;\n"                               // 14, field x at col 4
+		"\ts.x += 4;\n"                              // 15, field x at col 4
+		"\ts.x++;\n"                                 // 16, field x at col 4
+		"\tgx = 7;\n"                                // 17, gx at col 2
+		"\tgx++;\n"                                  // 18, gx at col 2
+		"\t*p = gx;\n"                               // 19, p at col 3 (a use), gx at col 7 (a use)
+		"\treturn x + gx;\n"                         // 20
+		"}\n"                                        // 21
+		"int g(void)\n"                              // 22
+		"{\n"                                        // 23
+		"\tint x = 0;\n"                             // 24, x at col 6 (initializer)
+		"\tx = 2;\n"                                 // 25, x at col 2
+		"\t++x;\n"                                   // 26, x at col 4
+		"\tgx = 3;\n"                                // 27, gx at col 2
+		"\treturn x;\n"                              // 28
+		"}\n"));// 29
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+
+	// every write named x, hand-listed: f's local, f's field writes, g's local
+	Str assign_x[] = { S("assign"), S("x") };
+	CHECK(run_cmd(os, proj, assign_x, ARRLEN(assign_x)) == 0);
+	CHECK(capture_lines(cap_out) == 8);
+	CHECK(capture_once(cap_out, S("assign.c:6:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:7:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:8:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:14:4:")));
+	CHECK(capture_once(cap_out, S("assign.c:15:4:")));
+	CHECK(capture_once(cap_out, S("assign.c:16:4:")));
+	CHECK(capture_once(cap_out, S("assign.c:25:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:26:4:")));
+	CHECK(capture_empty(cap_err));
+
+	Str assign_gx[] = { S("assign"), S("gx") };
+	CHECK(run_cmd(os, proj, assign_gx, ARRLEN(assign_gx)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("assign.c:17:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:18:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:27:2:")));
+
+	// the dereference writes are uses of p, so p has no assignments while
+	// refs still lists every occurrence, the writes included
+	Str assign_p[] = { S("assign"), S("p") };
+	CHECK(run_cmd(os, proj, assign_p, ARRLEN(assign_p)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_empty(cap_err));
+	Str refs_p[] = { S("refs"), S("p") };
+	CHECK(run_cmd(os, proj, refs_p, ARRLEN(refs_p)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("assign.c:11:7:")));
+	CHECK(capture_once(cap_out, S("assign.c:12:3:")));
+	CHECK(capture_once(cap_out, S("assign.c:19:3:")));
+
+	// a subscript write and a field's base are uses, never assignments
+	Str assign_a[] = { S("assign"), S("a") };
+	CHECK(run_cmd(os, proj, assign_a, ARRLEN(assign_a)) == 0);
+	CHECK(capture_empty(cap_out));
+	Str assign_s[] = { S("assign"), S("s") };
+	CHECK(run_cmd(os, proj, assign_s, ARRLEN(assign_s)) == 0);
+	CHECK(capture_empty(cap_out));
+
+	// an empty answer exits 0 with no output anywhere
+	Str assign_none[] = { S("assign"), S("nosuch") };
+	CHECK(run_cmd(os, proj, assign_none, ARRLEN(assign_none)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_empty(cap_err));
+
+	// --at on a local's write narrows to that local's function, like refs:
+	// f's writes only, g's same-named local excluded
+	Str assign_local[] = { S("assign"), S("--path"), file, S("--at"), S("6:2"), S("x") };
+	CHECK(run_cmd(os, proj, assign_local, ARRLEN(assign_local)) == 0);
+	CHECK(capture_lines(cap_out) == 6);
+	CHECK(capture_once(cap_out, S("assign.c:6:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:7:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:8:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:14:4:")));
+	CHECK(capture_once(cap_out, S("assign.c:15:4:")));
+	CHECK(capture_once(cap_out, S("assign.c:16:4:")));
+	CHECK(!capture_has(cap_out, S("assign.c:25:")));
+	CHECK(!capture_has(cap_out, S("assign.c:26:")));
+
+	// --at on the other local narrows to its function alone
+	Str assign_g[] = { S("assign"), S("--path"), file, S("--at"), S("25:2"), S("x") };
+	CHECK(run_cmd(os, proj, assign_g, ARRLEN(assign_g)) == 0);
+	CHECK(capture_lines(cap_out) == 2);
+	CHECK(capture_once(cap_out, S("assign.c:25:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:26:4:")));
+	CHECK(!capture_has(cap_out, S("assign.c:6:")));
+
+	// --at on a global's write stays name-wide: every write to the global,
+	// the one in g included, never narrowed to the cursor's function
+	Str assign_global[] = { S("assign"), S("--path"), file, S("--at"), S("17:2"), S("gx") };
+	CHECK(run_cmd(os, proj, assign_global, ARRLEN(assign_global)) == 0);
+	CHECK(capture_lines(cap_out) == 3);
+	CHECK(capture_once(cap_out, S("assign.c:17:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:18:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:27:2:")));
+
+	// --at on a field write never resolves, so it stays name-wide too
+	Str assign_field[] = { S("assign"), S("--path"), file, S("--at"), S("14:4"), S("x") };
+	CHECK(run_cmd(os, proj, assign_field, ARRLEN(assign_field)) == 0);
+	CHECK(capture_lines(cap_out) == 8);
+	CHECK(capture_once(cap_out, S("assign.c:6:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:25:2:")));
+	CHECK(capture_once(cap_out, S("assign.c:26:4:")));
 }
 
 // `def` with --path under the root orders hits by the path components they
@@ -1974,6 +2104,7 @@ main(int argc, char **root_argv)
 	RUN_TEST("os_seam", test_os_seam(&os));
 	RUN_TEST("init", test_init(&os));
 	RUN_TEST("scope", test_scope(&os));
+	RUN_TEST("assign", test_assign(&os));
 	RUN_TEST("def_order", test_def_order(&os));
 	RUN_TEST("cpp", test_cpp(&os));
 	RUN_TEST("parse_seam", test_parse_seam(&os));

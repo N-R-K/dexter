@@ -5,9 +5,9 @@
 # 'loadplugins' plus filetype detection are forced so the plugin also works
 # when the wrapper is handed -u NONE.
 #
-# The keys are the old cscope setup's (<c-\>a assigned nothing then and
-# `dexter assign` is not in the CLI yet); the definition keeps Ctrl+],
-# through 'tagfunc'. Vim 9.2 reads `<c-\>` as the Ctrl-Bslash key the
+# The keys are the old cscope setup's: <c-\>s and <c-\>c for refs and
+# callers, <c-\>a (cscope's assign key) for assign; the definition keeps
+# Ctrl+], through 'tagfunc'. Vim 9.2 reads `<c-\>` as the Ctrl-Bslash key the
 # kitty or modifyOtherKeys protocol reports, which a plain terminal does not
 # send: it sends the raw byte, which does not reach the notation's mapping, so
 # both forms are mapped.
@@ -28,6 +28,6 @@ cbs=$(printf '\034')
 exec vim --cmd "set runtimepath^=$root/editors/vim" \
 	--cmd "call dexter#OptionsSet({'executable': '$root/dexter'})" \
 	--cmd 'set loadplugins | filetype on' \
-	-c 'nnoremap <silent> <c-\>s <Plug>(dexter-refs)|nnoremap <silent> <c-\>c <Plug>(dexter-callers)' \
-	-c "nnoremap <silent> ${cbs}s <Plug>(dexter-refs)|nnoremap <silent> ${cbs}c <Plug>(dexter-callers)" \
+	-c 'nnoremap <silent> <c-\>s <Plug>(dexter-refs)|nnoremap <silent> <c-\>c <Plug>(dexter-callers)|nnoremap <silent> <c-\>a <Plug>(dexter-assign)' \
+	-c "nnoremap <silent> ${cbs}s <Plug>(dexter-refs)|nnoremap <silent> ${cbs}c <Plug>(dexter-callers)|nnoremap <silent> ${cbs}a <Plug>(dexter-assign)" \
 	"$@"

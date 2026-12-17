@@ -55,6 +55,7 @@ static const Str CLI_USAGE = S(
 	"  init [ROOT]                          initialize ROOT's local index\n"
 	"  def  [--path PATH] [--at L:C] NAME   jump to the definition of NAME\n"
 	"  refs [--path PATH] [--at L:C] NAME   list every occurrence of NAME\n"
+	"  assign [--path PATH] [--at L:C] NAME list assignment sites of NAME\n"
 	"  callers [--path PATH] NAME           list every caller of NAME\n"
 	"  session [--path PATH] [ROOT]         long-lived server over stdin/stdout\n"
 	"  vim-highlight [--path PATH]          print the cached highlight file path\n"
@@ -89,7 +90,7 @@ dexter_run(Os *os, AppCtx *ctx)
 	ctx->work = ctx->mem; // one-shot commands allocate from the whole block
 	Out *err = ctx->err;
 
-	enum { CMD_NONE, CMD_INIT, CMD_SESSION, CMD_DEF, CMD_REFS, CMD_CALLERS, CMD_VIM_HIGHLIGHT };
+	enum { CMD_NONE, CMD_INIT, CMD_SESSION, CMD_DEF, CMD_REFS, CMD_CALLERS, CMD_ASSIGN, CMD_VIM_HIGHLIGHT };
 	Str cmd = ctx->nargs > 0 ? ctx->args[0] : (Str){0};
 	int id = CMD_NONE;
 	if (str_eq(cmd, S("init"))) {
@@ -102,10 +103,12 @@ dexter_run(Os *os, AppCtx *ctx)
 		id = CMD_REFS;
 	} else if (str_eq(cmd, S("callers"))) {
 		id = CMD_CALLERS;
+	} else if (str_eq(cmd, S("assign"))) {
+		id = CMD_ASSIGN;
 	} else if (str_eq(cmd, S("vim-highlight"))) {
 		id = CMD_VIM_HIGHLIGHT;
 	}
-	bool named = id == CMD_DEF || id == CMD_REFS || id == CMD_CALLERS;
+	bool named = id == CMD_DEF || id == CMD_REFS || id == CMD_CALLERS || id == CMD_ASSIGN;
 	bool cmd_valid = id != CMD_NONE;
 
 	Cli cli = {0};
@@ -114,7 +117,7 @@ dexter_run(Os *os, AppCtx *ctx)
 		Str arg = {0};
 		if (id != CMD_INIT && opt(&o, 0, S("path")) && opt_arg(&o, &arg)) {
 			cli.path = arg;
-		} else if ((id == CMD_DEF || id == CMD_REFS) && opt(&o, 0, S("at")) &&
+		} else if ((id == CMD_DEF || id == CMD_REFS || id == CMD_ASSIGN) && opt(&o, 0, S("at")) &&
 		           opt_arg(&o, &arg))
 		{
 			AtHit at = at_parse(arg);
@@ -178,6 +181,7 @@ dexter_run(Os *os, AppCtx *ctx)
 	case CMD_DEF:           return cmd_lookup(os, ctx, cli, Q_DEF);
 	case CMD_REFS:          return cmd_lookup(os, ctx, cli, Q_ALL);
 	case CMD_CALLERS:       return cmd_lookup(os, ctx, cli, Q_CALL);
+	case CMD_ASSIGN:        return cmd_lookup(os, ctx, cli, Q_ASSIGN);
 	case CMD_VIM_HIGHLIGHT: return cmd_vim_highlight(os, ctx, cli);
 	default:                ASSERT(0); break;
 	}

@@ -28,6 +28,12 @@ Extraction rules confirmed on real C:
   (tentative at file scope, real for locals).
 - Multiple declarators in one declaration and function-pointer typedefs are
   handled.
+- An assignment record names the immediate object or field stored into:
+  `x = ..`, `x += ..` and `x++` assign `x`; `s.x = ..` assigns field `x`
+  (`s` is a use); a dereference or subscript write (`*p = ..`, `p[0] = ..`)
+  is a use of its base, never an assignment to it. A parenthesized left
+  side is not unwrapped (`(x) = ..` stays a use), and neither is an
+  initializer (`int x = 5;` is a definition, not an assignment).
 - `parse_error` is advisory, not fatal.
 
 Known limits, accepted:
@@ -85,7 +91,7 @@ an ignore file.
 
 ## The segment
 
-An 80-byte header — magic `DXTRDEV1`, format version (i32, `SEG_FORMAT=3`),
+An 80-byte header — magic `DXTRDEV1`, format version (i32, `SEG_FORMAT=4`),
 codec (i32, 0 = none), then i64 lengths/counts (path length, name count,
 record count, name-blob size, source size, source mtime ns, u64 source
 content hash and path hash) — then the root-relative path, the name blob
@@ -122,9 +128,10 @@ scaling limit: query cost grows with the number of source files.
 ## Refresh (the only writer)
 
 `dexter init` is the one explicit setup step; every query then runs the same
-update before reading (`def`, `refs`, `callers` and `vim-highlight` share the
-path). An update takes the index `lock` with a blocking exclusive `flock`,
-derives the file list (full discovery each invocation), stats each file,
+update before reading (`def`, `refs`, `assign`, `callers` and
+`vim-highlight` share the path). An update takes the index `lock` with a
+blocking exclusive `flock`, derives the file list (full discovery each
+invocation), stats each file,
 reparses only files whose size/mtime differ from their segment header (or
 that have none), writes only those segments, sweeps segments whose source is
 gone, recreates a missing `highlight`, and resets data left by another
@@ -155,16 +162,17 @@ listing and record order, unsorted; an empty result exits 0. A segment that
 fails `segment_head` is what the refresh repairs, so the read path has no
 stale-segment advisory.
 
-`def` and `callers` are the same read path with an `attr` mask: `def` keeps
-`PA_DEF` only, with no fallback to `PA_DECL` prototypes (ctags and cscope's
-"global definition" search do the same); `callers` keeps `PA_CALL` only;
-`refs` keeps everything. (`assign` would be `PA_ASSIGN`; it is not a command
-yet.) The segment is user-writable, so the byte is bounded before it shifts.
-All three accept `--path`: the walk starts at PATH when a directory, at
+`def`, `assign` and `callers` are the same read path with an `attr` mask:
+`def` keeps `PA_DEF` only, with no fallback to `PA_DECL` prototypes (ctags
+and cscope's "global definition" search do the same); `callers` keeps
+`PA_CALL` only; `assign` keeps `PA_ASSIGN` only; `refs` keeps everything.
+The segment is user-writable, so the byte is bounded before it shifts.
+All four accept `--path`: the walk starts at PATH when a directory, at
 PATH's parent otherwise, and at cwd with no `--path`.
 
-`def` and `refs` accept `--at LINE:COL` (1-based; the caller passes its
-cursor when the name came from one). The query first finds the record for
+`def`, `refs` and `assign` accept `--at LINE:COL` (1-based; the caller
+passes its cursor when the name came from one). The query first finds the
+record for
 NAME at that location in the `--path` file's segment; if none has that name
 there, `--at` is discarded and the answer is the name-wide one. Otherwise
 the definition scope is strict precedence, not union: a definition in the
@@ -172,9 +180,12 @@ cursor record's scope in the same segment wins — a same-named function in
 another file cannot match — then a file-scope definition, else name-wide. A
 field use (`p.x`) never resolves this way: the parser cannot know its
 struct, so a same-named local must not claim it. `def` then reports only
-definitions in that scope; `refs` restricts to that scope only when the
-scope is non-empty and its definition is a local variable or parameter — a
-global's uses live in many scopes and stay listed. `callers` takes no
+definitions in that scope; `refs` and `assign` restrict to that scope only
+when the scope is non-empty and its definition is a local variable or
+parameter — a global's uses live in many scopes and stay listed, and an
+assign record carries the enclosing function, never the empty file scope,
+so strict scoping would answer nothing for a global's writes. `callers`
+takes no
 `--at` and stays name-wide, with no annotation of the calling function (the
 scope is on the record; the output stays name-wide).
 
@@ -183,5 +194,6 @@ their longest common directory-prefix with the buffer file (leading path
 components, a filename counting only on an identical path), stable within a
 tier, so same-tree definitions come first and a same-named test double stays
 listed after them; the hit set is unchanged. Without `--path` the listing
-order stands. `refs` and `callers` order is unaffected, and `--at` scope
+order stands. `refs`, `callers` and `assign` order is unaffected, and
+`--at` scope
 resolution is unchanged.

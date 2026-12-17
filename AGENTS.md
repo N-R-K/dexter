@@ -39,7 +39,7 @@ not the file name:
 | Extraction, tree-sitter boundary, grammar/language loading | `src/parse.c` (`parse_source`, `parse_init_langs`, `EXTS`/`lang_of`) |
 | Discovery, `init`, refresh-before-query, dirty refresh, locking, threads, highlight cache | `src/sync.c` (`sync_refresh`, `sync_refresh_dirty`) |
 | Session loop, watch drain, protocol framing | `src/session.c` (`cmd_session`) |
-| `def` / `refs` / `callers` answers, `--at` resolution, hit ordering | `src/query.c` |
+| `def` / `refs` / `assign` / `callers` answers, `--at` resolution, hit ordering | `src/query.c` |
 | POSIX syscalls (`os_read`, inotify watches), `main`, the startup 1.5 GiB arena, `os_oom` | `src/main_posix.c` (includes `src/watcher_inotify.c`) — the only platform files |
 | Unit tests over a fake platform | `tests/test.c` + `tests/harness.c` |
 | Real POSIX seam and end-to-end CLI behaviour | `tests/posix-test.c` |

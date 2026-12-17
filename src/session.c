@@ -559,6 +559,8 @@ cmd_session(Os *os, AppCtx *ctx, Cli cli)
 			mask = Q_ALL;
 		} else if (str_eq(verb, S("callers"))) {
 			mask = Q_CALL;
+		} else if (str_eq(verb, S("assign"))) {
+			mask = Q_ASSIGN;
 		} else {
 			is_query = false;
 		}

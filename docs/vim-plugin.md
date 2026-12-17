@@ -38,8 +38,9 @@ The wire is one line each way (`src/session.c` is the server; its contract
 is [session.md](session.md)): after the
 greeting, the request is `verb TAB pct(name) [TAB pct(path) [TAB LINE:COL]]`,
 fields percent-encoded (`pct_plain` in src/core.c),
-positional so an `--at` with no path rides an empty field; `def`/`refs` from
-the cursor pass the byte `LINE:COL`, a name typed by hand, a quickfix-window
+positional so an `--at` with no path rides an empty field;
+`def`/`refs`/`assign` from the cursor pass the byte `LINE:COL`, a name
+typed by hand, a quickfix-window
 query and `callers` stay name-wide. `highlight` is the one fieldless verb:
 it refreshes like a query and replies with one `pct(highlight-cache-path)`
 line. The reply carries no source text: hit lines of
@@ -56,7 +57,8 @@ the forwarded session stderr stays plain, since the plugin does not own
 its severities.
 
 In the quickfix window there is no buffer file and the cursor rests on the
-entry's file name. The commands (`:DexterDef`/`Refs`/`Callers` with no NAME)
+entry's file name. The commands (`:DexterDef`/`Refs`/`Assign`/`Callers`
+with no NAME)
 therefore take both path and name from the entry under the cursor, so a list
 can be browsed and its entries' callers asked for. `Ctrl+]` there is the
 exception: `'tagfunc'` calls `dexter#Def` with Vim's pattern (or `<cword>`),
@@ -69,7 +71,8 @@ terminator reframes the stream, queries in the meantime fail fast as busy,
 and 60 s without the terminator (or a dead job) kills the session for the
 next query to respawn. Error replies and dead jobs miss the same way, so the
 `'tagfunc'` fallback and the keep-the-old-list behaviour below are untouched;
-a `refs`/`callers` miss keeps the previous list and says so, so a mistyped
+a `refs`/`assign`/`callers` miss keeps the previous list and says so, so a
+mistyped
 name does not lose the last one. A clean miss (`ok`, no hits) says nothing of
 its own (see "Misses").
 
@@ -114,7 +117,8 @@ is filled immediately and the window opens from a `timer_start(0, …)` after
 the jump lands, handing focus back to the window the jump landed in. With
 `multi_def_qflist` off that timer is never scheduled: the jump lands on the
 first definition, no window opens, and the filled list is still there for
-`:copen`. The refs/callers and multi-def lists alike are filled as a new
+`:copen`. The refs/assign/callers and multi-def lists alike are filled as a
+new
 quickfix-stack entry — the previous list is pushed, not replaced — so
 `:colder`/`:cnewer` move between a dexter list and the one before it (e.g.
 `:make` results).
