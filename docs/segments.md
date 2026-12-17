@@ -65,7 +65,9 @@ specialization takes its template's name. Namespaces are not indexed.
 - `format` — the segment format (`SEG_FORMAT`) in hex; a mismatch with the
   binary wipes `seg/` and rebuilds.
 - `lock` — the `flock` target serialising updates.
-- `seg/<hash64(root-relative path)>.seg` — one segment per source file.
+- `seg/<hash64(root-relative path)>.seg` — one segment per source file, the
+  hash as 16 uppercase hex digits. Readers take only regular files with that
+  canonical name; the sweep still removes any other regular `*.seg`.
 - `highlight` — the Vim keyword list; its contract is in
   [vim-plugin.md](vim-plugin.md#highlight-cache-vim-highlight).
 

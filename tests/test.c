@@ -1986,6 +1986,25 @@ test_session_segs_tiny_pool(Arena scratch)
 	}
 }
 
+// a planted regular *.seg with a non-canonical name is invisible to the
+// index readers: the session's layout check accepts the tree instead of
+// refusing to start, a query answers normally, and the startup sweep removes it
+static void
+test_session_planted_seg(Arena scratch)
+{
+	Arena gen = scratch;
+	Arena *a = &gen;
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	session_fixture_init(&os, *a, S("indexed a.c\nfiles=1 indexed=1 skipped=0 removed=0 errors=0\n"));
+	fake_add(&os, S("/p/.dexter/seg/evil.seg"), S("junk"), OS_FILE);
+	fake_feed(&os, S("def\talpha\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	CHECK(fake_find(&os, S("/p/.dexter/seg/evil.seg")) == NULL);
+}
+
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
 // admit two workers, without paying to fill the pages
 static u8 big_mem[384 << 20];
@@ -2075,6 +2094,8 @@ main(void)
 	RUN_TEST("session_segs_refresh", test_session_segs_refresh(a));
 	a = fresh_arena();
 	RUN_TEST("session_segs_tiny_pool", test_session_segs_tiny_pool(a));
+	a = fresh_arena();
+	RUN_TEST("session_planted_seg", test_session_planted_seg(a));
 	a = fresh_arena();
 	RUN_TEST("usage", test_usage(&a));
 	a = fresh_arena();

@@ -1150,6 +1150,14 @@ test_refresh(Os *os)
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(os_stat(os, keep, 0, a).kind == OS_FILE);
 
+	// a planted regular *.seg with a non-canonical name does not poison the
+	// answer, and the sweep still removes it
+	Str evil = path_join(&a, seg_dir, S("evil.seg"));
+	put(evil, S("junk"));
+	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
+	CHECK(capture_once(cap_out, S("b.c:1:5:")) && capture_empty(cap_err));
+	CHECK(os_stat(os, evil, 0, a).err.code == OS_ERR_MISSING);
+
 	// a stale directory in seg is skipped: unlink on it fails, so reading it as a
 	// cache entry or removing it would brick every later refresh
 	Str stale_seg = path_join(&a, seg_dir, S("x.seg"));

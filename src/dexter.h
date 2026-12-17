@@ -234,7 +234,7 @@ typedef struct SegEntry SegEntry;
 typedef struct {
 	Arena     pool;
 	Arena     rewind; // the empty pool, assigned back on flush; never allocated through
-	SegEntry *ents;
+	SegEntry *root;
 } SegsStore;
 
 enum { SEGS_WANT_RECS = 0x1 };
@@ -256,6 +256,10 @@ enum {
 // `ok` false when what was read is damaged
 typedef struct { i32 off; bool ok; } OffHit;
 typedef struct { Str text; bool ok; } ScopeHit;
+
+// a canonical segment name parsed to its hash: `ok` false when the name is
+// not exactly 16 uppercase hex digits + `.seg`
+typedef struct { u64 hash; bool ok; } SegHash;
 
 // one segment load: `recs.s == NULL` when records weren't loaded,
 // non-NULL (len 0 allowed) when they were
@@ -423,6 +427,7 @@ static SegLoad  segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, i
 static OffHit   segment_name_off(Str front, SegHead h, Str name);
 static ScopeHit segment_scope_str(Str front, SegHead h, i32 off);
 static Str      segment_name(Arena *a, Str rel);
+static SegHash  segment_name_hash(Str name);
 static Str      segment_path(Arena *a, Str seg_dir, Str rel);
 static void     segs_invalidate(SegsStore *store, Str name);
 static void     segs_clear(SegsStore *store);

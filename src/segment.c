@@ -2,13 +2,14 @@
 
 _Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 
-// session-owned front-matter cache: an append-only pool of entries
-// {filename, front bytes, head}, newest first; {0} (rewind.beg NULL) caches
-// nothing. records are never stored — a hit reloads them whole-file. a
-// full pool flushes every entry; a front larger than the pool never caches
+// session-owned front-matter cache: a 4-ary hash-trie keyed by the segment
+// name's parsed hash, nodes in an append-only pool; {0} (rewind.beg NULL)
+// caches nothing. records are never stored — a hit reloads them whole-file.
+// invalidation clears `valid` (a tombstone); insert revives the node in place.
+// a full pool flushes every entry; a front larger than the pool never caches
 struct SegEntry {
-	struct SegEntry *next;
-	Str      name;
+	struct SegEntry *child[4];
+	u64      hash;
 	Str      front;
 	SegHead  head;
 	bool     valid;
@@ -17,6 +18,8 @@ struct SegEntry {
 // a name's place in a segment: `idx` is -1 when it is absent, `ok` is false when
 // the table itself is damaged
 typedef struct { i32 idx; bool ok; } NameHit;
+
+enum { SEGS_WALK_INSERT = 0x1, SEGS_WALK_SOFT = 0x2 };
 
 static OsError
 segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
@@ -284,24 +287,79 @@ segment_data_ok(Str bytes, SegHead h)
 	return true;
 }
 
+static SegHash
+segment_name_hash(Str name)
+{
+	SegHash ret = {0};
+	if (name.len != 20 || !str_match(name, S(".seg"), STR_TAIL)) {
+		return ret;
+	}
+	u64 hash = 0;
+	for (Size i = 0; i < 16; ++i) {
+		u8 c = name.s[i];
+		int v = 0;
+		if (c >= '0' && c <= '9') {
+			v = c - '0';
+		} else if (c >= 'A' && c <= 'F') {
+			v = c - 'A' + 10;
+		} else {
+			return ret;
+		}
+		hash = (hash << 4) | CAST(u64, v); // the branches bound v to 0..15
+	}
+	ret.hash = hash;
+	ret.ok = true;
+	return ret;
+}
+
+// walk the trie for `hash`: lookup only returns the matching node or NULL;
+// SEGS_WALK_INSERT allocates a missing node at the terminal NULL slot, or
+// returns NULL with nothing linked when SEGS_WALK_SOFT fails. the key is the
+// hash itself, so the 32-level walk is exact (no collision chain)
+static SegEntry *
+segs_walk(SegsStore *store, u64 hash, int flags)
+{
+	SegEntry **slot = &store->root;
+	for (u64 h = hash; *slot != NULL; h <<= 2) {
+		if ((*slot)->hash == hash) {
+			return *slot;
+		}
+		slot = &(*slot)->child[h >> 62];
+	}
+	if (!(flags & SEGS_WALK_INSERT)) {
+		return NULL;
+	}
+	SegEntry *e;
+	if (flags & SEGS_WALK_SOFT) {
+		e = arena_item_soft(&store->pool, SegEntry);
+	} else {
+		e = arena_item(&store->pool, SegEntry);
+	}
+	if (e == NULL) {
+		return NULL;
+	}
+	e->hash = hash;
+	*slot = e;
+	return e;
+}
+
 static SegEntry *
 segs_lookup(SegsStore *store, Str name)
 {
-	for (SegEntry *e = store->ents; e != NULL; e = e->next) {
-		if (e->valid && str_eq(e->name, name)) {
-			return e;
-		}
-	}
-	return NULL;
+	SegHash nh = segment_name_hash(name);
+	ASSERT(nh.ok);
+	SegEntry *e = segs_walk(store, nh.hash, 0x0);
+	return e != NULL && e->valid ? e : NULL;
 }
 
 static void
 segs_invalidate(SegsStore *store, Str name)
 {
-	for (SegEntry *e = store->ents; e != NULL; e = e->next) {
-		if (str_eq(e->name, name)) {
-			e->valid = false;
-		}
+	SegHash nh = segment_name_hash(name);
+	ASSERT(nh.ok);
+	SegEntry *e = segs_walk(store, nh.hash, 0x0);
+	if (e != NULL) {
+		e->valid = false;
 	}
 }
 
@@ -309,7 +367,7 @@ static void
 segs_clear(SegsStore *store)
 {
 	store->pool = store->rewind;
-	store->ents = NULL;
+	store->root = NULL;
 }
 
 static void
@@ -323,19 +381,20 @@ segs_insert(SegsStore *store, Str name, Str front, SegHead head)
 	if (front.len > cache_three_quarters) {
 		return; // oversized: never cached, and never flushes the pool
 	}
-	ASSERT(front.len > 0 && name.len > 0);
+	SegHash nh = segment_name_hash(name);
+	ASSERT(nh.ok && front.len > 0);
 
 	Str pfront = str_dup_soft(&store->pool, front);
-	Str namecopy = str_dup_soft(&store->pool, name);
-	SegEntry *e = arena_item_soft(&store->pool, SegEntry);
-	if (pfront.s == NULL || namecopy.s == NULL || e == NULL) {
+	SegEntry *e = NULL;
+	if (pfront.s != NULL) {
+		e = segs_walk(store, nh.hash, SEGS_WALK_INSERT | SEGS_WALK_SOFT);
+	}
+	if (e == NULL) {
 		segs_clear(store);
 		pfront = str_dup(&store->pool, front);
-		namecopy = str_dup(&store->pool, name);
-		e = arena_item(&store->pool, SegEntry);
+		e = segs_walk(store, nh.hash, SEGS_WALK_INSERT);
 	}
 	e->front = pfront;
-	e->name = namecopy;
 	e->valid = true;
 	// head.path is the one field slicing the caller's buffer: re-aim it at
 	// the pool copy (a front-only slice cannot re-parse: segment_head
@@ -343,8 +402,6 @@ segs_insert(SegsStore *store, Str name, Str front, SegHead head)
 	ASSERT(head.ok && head.front_len == front.len);
 	e->head = head;
 	e->head.path = (Str){ pfront.s + SEG_HEADER_LEN, head.path.len };
-	e->next = store->ents;
-	store->ents = e;
 }
 
 static SegLoad
@@ -363,14 +420,14 @@ segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags)
 	OsFile seg = os_read_file(os, a, seg_path);
 	if (!err_ok(seg.err)) {
 		if (had) {
-			segs_invalidate(store, name); // a failed reload evicts the stale front
+			entry->valid = false; // a failed reload evicts the stale front
 		}
 		return ret;
 	}
 	SegHead h = segment_head(seg.text);
 	if (!h.ok) {
 		if (had) {
-			segs_invalidate(store, name);
+			entry->valid = false;
 		}
 		return ret;
 	}

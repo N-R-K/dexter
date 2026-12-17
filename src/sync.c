@@ -57,12 +57,13 @@ is_source(Str name)
 	return lang_of(name) != LANG_NONE;
 }
 
-// a segment is a regular file named *.seg; seg is user-writable, so a directory
-// or symlink left in it is harmless and is never read or unlinked as a segment
+// a segment is a regular file with a canonical segment name; seg is
+// user-writable, so a directory, symlink or planted *.seg left in it is
+// harmless and is never read as a segment
 static bool
 is_segment(OsEnt ent)
 {
-	return ent.kind == OS_FILE && str_match(ent.name, S(".seg"), STR_TAIL);
+	return ent.kind == OS_FILE && segment_name_hash(ent.name).ok;
 }
 
 static PathRes
@@ -415,7 +416,7 @@ sync_sweep(Os *os, Str seg_dir, StrVec *files, SyncStats *st, Out *log, Arena sc
 			out_strv(log, S("removed "), name, S("\n"));
 			continue;
 		}
-		if (!is_segment(ls.data[i])) {
+		if (!str_match(name, S(".seg"), STR_TAIL)) {
 			continue;
 		}
 		if (strs_bsearch(expected.data, expected.len, name) >= 0) {
