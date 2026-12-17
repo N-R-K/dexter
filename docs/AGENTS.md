@@ -14,27 +14,13 @@ has one home here — this index points, it does not restate:
 
 ## Keeping these docs true
 
-- **Same change, same commit.** A change to code, layout, a command, the
-  segment format or a file name updates the doc that owns it — and this
-  index and the root code map if a pointer moved — in the same change.
-- **Move, never copy.** A meaning lives in exactly one file; elsewhere,
-  link to it with the branch that should trigger the reach. A restated
-  lookup (a Makefile recipe, a prototype) rots; point at the source of
-  truth and keep only the unwritten convention or the reason here.
-- **Delete stale lines.** When a line stops being true, remove it rather
-  than adding a caveat beside it. If a doc or a pointer misled you, fix it
-  before finishing — that is part of the task, not a follow-up.
-- **Done means:** every behaviour, file and command the change touched is
-  accounted for by its owning doc, or the change states that no doc moved.
+Root [AGENTS.md](../AGENTS.md) "Keeping the docs true" governs here.
 
 ## Pitfalls, docs-local
 
-One-line, imperative, positive — the target behaviour, no war story.
-Repeated *code* mistakes go to "Pitfalls & local norms" in the root
-`AGENTS.md`, their always-loaded home; doc-specific repeats land here:
+Format and routing: root [AGENTS.md](../AGENTS.md) "Pitfalls & local
+norms". Doc-specific repeats land here:
 
-- Point at the owning file for a fact the environment already answers
-  (a build recipe, a symbol's location); prose copies are caches that rot.
 - Add a new doc by adding its row above in the same change, with the
   branches that should trigger reading it — an unindexed file is invisible.
 - Mark emphasis in `etc/dexter.1` with the GNU line macros (`.B`, `.I`,

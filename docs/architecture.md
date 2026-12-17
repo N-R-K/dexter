@@ -267,8 +267,9 @@ is answered by vendoring that grammar's `parser.c`, not by changing code.
 
 Style is the nrk-style skill (arena lifetimes, `str_to_cstr` at the platform
 boundary, the seam shape). The one local norm it leaves open — the
-`declarations` block at the top of a module — lives in the root `AGENTS.md`
-("Pitfalls & local norms"), its one home; neither file restates the other.
+`declarations` block at the top of a module — lives in
+[src/AGENTS.md](../src/AGENTS.md) ("Pitfalls & local norms"), its one home;
+neither file restates the other.
 
 ## Tests
 

@@ -4,7 +4,7 @@ dexter is a one-shot CLI that indexes C/C++ sources with tree-sitter and
 answers definition, occurrence and caller queries. It replaces cscope +
 quickr_cscope + `.semHighlight.vim` for Vim C navigation.
 
-Design context, reached by need. These three pointers are always loaded so
+Design context, reached by need. These pointers are always loaded so
 the branch is recognised without opening `docs/`; [docs/AGENTS.md](docs/AGENTS.md)
 is the index that owns the fuller trigger table when editing docs:
 
@@ -16,10 +16,11 @@ is the index that owns the fuller trigger table when editing docs:
 - Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (internals:
   `editors/vim/` glue, highlight cache, smoke test; user surface in
   `editors/vim/doc/dexter.txt`) — disclosed, never loaded for core work.
-
-Style: C11 / NRK conventions. Load the nrk-style skill for any new code, and
-before adding an interface, function or data type. ***DO NOT SKIP THIS.***
-Reviewers load it too, and flag style violations in the review.
+- Reading or editing `src/`: [src/AGENTS.md](src/AGENTS.md) — `nrk-style`
+  governs the code there: load the skill before reading or writing
+  code there. Loaded on entry to `src/`.
+- Reading or writing C in `tests/`: [tests/AGENTS.md](tests/AGENTS.md) — same rule,
+  C only (`vim-smoke.*` is shell/Vim). Loaded on entry to `tests/`.
 
 ## Code map
 
@@ -68,49 +69,36 @@ that breaks a test means the test is wrong.
 
 ## Pitfalls & local norms
 
-Local norms only — generic NRK rules (arena lifetimes and naming,
-scratch-by-value, `str_to_cstr` at boundaries, the libc-free `os_*` seam)
-live in the nrk-style skill, loaded for any new code, and dexter's seam
-contracts in [docs/architecture.md](docs/architecture.md); restating them
-here makes two copies to drift. One line each, imperative, stating the
-target behaviour. This section is self-improving: when a change fixes a
-*local* mistake a future agent would plausibly repeat, add its one-liner
-here in the same change — the fix is not done until the repeat is
-prevented. Doc-specific repeats go to [docs/AGENTS.md](docs/AGENTS.md).
+Cross-tree norms only — each tree's code repeats live with that tree:
+`src/` in [src/AGENTS.md](src/AGENTS.md), `tests/` in
+[tests/AGENTS.md](tests/AGENTS.md), docs in [docs/AGENTS.md](docs/AGENTS.md).
+One line each, imperative and positive, stating the target behaviour,
+no war story. This section is
+self-improving: when a change fixes a repeatable mistake, add its
+one-liner to the owning file in the same change — the fix is not done
+until the repeat is prevented.
 
-- Put declarations (types and prototypes) in one `declarations` block at the
-  top of a module; let every definition follow it. Cross-module declarations
-  live in `src/dexter.h` instead (core.c's own building blocks are declared
-  in core.c, first in the chain); subsystem-local ones get no declaration.
-  (nrk-style does not settle this; dexter does.)
-- Prefer the fake platform in `tests/test.c`; reach for `posix-test.c` only
-  for what only real syscalls show (kinds, `lstat`, I/O errors, listing).
-- Never memmove a buffer a just-returned `Str` slice aliases; advance an
-  offset instead and compact only once the slice is dead.
-- An `Arena` copied by value is a snapshot, not a stream: once a copy
-  lives in a struct, allocate only through that copy, never through the
-  original local (two fronts, one range, silent overwrite).
-- `OUT_PENDING` is 0: a zero-filled `FileOutcome` array reads as fully
-  queued, so mark unqueued outcomes non-pending before queueing workers.
-- Inline a helper or flag with a single caller. KISS.
-- CAST only where width narrows or sign actually changes; an identity cast after
-  a range check (e.g. `ssize_t` to `Size`) is noise.
-- Discovery paths disagree on kinds (git lists links, walk doesn't); absorb
-  that at the `lstat` stat gate: a non-regular source is `OUT_SKIPPED`,
-  never an error that bricks queries.
-- `segment_head` bounds `rec_count` against the record bytes, so parse it on
-  the whole segment, never a front-only slice; to cache a head, carry it and
-  re-slice `head.path` into the cached front bytes.
 - Load the `git-commit` skill before writing any commit message.
 
 ## Keeping the docs true
 
 Docs are a cache of the code, kept honest by the change that makes them
-stale: update the owning doc, code-map row and index pointer in the same
-change; move a meaning rather than copying it, and delete the stale line
-rather than caveating it. If a pointer or map row misled you, fix it before
-finishing. Done means every touched file, behaviour and command is
-accounted for above or in its owning doc.
+stale. These rules govern every doc in the project — `docs/`, README,
+manpage and Vim help alike:
+
+- **Same change, same commit.** A change to code, layout, a command, the
+  segment format or a file name updates the doc that owns it — and the
+  index pointer and code-map row if a pointer moved — in the same change.
+- **Move, never copy.** A meaning lives in exactly one file; elsewhere,
+  link to it with the branch that should trigger the reach. A restated
+  lookup (a Makefile recipe, a prototype) rots; point at the source of
+  truth and keep only the unwritten convention or the reason.
+- **Delete stale lines.** When a line stops being true, remove it rather
+  than adding a caveat beside it. If a pointer or map row misled you, fix
+  it before finishing — that is part of the change, not a follow-up.
+- **Done means:** every behaviour, file and command the change touched is
+  accounted for by its owning doc, the code map above, or the change
+  states that no doc moved.
 
 ## ADRs
 
