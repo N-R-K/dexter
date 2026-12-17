@@ -7,14 +7,7 @@ dexter - tree\-sitter based code indexer
 dexter init
 .RB [ ROOT ]
 .PP
-dexter def
-.RB [ \-\-path
-.IR PATH ]
-.RB [ \-\-at
-.IR LINE:COL ]
-.I NAME
-.PP
-dexter refs
+dexter [def|refs|assign]
 .RB [ \-\-path
 .IR PATH ]
 .RB [ \-\-at
@@ -24,13 +17,6 @@ dexter refs
 dexter callers
 .RB [ \-\-path
 .IR PATH ]
-.I NAME
-.PP
-dexter assign
-.RB [ \-\-path
-.IR PATH ]
-.RB [ \-\-at
-.IR LINE:COL ]
 .I NAME
 .PP
 dexter
