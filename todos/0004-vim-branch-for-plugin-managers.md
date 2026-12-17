@@ -50,7 +50,7 @@ pin), a short summary of the requirements in `editors/vim/doc/dexter.txt`,
 and the pairing rule — `vim-vX.Y.Z` pairs with dexter `vX.Y.Z`, the
 branch tip pairs with the latest tagged release, never with a dev
 build. The fuller pairing investigation (a protocol version
-handshake) is an open question in `docs/PLAN.md`, not part of this
+handshake) is an open question tracked in `docs/architecture.md` (Open questions), not part of this
 ticket.
 
 Verification needed, per release: the branch's `plugin/`,

@@ -34,7 +34,8 @@ spawn: an echomsg points at `dexter init` and the query misses. The session
 refreshes before it answers (watch events drained, else a stat walk), so a
 source edit needs no save hook here.
 
-The wire is one line each way (`src/session.c` is the server): after the
+The wire is one line each way (`src/session.c` is the server; its contract
+is [session.md](session.md)): after the
 greeting, the request is `verb TAB pct(name) [TAB pct(path) [TAB LINE:COL]]`,
 fields percent-encoded (`pct_plain` in src/core.c),
 positional so an `--at` with no path rides an empty field; `def`/`refs` from

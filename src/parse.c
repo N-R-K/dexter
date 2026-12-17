@@ -29,7 +29,7 @@ static void   parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope);
 static u8
 lang_of(Str rel)
 {
-	// .h defaults to C (see docs/PLAN.md)
+	// .h defaults to C (see docs/architecture.md)
 	static const struct { Str ext; u8 lang; } EXTS[] = {
 		{ SC(".c"),   LANG_C },
 		{ SC(".h"),   LANG_C },

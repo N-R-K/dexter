@@ -7,7 +7,7 @@ Deferred at filing: public docs were written 2026-12-16 with a
 performance-led hero chosen but "benchmark, but not now", so the README
 currently makes no quantitative speed claim.
 
-Where: `README.md` opening. `docs/PLAN.md` holds internal arena-density
+Where: `README.md` opening. `docs/architecture.md` holds internal arena-density
 measurements only (e.g. sqlite3.c source/arena sizes) — not user-facing
 timings; do not copy them as benchmarks.
 

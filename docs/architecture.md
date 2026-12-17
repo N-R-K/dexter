@@ -12,11 +12,12 @@ path): it greets with its protocol version and the resolved root, then
 serves one already-initialized root over stdin/stdout and refreshes only
 what its directory watches report changed, instead of paying a full stat
 pass per query (the protocol and the lifetime rules are in
-[PLAN.md](PLAN.md#session-built)). The Vim glue that consumes these commands lives in `editors/vim/` and is
-documented in [vim-plugin.md](vim-plugin.md) (internals; the user surface
-is in `editors/vim/doc/dexter.txt`); it is disclosed there so a core
-change need not load it. The format, refresh model and threading decision —
-the *why* behind this *what* — are in [PLAN.md](PLAN.md).
+[session.md](session.md)). The Vim glue that consumes these commands lives
+in `editors/vim/` and is documented in [vim-plugin.md](vim-plugin.md)
+(internals; the user surface is in `editors/vim/doc/dexter.txt`); it is
+disclosed there so a core change need not load it. The index those commands
+drive — records, storage, refresh, query semantics — is in
+[segments.md](segments.md).
 
 ## Unity build
 
@@ -54,11 +55,16 @@ session's TSV answers — one-shot and session share `lookup_prepared`) and
 system access goes through the seam below, so a new platform is one
 `main_<platform>.c` and the core stays testable. The one exception is
 `parse.c`: it includes `<tree_sitter/api.h>` and links only core
-libtree-sitter (plus `-ldl` for the runtime grammar load), whose parser and
-tree sit on tree-sitter's own libc `malloc` and are freed before
-`parse_source` returns. The grammars are loaded through the seam (`os_symbol`
-in `main_posix.c`, driven by `parse_init_langs`), so no `dlfcn` enters the
-core either.
+libtree-sitter (plus `-ldl` for the runtime grammar load and `-pthread` for
+the workers), whose parser and tree sit on tree-sitter's own libc `malloc`
+and are freed before `parse_source` returns. The grammars are loaded through
+the seam (`os_symbol` in `main_posix.c`, driven by `parse_init_langs`), so no
+`dlfcn` enters the core either. Tree-sitter is not arena-friendly: its
+allocator is four global function pointers with no context pointer, settable
+only before any other API call and only while no live objects share it, and
+no safe per-parse arena shim exists because its core reallocates. So
+application code never sees a `TS*` type — only the needed facts are copied
+into arena-owned records before the parser objects are destroyed.
 
 ## Startup handoff
 
@@ -68,20 +74,20 @@ core either.
 | --- | --- |
 | `mem` | the platform's arena over one 1.5 GiB anonymous mapping; copy it by value for scratch |
 | `work` | the arena commands allocate from: `== mem` for one-shot commands (set by `dexter_run`); in a session, the remainder after the `perm` and pool carves, rewound per request |
-| `perm` | session only: the retained carve (128 MiB of an arena with ≥ 512 MiB left, else a quarter), front kept current in the context; disjoint from the pool and `work`, so neither stream can overwrite the other |
+| `perm` | session only: the retained carve (sizes in [session.md](session.md#arena-lifetimes)), front kept current in the context; disjoint from the pool and `work`, so neither stream can overwrite the other |
 | `out`, `err` | buffered stdout/stderr, allocated from `mem` and recreated by each `dexter_run` |
 | `args` | `argv[1..]`, borrowed from the platform |
 | `cwd` | absolute path, borrowed; `s == NULL` if `getcwd` failed |
 | `ncpu` | logical processors, at least 1 |
 | `env` | raw environment values, borrowed; `env.DEXTER_NTHREADS` has `s == NULL` when unset |
 
-A session carves the mapping into three disjoint ranges: `perm`, then the
-`SegsStore` front-cache pool (64 MiB of an arena with ≥ 512 MiB left, else
-an eighth), then `work`; the pool's `Arena` and rewind point live in
-`Session.segs`.
+A session carves the mapping into three disjoint ranges — `perm`, the
+`SegsStore` front-cache pool, then `work`; the pool's `Arena` and rewind
+point live in `Session.segs`, and the sizes and the safety rules are in
+[session.md](session.md#arena-lifetimes).
 
 One environment value is read: `DEXTER_NTHREADS`, handed raw in `ctx.env`
-and parsed by `sync.c` (unset/garbage/≤ 0 means `ncpu`; see PLAN.md). The CLI
+and parsed by `sync.c` (unset/garbage/≤ 0 means `ncpu`; see [Threading](#threading)). The CLI
 operands and `cwd` are otherwise all the context there is, and `sync.c`
 resolves `ROOT`, `--path` and the `.dexter` marker against `ctx->cwd`. The
 1.5 GiB mapping has no `MAP_NORESERVE` (it only changes
@@ -157,15 +163,105 @@ run after it is released, safe because segment writes are temp file + rename).
 the name exists and then opens paths beneath it, so a symlinked marker works
 as its target does.
 
+## Threading
+
+`os_parallel` is the whole model: `[0, n)` workers, `ws+0` on the caller, a
+slot that cannot start is skipped (the shared queue still covers it), and it
+returns when all workers have ended. No futex, mutex, condvar or backoff: the
+file list is complete before the first thread starts (one serial stat pass
+over the name-sorted files, then queued indices sorted by size descending),
+so the queue is an atomic counter in the job struct — each worker
+fetch-adds and exits past the end, and size-descending order keeps one large
+file from starting last and finishing alone. (pathdup's futex hand-off was
+rejected for the same reason: the list is known up front and each file owns
+its output.) The counter is a `Size` driven by GNU `__atomic_fetch_add`;
+abstracting it behind backends (GNU builtins vs C11 `<stdatomic.h>`) is later
+work.
+
+At the parallel point the remaining scratch (`scratch.end - scratch.beg`) is
+carved into `n` equal slices, one per worker, reset per file; `n = 1` gets
+the whole remainder, less the ~88 B/file the stat/outcome arrays add over the
+caller's slice. `n` starts at `min(requested, queued files)` and is reduced
+while a slice would fall below 128 MiB. The request comes from
+`DEXTER_NTHREADS` (parsed by `sync.c`): unset/empty/garbage/≤ 0 means
+`ncpu`; a valid value is respected even above `ncpu` (then capped by queued
+count and the slice floor); `1` forces the serial path.
+
+Nothing is shared but the counter: whoever draws a file writes that file's
+segment (temp + rename) plus its outcome slot; after the join the caller
+replays indexed/removed/error lines and counts in name order, so output is
+byte-identical to the serial loop (the only loss is live progress lines).
+`parse_source` makes and frees its own `TSParser` and `ts_set_allocator` is
+never called, so tree-sitter stays on thread-safe libc `malloc`. Per-file
+failures are outcome slots, not `exit()`, so the same code serves a later
+daemon; a parked pool would be a separate seam. The fake platform runs
+`os_parallel` serially; `posix-test` exercises the real pthreads, and
+`posix-test-tsan` runs the same suite under ThreadSanitizer.
+
+Accepted limit: the slice floor is a floor only — a source needing more
+than 128 MiB of arena (about 44 MB at the measured density of ~3.0× source
+size after the last-scope memo, survivor-dup removal and segmented bags;
+sqlite3.c, at 9.6 MB of source, peaks at ~27.7 MiB) will `os_oom()`-die
+under parallelism where serial succeeds. `DEXTER_NTHREADS=1` is the
+workaround.
+
+## Language loading
+
+System libraries, nothing vendored: link only core `libtree-sitter` (plus
+`-ldl`); the grammars are loaded at runtime, never linked, and no grammar
+headers are needed — `libtree-sitter` has no find-by-name call; the only
+runtime query is `ts_parser_set_language` rejecting an ABI outside
+`[TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION,
+TREE_SITTER_LANGUAGE_VERSION]`.
+
+Detection is an extension table (`EXTS` in `src/parse.c`, the single source
+`lang_of` and init both drive off): `.c`/`.h` → C (`.h` defaults to C; it
+still mostly parses), `.cc`/`.cpp`/`.cxx`/`.hh`/`.hpp`/`.hxx` → C++. Both
+languages extract.
+
+Loading goes through one generic platform primitive, `os_symbol`: it appends
+the platform extension (`.so`; a macOS platform would say `.dylib` there and
+nowhere else), `dlopen`s the bare soname (`libtree-sitter-<lang>.so`, found
+via the normal search path — a literal `$LIBDIR` is never read, and dexter
+reads no environment for library paths), `dlsym`s `tree_sitter_<lang>`, and
+returns the address as an `iptr`. Nothing is ever `dlclose`d: a one-shot
+process exit reclaims it.
+
+`parse_init_langs` drives the load: it scans the discovered files, and for
+each language present with a row in `LANG_LIBS[lang]` (indexed by language:
+`{lib, symbol}`) resolves the grammar via `os_symbol`, ABI-validates it once
+with a throwaway parser, and stores the `GrammarFn *` in the caller's zeroed
+table, read-only afterwards — which is what the workers receive. A missing
+or incompatible grammar skips its language loudly — one stderr line naming
+the language and library, that language's files dropped from the index (the
+sweep removes their segments, so no stale answers) — while other languages
+proceed. Only when files were discovered and no needed language loaded is it
+fatal (exit 1, before any file is stored): a missing grammar must not kill
+indexing for languages that work. A distro that does not package a grammar
+is answered by vendoring that grammar's `parser.c`, not by changing code.
+
 ## Deferred
 
 | Thing | Lands in |
 | --- | --- |
 | `os_open`/`os_pread` (partial segment reads) | later; the queries read whole segments with `os_read_file` for now (`os_read` exists since the session, for its stdin) |
-| incremental highlight regeneration | later; segment fronts are cached in-session (records read whole-file when a cached front contains the name) and `highlight` regenerates whole after a change — see PLAN.md |
+| incremental highlight regeneration | later; `highlight` regenerates whole after any change — see [session.md](session.md) |
 | kqueue/IOCP watch backends | later; the five watch primitives are backend-neutral, so each is one more `main_<platform>.c` |
 | `os_exit` (a fatal path that must flush first) | with that path |
-| `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see PLAN.md |
+| `dexter assign`; naming the *calling function* of a call site in `callers` output | later, and declined respectively; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) — see [Open questions](#open-questions) |
+
+## Open questions
+
+- `assign`: the `PA_ASSIGN` mask bit exists; the command's output shape does
+  not.
+- C++ specifics: `--at` narrowing to a class scope for methods (method
+  bodies are scoped to the method name today), and parsing `.h` files as
+  C++ when they contain C++ rather than always as C.
+- Session protocol growth: fixed positional fields are the v1 shape;
+  `key=value` is the possible later change if the field set grows. The
+  pairing handshake between the Vim plugin branch and the CLI (what a
+  plugin should refuse to run against, beyond protocol version 1) is
+  likewise undecided.
 
 ## Conventions
 
@@ -184,6 +280,7 @@ Counts are printed only when something failed.
 | --- | --- |
 | `tests/test.c` | `Str`, `Arena` allocation, `vec_push`, `Out`, the percent codec, the usage text and the C extraction, plus the session loop (protocol framing, dirty refresh at O(changed) stats, retained-arena stability, the segment-front cache and its invalidation) over a fake platform with scripted stdin and watch events |
 | `tests/posix-test.c` | the real seam in a Makefile-created temporary directory passed as `argv[1]` and removed by the Makefile whatever the binary's exit (including `os_read` and the watch primitives), plus end-to-end `init`, refresh-before-query `def`/`refs`/`callers`/`vim-highlight`, the blocking `lock` wait, and a forked `session` answered across a live source edit, so `make -j test` is safe |
+| `tests/posix-test-tsan` | `tests/posix-test.c` under ThreadSanitizer (`-fsanitize=thread`); the race check for the parallel refresh, in the `test` target alongside the plain suites |
 
 The Vim smoke suite (`vim-test`, part of `test`) and the manual `etc/vim.sh`
 runner are Vim-side, so they are documented with the glue in

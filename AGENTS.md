@@ -10,8 +10,9 @@ is the index that owns the fuller trigger table when editing docs:
 
 - Seam, startup or module split: [docs/architecture.md](docs/architecture.md)
   (unity build, `os_*` contracts, deferred work, test suites).
-- Changing a decided behaviour, or asking why: [docs/PLAN.md](docs/PLAN.md)
-  (segment format, extraction limits, threading, rejected alternatives).
+- Changing a decided behaviour, or asking why: [docs/segments.md](docs/segments.md)
+  (the index: format, extraction limits, query semantics), [docs/session.md](docs/session.md)
+  (the session protocol) or [docs/architecture.md](docs/architecture.md) (threading, language loading, open questions).
 - Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (internals:
   `editors/vim/` glue, highlight cache, smoke test; user surface in
   `editors/vim/doc/dexter.txt`) — disclosed, never loaded for core work.

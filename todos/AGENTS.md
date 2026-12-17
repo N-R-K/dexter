@@ -8,7 +8,7 @@ file and `ls` the folder — filenames are the inventory; there is no index.
 Bugs and concrete deferred tasks (features, refactors, investigations) that
 carry enough facts to start work without rediscovering context. Roadmap lines
 in [docs/architecture.md](../docs/architecture.md)'s Deferred table and
-undecided questions in [docs/PLAN.md](../docs/PLAN.md) stay there; file a
+undecided questions in [docs/architecture.md](../docs/architecture.md) ("Open questions") stay there; file a
 ticket here when an item becomes concrete, and adjust the old line in the
 same commit. Add a ticket only when the user asks for one.
 

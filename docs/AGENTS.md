@@ -6,8 +6,9 @@ has one home here — this index points, it does not restate:
 
 | File | Holds | Reach for it when |
 | --- | --- | --- |
-| [architecture.md](architecture.md) | Current architecture: the unity build, the startup handoff, the `os_*` seam contracts, what is deferred, the test suites | Touching the platform seam, startup, module split, or adding an `os_*` primitive |
-| [PLAN.md](PLAN.md) | The design log: why the segment format, refresh model, extraction rules, threading and grammar loading are as they are — measurements, rejected alternatives, known limits, open questions | Changing a decided behaviour, or asking why something is shaped the way it is |
+| [architecture.md](architecture.md) | Current architecture: the unity build, the startup handoff, the `os_*` seam contracts, threading, language loading, what is deferred, the test suites, open questions | Touching the platform seam, startup, module split, or adding an `os_*` primitive |
+| [segments.md](segments.md) | What the index holds and how it is kept: record kinds and scopes, extraction limits, the segment layout's limits, the refresh model, the query read path and `--at` resolution | Touching parse.c, segment.c, sync.c or query.c, or asking why the index answered the way it did |
+| [session.md](session.md) | The session protocol and its rules: framing, freshness, arena lifetimes, failure policy — the server half; the client half is [vim-plugin.md](vim-plugin.md) | Touching session.c or the wire protocol, or debugging a live session |
 | [adr/INDEX.md](adr/INDEX.md) | Architecture Decision Records: numbered permanent decisions (rejections and choices), one file each | Recording a decision, or checking why something is rejected |
 | [vim-plugin.md](vim-plugin.md) | The Vim plugin internals: how the `editors/vim/` glue calls the CLI, the highlight-cache mechanism, Vim ground facts, the Vim smoke test (the user surface — commands, options, mappings — is owned by `editors/vim/doc/dexter.txt`, `:help dexter`) | The task touches `editors/vim/` internals, `tests/vim-smoke.*`, or `vim-highlight` from the Vim side |
 
