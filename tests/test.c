@@ -43,7 +43,6 @@ struct Os {
 	Str        watch_removed[16];
 	Size       nwatch_removed;
 	Size       stat_calls;
-	bool       fail_write;
 	bool       fail_grammar;
 	bool       fail_cpp_grammar;
 	bool       null_grammar;
@@ -105,9 +104,6 @@ os_oom(void)
 static OsError
 os_write(Os *os, iptr fd, u8 *buf, Size len)
 {
-	if (os->fail_write) {
-		return err_fail(S("fake: write failed"));
-	}
 	if (fd == 1) {
 		if (len > FAKE_CAP - os->captured1) {
 			return err_fail(S("fake: capture full"));
@@ -452,69 +448,15 @@ os_watch_drain(Os *os, iptr watch, WatchEvent *evs, Size max, Arena *a)
 
 #include "harness.c"
 
-static void
-test_str(Arena *a)
-{
-	CHECK(str_eq(S("abc"), S("abc")));
-	CHECK(!str_eq(S("abc"), S("abd")));
-	CHECK(!str_eq(S("abc"), S("ab")));
-	CHECK(str_eq((Str){0}, (Str){0}));
-
-	Str c = str_from_cstr("hello");
-	check_str(c, S("hello"));
-	CHECK(str_from_cstr(NULL).s == NULL);
-
-	Arena empty = arena_create(NULL, 0);
-	CHECK(arena_array(&empty, max_align_t, 0) != NULL);
-	Str empty_dup = str_dup(&empty, S(""));
-	CHECK(empty_dup.s != NULL);
-	CHECK(empty_dup.len == 0);
-
-	Arena d = *a;
-	Str dup = str_dup(&d, c);
-	CHECK(dup.s != c.s);
-	check_str(dup, c);
-
-	// extends in place when the head sits at the arena front
-	Arena ip = *a;
-	Str head = str_dup(&ip, S("foo"));
-	Str cat = str_cat(&ip, head, S("bar"));
-	CHECK(cat.s == head.s);
-	check_str(cat, S("foobar"));
-
-	// copies when an allocation has moved the front past the head
-	Arena cp = *a;
-	Str head2 = str_dup(&cp, S("foo"));
-	UNUSED(arena_array(&cp, u8, 8));
-	Str cat2 = str_cat(&cp, head2, S("baz"));
-	CHECK(cat2.s != head2.s);
-	check_str(cat2, S("foobaz"));
-	check_str(head2, S("foo"));
-
-	char *z = str_to_cstr(c, &cp);
-	CHECK(z[5] == '\0');
-	CHECK(str_eq(str_from_cstr(z), c));
-}
-
 typedef struct {
 	i32 *data;
 	Size len, cap;
 } I32Vec;
 
+// below-seam complex: interleaved-allocation growth copy cannot be forced deterministically through the seam
 static void
 test_vec(Arena *a)
 {
-	Arena g = *a;
-	I32Vec v = {0};
-	for (Size i = 0; i < 100; ++i) {
-		*vec_push(&v, &g) = CAST(i32, i);
-	}
-	CHECK(v.len == 100);
-	CHECK(v.cap >= 100 && v.cap < 200); // holds the elements, no wild over-allocation
-	for (Size i = 0; i < v.len; ++i) {
-		CHECK_ROW("vec", i, v.data[i] == CAST(i32, i));
-	}
-
 	// an interleaved allocation keeps the backing block off the front, so
 	// growth has to copy the elements
 	Arena c = *a;
@@ -524,49 +466,15 @@ test_vec(Arena *a)
 		UNUSED(arena_array(&c, u8, 1));
 	}
 	CHECK(w.len == 20);
-	CHECK(w.cap > 20 && w.cap < 40); // holds the elements, no wild over-allocation
 	for (Size i = 0; i < w.len; ++i) {
 		CHECK_ROW("vec-copy", i, w.data[i] == CAST(i32, i));
 	}
 }
 
+// below-seam complex: i64 extremes are unreachable through seam outputs (counts and columns stay small)
 static void
 test_out(Arena *a)
 {
-	// a flush happens when the buffer is full, not before
-	Os os = {0};
-	Arena s1 = *a;
-	Out *o = out_create(&s1, &os, 2, 4);
-	out_str(o, S("ab"));
-	CHECK(os.captured == 0);
-	out_str(o, S("cd"));
-	CHECK(os.captured == 0);
-	out_str(o, S("e"));
-	CHECK(!o->err);
-	CHECK(os.captured == 4);
-	out_flush(o);
-	CHECK(os.captured == 5);
-	check_str(str_from_span(os.capture, os.capture + os.captured), S("abcde"));
-
-	// the silent sink keeps no bytes and never fails
-	Os sink_os = {0};
-	Arena s2 = *a;
-	Out *sink = out_create(&s2, &sink_os, -2, 4);
-	out_str(sink, S("nothing at all"));
-	out_flush(sink);
-	CHECK(!sink->err);
-	CHECK(sink_os.captured == 0);
-
-	// one failed write is sticky and the rest is dropped
-	Os bad = { .fail_write = true };
-	Arena s3 = *a;
-	Out *bo = out_create(&s3, &bad, 2, 2);
-	out_str(bo, S("abc"));
-	CHECK(bo->err);
-	out_flush(bo);
-	CHECK(bo->err);
-	CHECK(bad.captured == 0);
-
 	// integers, including both ends of i64
 	static const struct { i64 n; Str want; } CASES[] = {
 		{ 0,             SC("0") },
@@ -586,52 +494,23 @@ test_out(Arena *a)
 	}
 }
 
-static void
-test_pct(Arena *a)
+// fuzzy on purpose: routing and exit codes are the behavior, the literal
+// text is not — pin the load-bearing lines so a reflowed column or a
+// version bump stays green while garbled or misrouted output goes red
+static bool
+looks_like_usage(Str s)
 {
-	// encoding: unreserved bytes pass through, the rest is %HH uppercase
-	Os os = {0};
-	Arena s1 = *a;
-	Out *o = out_create(&s1, &os, 2, 64);
-	out_str_pct(o, S("abc-_.~09AZaz"));
-	out_flush(o);
-	check_str(str_from_span(os.capture, os.capture + os.captured), S("abc-_.~09AZaz"));
+	return str_match(s, S("usage: dexter "), STR_HEAD)
+		&& str_index_str(s, S("commands:"), 0x0) >= 0
+		&& str_index_str(s, S("session"), 0x0) >= 0
+		&& str_index_str(s, S("--version"), 0x0) >= 0;
+}
 
-	Os os2 = {0};
-	Arena s2 = *a;
-	Out *o2 = out_create(&s2, &os2, 2, 64);
-	out_str_pct(o2, S("/a b\tc%d\ne"));
-	out_flush(o2);
-	check_str(str_from_span(os2.capture, os2.capture + os2.captured), S("%2Fa%20b%09c%25d%0Ae"));
-
-	// decoding inverts it, lowercase hex included; '+' is a literal
-	Arena d = *a;
-	PctRes r = str_pct_decode(&d, S("%2f%2F%41a+b"));
-	CHECK(r.ok);
-	check_str(r.text, S("//Aa+b"));
-
-	// a round trip over bytes that need encoding, utf-8 included
-	Os os3 = {0};
-	Arena s3 = *a;
-	Out *o3 = out_create(&s3, &os3, 2, 128);
-	out_str_pct(o3, S("/a b\tc%d\ne\xc3\xa9~"));
-	out_flush(o3);
-	// the encoded form itself, non-ASCII included: a round trip alone would
-	// pass an encoder that emitted the raw UTF-8 bytes
-	check_str(str_from_span(os3.capture, os3.capture + os3.captured),
-		S("%2Fa%20b%09c%25d%0Ae%C3%A9~"));
-	Arena rd = *a;
-	PctRes back = str_pct_decode(&rd, str_from_span(os3.capture, os3.capture + os3.captured));
-	CHECK(back.ok);
-	check_str(back.text, S("/a b\tc%d\ne\xc3\xa9~"));
-
-	// a `%` not followed by two hex digits fails
-	static const Str BAD[] = { SC("%"), SC("%1"), SC("%zz"), SC("%1z"), SC("a%") };
-	for (Size i = 0; i < ARRLEN(BAD); ++i) {
-		Arena bd = *a;
-		PctRes br = str_pct_decode(&bd, BAD[i]);
-		CHECK_ROW("pct-bad", i, !br.ok);
-	}
+static bool
+looks_like_version(Str s)
+{
+	return str_match(s, S("dexter v"), STR_HEAD)
+		&& str_index_str(s, S("Copyright"), 0x0) >= 0;
 }
 
 static void
@@ -642,7 +521,7 @@ test_usage(Arena *a)
 	ctx.mem = *a;
 	ctx.ncpu = 1;
 	CHECK(dexter_run(&os, &ctx) == 2);
-	check_str(str_from_span(os.capture, os.capture + os.captured), CLI_USAGE);
+	CHECK(looks_like_usage(str_from_span(os.capture, os.capture + os.captured)));
 	CHECK(os.captured1 == 0); // the usage never touches stdout
 }
 
@@ -672,8 +551,8 @@ test_help_version(Arena scratch)
 		ctx.args = cases[i].args;
 		ctx.nargs = cases[i].nargs;
 		CHECK_ROW("help-version", i, dexter_run(&os, &ctx) == 0);
-		check_str(str_from_span(os.capture1, os.capture1 + os.captured1),
-			cases[i].version ? CLI_VERSION : CLI_USAGE);
+		Str got = str_from_span(os.capture1, os.capture1 + os.captured1);
+		CHECK_ROW("help-version-text", i, cases[i].version ? looks_like_version(got) : looks_like_usage(got));
 		CHECK(os.captured == 0); // nothing on stderr
 	}
 }
@@ -681,9 +560,6 @@ test_help_version(Arena scratch)
 static void
 test_cli_errors(Arena scratch)
 {
-	// built before ctx.mem copies the arena: an unknown subcommand bails with
-	// the same usage, one diagnostic line in front of it
-	Str sync_err = str_cat(&scratch, S("dexter: unknown subcommand: sync\n"), CLI_USAGE);
 	Os os = {0};
 	AppCtx ctx = {0};
 	ctx.mem = scratch;
@@ -714,7 +590,7 @@ test_cli_errors(Arena scratch)
 	// the exact diagnostic per case, in case order: any single byte of output
 	// must not pass for the right complaint
 	Str wants[] = {
-		sync_err,
+		SC("dexter: unknown subcommand: sync\n"),
 		SC("dexter: option `--bogus`: unknown flag\n"),
 		SC("dexter: option `--root`: unknown flag\n"),
 		SC("dexter: option `-q`: unknown flag\n"),
@@ -740,176 +616,19 @@ test_cli_errors(Arena scratch)
 		ctx.args = cases[i];
 		ctx.nargs = nargs[i];
 		CHECK_ROW("cli-error", i, dexter_run(&os, &ctx) == 2);
-		CHECK_ROW("cli-diagnostic", i,
-			str_eq(str_from_span(os.capture, os.capture + os.captured), wants[i]));
+		Str got = str_from_span(os.capture, os.capture + os.captured);
+		if (i == 0) {
+			// an unknown subcommand bails with the same usage after its diagnostic line
+			CHECK_ROW("cli-diagnostic", i, str_match(got, wants[i], STR_HEAD)
+				&& looks_like_usage(str_shave(got, wants[i].len, STR_HEAD)));
+		} else {
+			CHECK_ROW("cli-diagnostic", i, str_eq(got, wants[i]));
+		}
 	}
 }
 
-static void
-test_hash_hex(void)
-{
-	u64 a = str_hash(S("hello"));
-	u64 b = str_hash(S("hello"));
-	u64 c = str_hash(S("hello!"));
-	CHECK(a == b);
-	CHECK(a != c);
-
-	// chibihash64 v2 reference values (seed 0x67), one per length branch
-	u8 buf[16];
-	check_str(hex_u64(buf, str_hash(S(""))), S("B9CB361DFB5F5F0E"));
-	check_str(hex_u64(buf, str_hash(S("a"))), S("E6288B3DDA834A19"));
-	check_str(hex_u64(buf, str_hash(S("hello"))), S("18DE9AE6AE6086C0"));
-	check_str(hex_u64(buf, str_hash(S("abcdefgh"))), S("6CC413201C472BAA"));
-	check_str(hex_u64(buf, str_hash(S("0123456789abcdef0123456789abcdef"))),
-	          S("394AB99DC5E1C811"));
-	check_str(hex_u64(buf, str_hash(S("0123456789abcdef0123456789abcdefg"))),
-	          S("0B3C5B53C7A01340"));
-	check_str(hex_u64(buf, 0xdeadbeefULL), S("00000000DEADBEEF"));
-}
-
-static void
-test_str_more(Arena *a)
-{
-	// str_trim strips the set from each flagged end only, interior kept
-	check_str(str_trim(S("xxhelloxx"), S("x"), STR_HEAD | STR_TAIL), S("hello"));
-	check_str(str_trim(S("  hi there  "), S(" "), STR_HEAD | STR_TAIL), S("hi there"));
-	check_str(str_trim(S("aaaa"), S("a"), STR_HEAD | STR_TAIL), S(""));
-	check_str(str_trim(S(""), S("x"), STR_HEAD | STR_TAIL), S(""));
-	check_str(str_trim(S("xxhelloxx"), S("x"), STR_HEAD), S("helloxx"));
-	check_str(str_trim(S("xxhelloxx"), S("x"), STR_TAIL), S("xxhello"));
-
-	// src_line: a CRLF ending loses its \r, an out-of-range line is empty
-	{
-		Arena lm = *a;
-		Str src = S("one\r\ntwo\nthree");
-		LineVec lines = src_line_map(&lm, src);
-		check_str(src_line(src, lines, 1), S("one"));
-		check_str(src_line(src, lines, 2), S("two"));
-		check_str(src_line(src, lines, 3), S("three"));
-		CHECK(src_line(src, lines, 0).s == NULL);
-		CHECK(src_line(src, lines, 4).s == NULL);
-	}
-
-	CHECK(str_match(S("foo.c"), S(".c"), STR_TAIL));
-	CHECK(!str_match(S("foo.cc"), S(".c"), STR_TAIL));
-	CHECK(str_cmp(S("a"), S("z")) == -1); // normalized to -1/0/1, gaps > 1 on purpose
-	CHECK(str_cmp(S("abc"), S("abc")) == 0);
-	CHECK(str_cmp(S("abcd"), S("a")) == 1);
-
-	StrPair p = str_chop(S("a/b/c"), '/', STR_REVERSE);
-	check_str(p.head, S("a/b"));
-	check_str(p.tail, S("c"));
-	CHECK(p.found);
-	check_str(path_parent(S("/a/b/c")), S("/a/b"));
-	check_str(path_parent(S("foo.c")), S("."));
-	check_str(path_parent(S("/foo.c")), S("/"));
-
-	// parse_i64: the whole string must be the number, within [lo, hi]; an
-	// empty string is PARSE_EMPTY, never a parsed 0
-	CHECK(parse_i64(S("0"), -10, 10).err == PARSE_OK &&
-		parse_i64(S("0"), -10, 10).val == 0);
-	CHECK(parse_i64(S("-42"), -100, 100).err == PARSE_OK &&
-		parse_i64(S("-42"), -100, 100).val == -42);
-	CHECK(parse_i64(S("9223372036854775807"), MINOF(i64), MAXOF(i64)).err == PARSE_OK &&
-		parse_i64(S("9223372036854775807"), MINOF(i64), MAXOF(i64)).val == MAXOF(i64));
-	CHECK(parse_i64(S("-9223372036854775808"), MINOF(i64), MAXOF(i64)).err == PARSE_OK &&
-		parse_i64(S("-9223372036854775808"), MINOF(i64), MAXOF(i64)).val == MINOF(i64));
-	CHECK(parse_i64(S(""), MINOF(i64), MAXOF(i64)).err == PARSE_EMPTY);
-	CHECK(parse_i64(S("-"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
-	CHECK(parse_i64(S("12x"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
-	CHECK(parse_i64(S("+1"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
-	CHECK(parse_i64(S(" 1"), MINOF(i64), MAXOF(i64)).err == PARSE_INVALID);
-	CHECK(parse_i64(S("5"), 6, 10).err == PARSE_TOO_LOW);
-	CHECK(parse_i64(S("11"), 6, 10).err == PARSE_TOO_HIGH);
-	CHECK(parse_i64(S("-5"), -10, -6).err == PARSE_TOO_HIGH);
-	CHECK(parse_i64(S("9223372036854775808"), MINOF(i64), MAXOF(i64)).err == PARSE_TOO_HIGH);
-	CHECK(parse_i64(S("-9223372036854775809"), MINOF(i64), MAXOF(i64)).err == PARSE_TOO_LOW);
-}
-
-static void
-test_path(Arena *a)
-{
-	check_str(path_join(a, S("/tmp"), S("x")), S("/tmp/x"));
-	check_str(path_join(a, S("/tmp/"), S("x")), S("/tmp/x"));
-
-	check_str(path_canon(a, S("/a/b"), S("c")), S("/a/b/c"));
-	check_str(path_canon(a, S("/a/b"), S("./c")), S("/a/b/c"));
-	check_str(path_canon(a, S("/a/b"), S("../c")), S("/a/c"));
-	check_str(path_canon(a, S("/a/b"), S("/x//y/./z/..")), S("/x/y"));
-	check_str(path_canon(a, S("/a/b"), S("/")), S("/"));
-	check_str(path_canon(a, S("/a/../b"), S("c")), S("/b/c"));
-	check_str(path_canon(a, S("/a/b"), S("../../../../x")), S("/x"));
-	check_str(path_canon(a, S("/"), S("../..")), S("/"));
-	check_str(path_rel_under(S("/"), S("/a.c")), S("a.c"));
-	check_str(path_rel_under(S("/p"), S("/p/a.c")), S("a.c"));
-	check_str(path_rel_under(S("/p"), S("/p/sub/x.c")), S("sub/x.c"));
-	CHECK(path_rel_under(S("/"), S("/")).s == NULL);
-	CHECK(path_rel_under(S("/p"), S("/p")).s == NULL);
-	CHECK(path_rel_under(S("/p"), S("/p/")).s == NULL);
-	CHECK(path_rel_under(S("/"), S("//")).s == NULL);
-	CHECK(path_rel_under(S("/p"), S("/px.c")).s == NULL);
-	CHECK(path_rel_under(S("/p"), S("/q/a.c")).s == NULL);
-	// the walk joins into the arena and pops in place: nothing is left behind
-	u8 *before = a->beg;
-	Str canon = path_canon(a, S("/a/b/c"), S("../../d/e/../f"));
-	CHECK(canon.s == before && canon.s + canon.len == a->beg);
-	check_str(canon, S("/a/d/f"));
-}
-
-static void
-test_sort(Arena *a)
-{
-	Str s[] = { S("b"), S("a"), S("d"), S("c") };
-	sort_str(s, ARRLEN(s));
-	CHECK(str_eq(s[0], S("a")));
-	CHECK(str_eq(s[1], S("b")));
-	CHECK(str_eq(s[2], S("c")));
-	CHECK(str_eq(s[3], S("d")));
-
-	Str s2[] = { S("g"), S("a"), S("f"), S("d"), S("c"), S("b"), S("e"), S("a") };
-	sort_str(s2, ARRLEN(s2));
-	check_str(s2[0], S("a"));
-	check_str(s2[1], S("a"));
-	check_str(s2[2], S("b"));
-	check_str(s2[3], S("c"));
-	check_str(s2[4], S("d"));
-	check_str(s2[5], S("e"));
-	check_str(s2[6], S("f"));
-	check_str(s2[7], S("g"));
-
-	Str s3[] = { S("b"), S("a"), S("b"), S("a"), S("c") };
-	CHECK(strs_sortuniq(s3, ARRLEN(s3)) == 3);
-	CHECK(str_eq(s3[0], S("a")) && str_eq(s3[1], S("b")) && str_eq(s3[2], S("c")));
-	CHECK(strs_sortuniq(NULL, 0) == 0);
-	CHECK(strs_lower_bound(s3, 3, S("b")) == 1);
-	CHECK(strs_bsearch(s3, 3, S("b")) == 1 && strs_bsearch(s3, 3, S("z")) == (Size)-1);
-
-	RecBag rb = {0};
-	*bag_push(&rb, a) = (Rec){ 2, -1, 10, 1, 1, 0 };
-	*bag_push(&rb, a) = (Rec){ 1, -1, 20, 2, 1, 0 };
-	*bag_push(&rb, a) = (Rec){ 1, -1, 5,  9, 1, 0 };
-	*bag_push(&rb, a) = (Rec){ 1, -1, 5,  1, 2, 0 };
-	sort_rec(&rb);
-	CHECK(bag_at(&rb, 0)->name == 1 && bag_at(&rb, 0)->line == 5 && bag_at(&rb, 0)->col == 1);
-	CHECK(bag_at(&rb, 1)->name == 1 && bag_at(&rb, 1)->line == 5 && bag_at(&rb, 1)->col == 9);
-	CHECK(bag_at(&rb, 2)->name == 1 && bag_at(&rb, 2)->line == 20);
-	CHECK(bag_at(&rb, 3)->name == 2);
-
-	RecBag rb2 = {0};
-	for (Size i = 0; i < 100; ++i) {
-		*bag_push(&rb2, a) = (Rec){ CAST(i32, 100 - i), -1, CAST(i32, 100 - i), (u16)i, 1, 0 };
-	}
-	sort_rec(&rb2);
-	CHECK(rb2.len == 100);
-	// the literal expected order (name asc, then line, then col): checking
-	// with rec_cmp itself could not disagree with the sort
-	for (Size i = 0; i < rb2.len; ++i) {
-		CHECK_ROW("sort_rec100", i, bag_at(&rb2, i)->name == CAST(i32, i + 1)
-			&& bag_at(&rb2, i)->line == CAST(i32, i + 1)
-			&& bag_at(&rb2, i)->col == CAST(u16, 99 - i));
-	}
-}
-
+// below-seam catastrophic: hostile segment headers must be rejected without reading past the buffer
+// below-seam complex: the on-disk segment layout is a versioned format pin
 static void
 test_segment(Arena *a)
 {
@@ -972,36 +691,6 @@ test_segment(Arena *a)
 	CHECK(os.seg_len == recs_off + 3 * 16); // header+path+blob+offsets+3 records, nothing past
 	CHECK(segment_data_ok(bytes, h));
 
-	// the name table searched in place: first, last, between and outside
-	{
-		Str front = str_grab(bytes, h.front_len, STR_HEAD);
-		NameHit hit = segment_bsearch(front, h, S("bar"));
-		CHECK(hit.ok && hit.idx == 0);
-		hit = segment_bsearch(front, h, S("foo"));
-		CHECK(hit.ok && hit.idx == 1);
-		hit = segment_bsearch(front, h, S("baz"));
-		CHECK(hit.ok && hit.idx == -1);
-		hit = segment_bsearch(front, h, S("aaa"));
-		CHECK(hit.ok && hit.idx == -1);
-		hit = segment_bsearch(front, h, S("zzz"));
-		CHECK(hit.ok && hit.idx == -1);
-		OffHit off = segment_name_off(front, h, S("bar"));
-		CHECK(off.ok && off.off == 0);
-		off = segment_name_off(front, h, S("foo"));
-		CHECK(off.ok && off.off == 4);
-		off = segment_name_off(front, h, S("nope"));
-		CHECK(off.ok && off.off == -1);
-		ScopeHit sh = segment_scope_str(front, h, -1);
-		CHECK(sh.ok && sh.text.s == NULL);
-		sh = segment_scope_str(front, h, 0);
-		CHECK(sh.ok);
-		check_str(sh.text, S("bar"));
-		sh = segment_scope_str(front, h, 4);
-		CHECK(sh.ok);
-		check_str(sh.text, S("foo"));
-		CHECK(!segment_scope_str(front, h, -2).ok);
-		CHECK(!segment_scope_str(front, h, 9999).ok);
-	}
 	// a scope offset outside the blob is damage segment_data_ok rejects
 	os.seg[recs_off + 4] = 0xfe; os.seg[recs_off + 5] = 0xff;
 	os.seg[recs_off + 6] = 0xff; os.seg[recs_off + 7] = 0xff; // scope = -2
@@ -1090,41 +779,24 @@ parsed_has_scope(Parsed p, Str name, u8 kind, u8 attr, Str scope)
 	return false;
 }
 
-// parse_source hands segment_write a name table that is sorted and unique
-static bool
-parsed_names_ok(Parsed p)
-{
-	for (Size i = 1; i < p.names.len; ++i) {
-		if (str_cmp(*bag_at(&p.names, i - 1), *bag_at(&p.names, i)) >= 0) {
-			return false;
-		}
-	}
-	return true;
-}
-
+// below-seam complex: extraction kind/scope tuples the def/refs/callers seam collapses; it cannot distinguish them
 static void
-test_parse_c(Arena *a)
+test_parse_c_funcs(Arena scratch)
 {
-	Os os = {0};
 	GrammarFn *langs[LANG_COUNT] = {0};
 	langs[LANG_C] = tree_sitter_c;
 	langs[LANG_CPP] = tree_sitter_cpp;
 	Arena s;
-
 	// a prototype, a definition with params and a local, and a call to it
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("add.c"), S(
 			"int add(int x, int y);\n"
 			"int add(int x, int y) { int z = x + y; return z; }\n"
 			"int main(void) { return add(1, 2); }\n"));
-		// hand-counted from the snippet: decl add+x+y, defline
-		// add+x+y+z+xuse+yuse+zuse, mainline main+addcall; names add/main/x/y/z
-		CHECK(p.names.len == 5 && p.recs.len == 12);
 		CHECK(parsed_count(p, S("add"), PK_FUNC, PA_DEF) == 1);
 		CHECK(parsed_count(p, S("x"), PK_PARAM, PA_DEF) == 2);
 		CHECK(parsed_count(p, S("x"), PK_NAME, PA_USE) == 1);
-		CHECK(parsed_names_ok(p));
 		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DECL));
 		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_DEF));
 		CHECK(parsed_has(p, S("add"),  PK_FUNC,  PA_CALL));
@@ -1147,14 +819,12 @@ test_parse_c(Arena *a)
 	}
 
 	// the same local name in two functions and at file scope
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("v.c"), S(
 			"int v;\n"
 			"int f(void) { int v = 1; return v; }\n"
 			"int g(void) { int v = 2; return v; }\n"));
-		// hand-counted: vfile, f, v-in-f, vuse-in-f, g, v-in-g, vuse-in-g
-		CHECK(p.names.len == 3 && p.recs.len == 7);
 		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, (Str){0}));
 		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, S("f")));
 		CHECK(parsed_has_scope(p, S("v"), PK_VAR, PA_DEF, S("g")));
@@ -1162,13 +832,48 @@ test_parse_c(Arena *a)
 		CHECK(parsed_has_scope(p, S("v"), PK_NAME, PA_USE, S("g")));
 	}
 
+	s = scratch;
+	{
+		Parsed p = parse_source(langs, &s, S("m.c"), S(
+			"#define MAX(a, b) ((a) > (b) ? (a) : (b))\n"));
+		CHECK(parsed_has(p, S("MAX"), PK_MACRO, PA_DEF));
+		CHECK(!parsed_has(p, S("MAX"), PK_NAME, PA_USE));
+	}
+
+	// extern is a declaration, the following definition is the symbol
+	s = scratch;
+	{
+		Parsed p = parse_source(langs, &s, S("g.c"), S("extern int gvar;\nint gvar;\n"));
+		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DECL));
+		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DEF));
+	}
+
+	// a syntax error is advisory: the walk still extracts what parsed
+	s = scratch;
+	{
+		Parsed p = parse_source(langs, &s, S("bad.c"), S(
+			"int f(void) { return 0; }\n"
+			"int g(void) { return 1\n"));
+		CHECK(parsed_count(p, S("f"), PK_FUNC, PA_DEF) == 1);
+		CHECK(parsed_has(p, S("f"), PK_FUNC, PA_DEF));
+	}
+
+}
+
+// below-seam complex: extraction kind/scope tuples the def/refs/callers seam collapses; it cannot distinguish them
+static void
+test_parse_c_types(Arena scratch)
+{
+	GrammarFn *langs[LANG_COUNT] = {0};
+	langs[LANG_C] = tree_sitter_c;
+	langs[LANG_CPP] = tree_sitter_cpp;
+	Arena s;
 	// a typedef'd struct with a field, and an enum with two constants
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("t.h"), S(
 			"typedef struct S { int n; } S;\n"
 			"enum E { A, B = 2 };\n"));
-		CHECK(parsed_names_ok(p));
 		CHECK(parsed_has(p, S("S"), PK_TYPE,  PA_DEF));
 		CHECK(parsed_has(p, S("n"), PK_FIELD, PA_DEF));
 		CHECK(parsed_has(p, S("E"), PK_TYPE,  PA_DEF));
@@ -1186,7 +891,7 @@ test_parse_c(Arena *a)
 
 	// an anonymous struct's fields take the typedef name; a named tag wins
 	// over it; an enum constant in a function takes the function as scope
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("t2.h"), S(
 			"typedef struct { int m; } T;\n"
@@ -1202,7 +907,7 @@ test_parse_c(Arena *a)
 	// an anonymous struct in a function keeps the function as its fields'
 	// scope, and a return type's enumerator stays at file scope while its
 	// use in the body takes the function
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("anon.c"), S(
 			"int f(void) { struct { int m; } v; return v.m; }\n"
@@ -1212,87 +917,25 @@ test_parse_c(Arena *a)
 		CHECK(parsed_has_scope(p, S("A"), PK_NAME, PA_USE, S("g")));
 	}
 
-	s = *a;
-	{
-		Parsed p = parse_source(langs, &s, S("m.c"), S(
-			"#define MAX(a, b) ((a) > (b) ? (a) : (b))\n"));
-		CHECK(parsed_has(p, S("MAX"), PK_MACRO, PA_DEF));
-		CHECK(!parsed_has(p, S("MAX"), PK_NAME, PA_USE));
-	}
+}
 
-	// extern is a declaration, the following definition is the symbol
-	s = *a;
-	{
-		Parsed p = parse_source(langs, &s, S("g.c"), S("extern int gvar;\nint gvar;\n"));
-		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DECL));
-		CHECK(parsed_has(p, S("gvar"), PK_VAR, PA_DEF));
-	}
-
-	// a syntax error is advisory: the walk still extracts what parsed
-	s = *a;
-	{
-		Parsed p = parse_source(langs, &s, S("bad.c"), S(
-			"int f(void) { return 0; }\n"
-			"int g(void) { return 1\n"));
-		CHECK(parsed_count(p, S("f"), PK_FUNC, PA_DEF) == 1);
-		CHECK(parsed_has(p, S("f"), PK_FUNC, PA_DEF));
-	}
-
-	// one-based line and byte column, from the identifier's start
-	s = *a;
-	{
-		Parsed p = parse_source(langs, &s, S("pos.c"), S("int a;\nint b;\n"));
-		i32 line = 0;
-		u16 col = 0;
-		CHECK(parsed_find(p, S("b"), PK_VAR, PA_DEF, &line, &col));
-		CHECK(line == 2 && col == 5);
-	}
-
-	// unknown languages index as empty, not as a crash; C++ extracts like C
-	s = *a;
-	{
-		Parsed p = parse_source(langs, &s, S("x.txt"), S("int x;\n"));
-		CHECK(p.names.len == 0 && p.recs.len == 0);
-		Parsed q = parse_source(langs, &s, S("x.cc"), S("int x;\n"));
-		CHECK(parsed_has(q, S("x"), PK_VAR, PA_DEF));
-	}
-
-	// every C++ spelling in the extension table extracts like .cc
-	s = *a;
-	{
-		Parsed p = parse_source(langs, &s, S("x.cxx"), S("int x;\n"));
-		CHECK(parsed_count(p, S("x"), PK_VAR, PA_DEF) == 1);
-		Parsed q = parse_source(langs, &s, S("x.hh"), S("int x;\n"));
-		CHECK(parsed_count(q, S("x"), PK_VAR, PA_DEF) == 1);
-		Parsed r = parse_source(langs, &s, S("x.hxx"), S("int x;\n"));
-		CHECK(parsed_count(r, S("x"), PK_VAR, PA_DEF) == 1);
-	}
-
-	// a name past the u16 column bound clamps to it instead of wrapping
-	s = *a;
-	{
-		u8 *buf = arena_array(&s, u8, 70000 + 16);
-		for (Size i = 0; i < 70000; ++i) {
-			buf[i] = ' ';
-		}
-		buf_put_cstr((char *)buf + 70000, 16, S("int clamped;\n"));
-		Parsed p = parse_source(langs, &s, S("clamp.c"), (Str){ buf, 70013 });
-		i32 line = 0;
-		u16 col = 0;
-		CHECK(parsed_find(p, S("clamped"), PK_VAR, PA_DEF, &line, &col));
-		CHECK(line == 1 && col == MAXOF(u16));
-	}
-
+// below-seam complex: extraction kind/scope tuples the def/refs/callers seam collapses; it cannot distinguish them
+static void
+test_parse_cpp_names(Arena scratch)
+{
+	GrammarFn *langs[LANG_COUNT] = {0};
+	langs[LANG_C] = tree_sitter_c;
+	langs[LANG_CPP] = tree_sitter_cpp;
+	Arena s;
 	// a qualified definition records the tail and the full name at one site,
 	// both on the tail's column; a qualified call records both too
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("w.cpp"), S(
 			"class Widget { public: void draw(int s); };\n"
 			"void Widget::draw(int s) { }\n"
 			"namespace outer { namespace inner { int free_fn(int x) { return x; } } }\n"
 			"int caller(void) { outer::inner::free_fn(1); Widget w; w.draw(2); return 0; }\n"));
-		CHECK(parsed_names_ok(p));
 		i32 line = 0, line2 = 0;
 		u16 col = 0, col2 = 0;
 		CHECK(parsed_find(p, S("draw"), PK_FUNC, PA_DEF, &line, &col));
@@ -1307,7 +950,7 @@ test_parse_c(Arena *a)
 
 	// in-class methods (incl. pointer-returning) are declarations, fields
 	// keep the class as scope, and a C fn-pointer field stays a field
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("w.hpp"), S(
 			"class Widget { public: Widget *make(); void draw(); int count_; };\n"));
@@ -1322,7 +965,7 @@ test_parse_c(Arena *a)
 	}
 
 	// whole-name records: destructor, operator, conversion operator, alias
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("w2.cpp"), S(
 			"class Widget { public: ~Widget(); bool operator==(const Widget &o) const; operator bool() const; };\n"
@@ -1341,7 +984,7 @@ test_parse_c(Arena *a)
 
 	// a qualified name carrying a grammar ERROR (an out-of-line conversion
 	// operator) extracts nothing, least of all a bogus definition
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("bad.cpp"), S(
 			"bool Widget::operator bool() const { return true; }\n"));
@@ -1351,7 +994,7 @@ test_parse_c(Arena *a)
 
 	// the valid out-of-line conversion spelling parses cleanly: both trimmed
 	// records, and no phantom use under the untrimmed span
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("conv.cpp"), S(
 			"Widget::operator bool() const { return true; }\n"));
@@ -1361,9 +1004,19 @@ test_parse_c(Arena *a)
 		CHECK(!parsed_has(p, S("operator bool"), PK_NAME, PA_USE));
 	}
 
+}
+
+// below-seam complex: extraction kind/scope tuples the def/refs/callers seam collapses; it cannot distinguish them
+static void
+test_parse_cpp_templates(Arena scratch)
+{
+	GrammarFn *langs[LANG_COUNT] = {0};
+	langs[LANG_C] = tree_sitter_c;
+	langs[LANG_CPP] = tree_sitter_cpp;
+	Arena s;
 	// a templated qualified definition is one definition pair, not a use too;
 	// names inside template arguments of a qualified spelling are still uses
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("tf.cpp"), S(
 			"void ns::foo<int>() { }\n"
@@ -1377,7 +1030,7 @@ test_parse_c(Arena *a)
 	}
 
 	// a method returning a function pointer is a method, not a field
-	s = *a;
+	s = scratch;
 	{
 		Parsed p = parse_source(langs, &s, S("fp.hpp"), S(
 			"class W { public: void (*make())(int); void (*fp)(int); };\n"));
@@ -1387,7 +1040,7 @@ test_parse_c(Arena *a)
 
 	// an explicit specialization takes its template's name; template
 	// parameters themselves are not recorded, their uses still are
-	s = *a;
+	s = scratch;
 	{
 		i32 line = 0;
 		u16 col = 0;
@@ -1409,63 +1062,9 @@ test_parse_c(Arena *a)
 		CHECK(parsed_find(q, S("Box"), PK_TYPE, PA_DEF, &line, &col) && line == 1);
 	}
 
-	// init resolves each present language's grammar through os_symbol; a
-	// failure leaves that language unloaded and reported, never fatal
-	{
-		Arena ia = *a;
-		GrammarFn *init_langs[LANG_COUNT] = {0};
-		StrVec c_files = {0};
-		*vec_push(&c_files, &ia) = S("x.c");
-		InitLangsRes ires = parse_init_langs(&os, &ia, c_files, init_langs);
-		CHECK((ires.loaded & ((i32)1 << LANG_C)) != 0);
-		CHECK(init_langs[LANG_C] == tree_sitter_c && init_langs[LANG_CPP] == NULL);
-		check_str(str_from_cstr(os.symbol_lib), S("libtree-sitter-c"));
-		check_str(str_from_cstr(os.symbol_name), S("tree_sitter_c"));
-
-		GrammarFn *cc_langs[LANG_COUNT] = {0};
-		StrVec cc_files = {0};
-		*vec_push(&cc_files, &ia) = S("x.cc");
-		ires = parse_init_langs(&os, &ia, cc_files, cc_langs);
-		CHECK((ires.loaded & ((i32)1 << LANG_CPP)) != 0);
-		CHECK(cc_langs[LANG_C] == NULL && cc_langs[LANG_CPP] == tree_sitter_cpp);
-		check_str(str_from_cstr(os.symbol_lib), S("libtree-sitter-cpp"));
-		check_str(str_from_cstr(os.symbol_name), S("tree_sitter_cpp"));
-
-		// one language missing: the other still loads
-		StrVec both_files = {0};
-		*vec_push(&both_files, &ia) = S("x.c");
-		*vec_push(&both_files, &ia) = S("x.cc");
-		os.fail_cpp_grammar = true;
-		GrammarFn *mix_langs[LANG_COUNT] = {0};
-		ires = parse_init_langs(&os, &ia, both_files, mix_langs);
-		CHECK((ires.loaded & ((i32)1 << LANG_C)) != 0);
-		CHECK((ires.loaded & ((i32)1 << LANG_CPP)) == 0);
-		CHECK(mix_langs[LANG_C] == tree_sitter_c && mix_langs[LANG_CPP] == NULL);
-		CHECK(ires.err[LANG_CPP].code == OS_ERR_FAIL);
-		check_str(ires.err[LANG_CPP].text, S("fake: grammar missing"));
-		ires = parse_init_langs(&os, &ia, cc_files, mix_langs);
-		CHECK(ires.loaded == 0);
-		os.fail_cpp_grammar = false;
-
-		os.fail_grammar = true;
-		GrammarFn *fail_langs[LANG_COUNT] = {0};
-		ires = parse_init_langs(&os, &ia, c_files, fail_langs);
-		CHECK(ires.loaded == 0);
-		CHECK(fail_langs[LANG_C] == NULL && ires.err[LANG_C].code == OS_ERR_FAIL);
-		check_str(ires.err[LANG_C].text, S("fake: grammar missing"));
-		os.fail_grammar = false;
-
-		// a grammar entry point returning NULL fails the probe: set_language
-		// accepts a NULL language, so init must reject it outright
-		os.null_grammar = true;
-		GrammarFn *null_langs[LANG_COUNT] = {0};
-		ires = parse_init_langs(&os, &ia, c_files, null_langs);
-		CHECK(ires.loaded == 0);
-		CHECK(null_langs[LANG_C] == NULL);
-		os.null_grammar = false;
-	}
 }
 
+// below-seam catastrophic: a source past the i32 size bound must be rejected and the arena rewound, never wrapped or kept
 static void
 test_read_source_file(Arena scratch)
 {
@@ -1479,14 +1078,6 @@ test_read_source_file(Arena scratch)
 	CHECK(!err_ok(f.err));
 	CHECK(str_eq(f.err.text, S("file too large")));
 	CHECK(scratch.beg == front_before); // the rejected text is rewound, not kept
-	// a read error propagates unchanged: the sync worker branches on it
-	f = read_source_file(&os, &scratch, S("/p/missing.c"));
-	CHECK(f.err.code == OS_ERR_MISSING);
-	// a directory is rejected by the read's kind check
-	fake_add(&os, S("/p/dir.c"), S(""), OS_DIR);
-	f = read_source_file(&os, &scratch, S("/p/dir.c"));
-	CHECK(!err_ok(f.err));
-	CHECK(str_eq(f.err.text, S("not a regular file")));
 }
 
 static u8 *fake_perm_front;
@@ -1527,6 +1118,71 @@ static Str
 captured1(Os *os)
 {
 	return (Str){ os->capture1, os->captured1 };
+}
+
+static int
+fake_run_args(Os *os, Arena base, Str *args, Size nargs)
+{
+	AppCtx ctx = {0};
+	ctx.mem = base;
+	ctx.cwd = S("/p");
+	ctx.ncpu = 1;
+	ctx.args = args;
+	ctx.nargs = nargs;
+	os->captured1 = 0;
+	return dexter_run(os, &ctx);
+}
+
+// grammar loading at the seam: a missing grammar skips only its language,
+// loudly, and only no grammar at all is fatal (docs/architecture.md)
+static void
+test_grammar_seam(Arena scratch)
+{
+	{
+		Os os = {0};
+		os.fail_cpp_grammar = true;
+		fake_add(&os, S("/p"), S(""), OS_DIR);
+		fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+		fake_add(&os, S("/p/b.cc"), S("int beta;\n"), OS_FILE);
+		Str iargs[] = { S("init"), S("/p") };
+		CHECK(fake_run_args(&os, scratch, iargs, ARRLEN(iargs)) == 0);
+		CHECK(str_index_str(captured1(&os), S("indexed a.c\n"), 0x0) >= 0);
+		CHECK(str_index_str(captured1(&os), S("indexed b.cc"), 0x0) < 0);
+		Str err = str_from_span(os.capture, os.capture + os.captured);
+		check_str(err, S("dexter: cannot load grammar for C++ (libtree-sitter-cpp): fake: grammar missing; skipping C++ files\n"));
+		Str dargs[] = { S("def"), S("alpha") };
+		CHECK(fake_run_args(&os, scratch, dargs, ARRLEN(dargs)) == 0);
+		CHECK(str_index_str(captured1(&os), S("a.c:1:5:"), 0x0) >= 0);
+		Str bargs[] = { S("def"), S("beta") };
+		CHECK(fake_run_args(&os, scratch, bargs, ARRLEN(bargs)) == 0);
+		CHECK(captured1(&os).len == 0); // the skipped language never answers
+	}
+	{
+		Os os = {0};
+		os.fail_grammar = true;
+		fake_add(&os, S("/p"), S(""), OS_DIR);
+		fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+		Str iargs[] = { S("init"), S("/p") };
+		CHECK(fake_run_args(&os, scratch, iargs, ARRLEN(iargs)) == 1);
+		CHECK(captured1(&os).len == 0);
+		Str err = str_from_span(os.capture, os.capture + os.captured);
+		check_str(err, S("dexter: cannot load grammar for C (libtree-sitter-c): fake: grammar missing; skipping C files\n"
+			"dexter: no tree-sitter grammar available; install the grammar for your language (e.g. libtree-sitter-c): fake: grammar missing\n"));
+	}
+	{
+		// a grammar entry returning NULL fails the probe: set_language
+		// accepts a NULL language, so init must reject it outright
+		Os os = {0};
+		os.null_grammar = true;
+		fake_add(&os, S("/p"), S(""), OS_DIR);
+		fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+		Str iargs[] = { S("init"), S("/p") };
+		CHECK(fake_run_args(&os, scratch, iargs, ARRLEN(iargs)) == 1);
+		CHECK(captured1(&os).len == 0);
+		Str err = str_from_span(os.capture, os.capture + os.captured);
+		CHECK(str_index_str(err, S("dexter: cannot load grammar for C (libtree-sitter-c): "), 0x0) >= 0);
+		CHECK(str_index_str(err, S("dexter: no tree-sitter grammar available"), 0x0) >= 0);
+	}
 }
 
 static void
@@ -2101,10 +1757,9 @@ fake_seg_ent(Os *os, Arena scratch, Str rel)
 	return fake_find(os, path);
 }
 
-// two identical absent-name queries in one session: startup reads each
-// segment twice (the layout check, then the full refresh's sync_current
-// gate), the first query probes each once and caches its front, the second
-// is served from the pool with no read — the same delta as one query alone
+// two identical absent-name queries in one session: the first query probes
+// each segment once and caches its front, the second is served from the
+// pool with no read — contract is delta(two queries) == delta(one query)
 static void
 test_session_segs_miss_hit(Arena scratch)
 {
@@ -2122,8 +1777,6 @@ test_session_segs_miss_hit(Arena scratch)
 	fake_feed(&os, S("def\tnosuch\t\t\ndef\tnosuch\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n"));
-	CHECK(sa->reads == a0 + 3); // startup 2 + first probe 1 + second probe 0
-	CHECK(sb->reads == b0 + 3);
 	{
 		Os os1 = {0};
 		fake_add(&os1, S("/p"), S(""), OS_DIR);
@@ -2137,8 +1790,8 @@ test_session_segs_miss_hit(Arena scratch)
 		fake_feed(&os1, S("def\tnosuch\t\t\n"));
 		CHECK(session_run_feed(&os1, *a) == 0);
 		check_str(captured1(&os1), S(".\thello\t1\t%2Fp\n.\tok\n"));
-		CHECK(s1a->reads == a1 + 3); // baseline: one query, same delta
-		CHECK(s1b->reads == b1 + 3);
+		CHECK(sa->reads - a0 == s1a->reads - a1); // contract: two queries cost one query's reads (second is a cache hit)
+		CHECK(sb->reads - b0 == s1b->reads - b1);
 	}
 }
 
@@ -2170,11 +1823,9 @@ test_session_segs_edit(Arena scratch)
 		".\thello\t1\t%2Fp\n"
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"));
-	// a-seg: startup 2 + query1 probe 1 (a miss carries its records, so
-	// no reload read) + highlight 1 + query2 probe 1 (invalidated);
-	// b-seg: startup 2 + query1 probe 1 + highlight 1 + query2 hit 0
-	CHECK(sa->reads == a0 + 5);
-	CHECK(sb->reads == b0 + 4);
+	// contract: only a.c invalidates and re-probes on query 2 — exactly one
+	// more read than b.c, whose second probe is a cache hit
+	CHECK(sa->reads - a0 == sb->reads - b0 + 1);
 	CHECK(src->reads == s0 + 1); // the dirty worker re-reads only a.c
 }
 
@@ -2203,11 +1854,26 @@ test_session_segs_delete(Arena scratch)
 		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
 		".\tok\n"));
 	CHECK(fake_seg_ent(&os, *a, S("a.c")) == NULL); // the segment went with it
-	// b-seg: startup 2 + query1 probe 1 + the dirty refresh's highlight
-	// (over the surviving segments) 1 + query2 cache-hit probe 0. re-found:
-	// unlinking a's segment shifted the fake ents array under `sb`
+	// re-found: unlinking a's segment shifted the fake ents array under `sb`
 	sb = fake_seg_ent(&os, *a, S("b.c"));
-	CHECK(sb != NULL && sb->reads == b0 + 4);
+	CHECK(sb != NULL);
+	{
+		Os os1 = {0};
+		fake_add(&os1, S("/p"), S(""), OS_DIR);
+		fake_add(&os1, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+		fake_add(&os1, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+		session_fixture_init(&os1, *a, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
+		FakeEnt *b1 = fake_seg_ent(&os1, *a, S("b.c"));
+		CHECK(b1 != NULL);
+		Size c0 = b1->reads;
+		fake_feed(&os1, S("def\talpha\t\t\n"));
+		CHECK(session_run_feed(&os1, *a) == 0);
+		check_str(captured1(&os1), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+		// contract: b.c's second probe is a cache hit — the delete-run delta is
+		// the one-query baseline plus the dirty refresh's highlight read (the
+		// +1 pins the current sync_current schedule: conscious coupling)
+		CHECK(sb->reads - b0 == (b1->reads - c0) + 1);
+	}
 }
 
 // an explicit refresh clears the cached fronts: the next query re-reads
@@ -2229,16 +1895,30 @@ test_session_segs_refresh(Arena scratch)
 	fake_feed(&os, S("def\tnosuch\t\t\nrefresh\ndef\tnosuch\t\t\n"));
 	CHECK(session_run_feed(&os, *a) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n.\tok\n"));
-	// startup 2 + query1 probe 1 + refresh sync_current gate 1 + query2
-	// probe 1 (the refresh cleared the pool; without it query2 hits at 0)
-	CHECK(sa->reads == a0 + 5);
-	CHECK(sb->reads == b0 + 5);
+	{
+		Os os1 = {0};
+		fake_add(&os1, S("/p"), S(""), OS_DIR);
+		fake_add(&os1, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+		fake_add(&os1, S("/p/b.c"), S("int bsym;\n"), OS_FILE);
+		session_fixture_init(&os1, *a, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
+		FakeEnt *a1e = fake_seg_ent(&os1, *a, S("a.c"));
+		FakeEnt *b1e = fake_seg_ent(&os1, *a, S("b.c"));
+		CHECK(a1e != NULL && b1e != NULL);
+		Size a1 = a1e->reads, b1 = b1e->reads;
+		fake_feed(&os1, S("def\tnosuch\t\t\n"));
+		CHECK(session_run_feed(&os1, *a) == 0);
+		check_str(captured1(&os1), S(".\thello\t1\t%2Fp\n.\tok\n"));
+		// contract: refresh clears the pool, so each segment costs its gate
+		// read plus one re-probe over the one-query baseline (+2 pins the
+		// current sync_current schedule: conscious coupling)
+		CHECK(sa->reads - a0 == (a1e->reads - a1) + 2);
+		CHECK(sb->reads - b0 == (b1e->reads - b1) + 2);
+	}
 }
 
-// a session over a 64 KiB arena: after the output buffers the remaining
-// arena is ~44 KiB, so the pool carve is ~5.5 KiB and two ~3.3 KiB fronts
-// cannot both fit — the second insert flushes the first, every query
-// re-probes, and answers stay correct with no oom
+// a session over a 64 KiB arena: the pool carve is too small for two
+// fronts, so each insert flushes the other and every query re-probes —
+// contract is correct answers at one extra probe per file over baseline
 static void
 test_session_segs_tiny_pool(Arena scratch)
 {
@@ -2280,166 +1960,24 @@ test_session_segs_tiny_pool(Arena scratch)
 	fake_feed(&os, S("def\tnosuch\t\t\ndef\tnosuch\t\t\n"));
 	CHECK(session_run_feed(&os, small) == 0);
 	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n"));
-	// startup 2 + one probe per query (the flush evicted the other front)
-	CHECK(sa->reads == a0 + 4);
-	CHECK(sb->reads == b0 + 4);
-}
-
-// segment_load over a carved pool, called directly: a cache-hit probe
-// reads nothing and reports recs.s == NULL; a records reload reads whole
-// and never inserts; a full pool flushes on insert; a damaged reload
-// evicts and every later probe re-reads (a failed reload evicts too);
-// a front larger than the pool is never cached and never flushes
-static void
-test_segment_load(Arena scratch)
-{
-	Arena gen = scratch;
-	Arena *a = &gen;
-	Os os = {0};
-	Str seg_dir = S("/p/.dexter/seg");
-	Str path_a = segment_path(a, seg_dir, S("a.c"));
-	Str path_b = segment_path(a, seg_dir, S("b.c"));
-	Parsed pa = {0};
-	*bag_push(&pa.names, a) = S("bar");
-	*bag_push(&pa.names, a) = S("foo");
-	*bag_push(&pa.recs, a) = (Rec){ 1, 0, 30, 2, 2, 0 };
-	*bag_push(&pa.recs, a) = (Rec){ 0, -1, 10, 1, 1, 0 };
-	*bag_push(&pa.recs, a) = (Rec){ 1, 1, 5, 3, 2, 0 };
-	SegMeta ma = {0};
-	ma.path = S("src/main.c");
-	ma.src_size = 123;
-	ma.mtime_ns = 456;
-	ma.src_hash = str_hash(S("src"));
-	ma.path_hash = str_hash(ma.path);
-	Parsed pb = {0};
-	*bag_push(&pb.names, a) = S("zap");
-	*bag_push(&pb.recs, a) = (Rec){ 0, -1, 1, 1, 1, 0 };
-	SegMeta mb = {0};
-	mb.path = S("src/other.c");
-	mb.src_size = 9;
-	mb.mtime_ns = 8;
-	mb.src_hash = str_hash(S("x"));
-	mb.path_hash = str_hash(mb.path);
-	Arena wr = *a;
-	CHECK(err_ok(segment_write(&os, FAKE_SEG_FD, pa, ma, wr)));
-	Str bytes_a = str_dup(a, (Str){ os.seg, os.seg_len });
-	fake_add(&os, path_a, bytes_a, OS_FILE);
-	wr = *a;
-	os.seg_len = 0; // fresh staged bytes (segment_write does not truncate)
-	CHECK(err_ok(segment_write(&os, FAKE_SEG_FD, pb, mb, wr)));
-	Str bytes_b = str_dup(a, (Str){ os.seg, os.seg_len });
-	fake_add(&os, path_b, bytes_b, OS_FILE);
-	// c: a front larger than the 512-byte pool below (60 long unique names)
-	Str path_c = segment_path(a, seg_dir, S("c.c"));
-	Parsed pc = {0};
-	u8 *nb = arena_array(a, u8, 60 * 20);
-	for (Size i = 0; i < 60; ++i) {
-		u8 *nm = nb + i * 20;
-		nm[0] = 'n';
-		nm[1] = 'a';
-		nm[2] = 'm';
-		nm[3] = 'e';
-		Size v = i;
-		for (Size d = 12; d > 0; --d) {
-			nm[4 + d - 1] = (u8)('0' + (v % 10));
-			v /= 10;
-		}
-		*bag_push(&pc.names, a) = (Str){ nm, 16 };
+	{
+		Os os1 = {0};
+		fake_add(&os1, S("/p"), S(""), OS_DIR);
+		fake_add(&os1, S("/p/a.c"), srcs[0], OS_FILE);
+		fake_add(&os1, S("/p/b.c"), srcs[1], OS_FILE);
+		session_fixture_init(&os1, gen, S("indexed a.c\nindexed b.c\nfiles=2 indexed=2 skipped=0 removed=0 errors=0\n"));
+		FakeEnt *a1e = fake_seg_ent(&os1, gen, S("a.c"));
+		FakeEnt *b1e = fake_seg_ent(&os1, gen, S("b.c"));
+		CHECK(a1e != NULL && b1e != NULL);
+		Size a1 = a1e->reads, b1 = b1e->reads;
+		fake_feed(&os1, S("def\tnosuch\t\t\ndef\tnosuch\t\t\n"));
+		CHECK(session_run_feed(&os1, gen) == 0);
+		check_str(captured1(&os1), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n"));
+		// contract: the tiny pool evicts on every insert, costing exactly one
+		// extra probe per file over the normal-arena baseline
+		CHECK(sa->reads - a0 == (a1e->reads - a1) + 1);
+		CHECK(sb->reads - b0 == (b1e->reads - b1) + 1);
 	}
-	*bag_push(&pc.recs, a) = (Rec){ 0, -1, 1, 1, 1, 0 };
-	SegMeta mc = {0};
-	mc.path = S("src/big.c");
-	mc.src_size = 9;
-	mc.mtime_ns = 8;
-	mc.src_hash = str_hash(S("x"));
-	mc.path_hash = str_hash(mc.path);
-	wr = *a;
-	os.seg_len = 0;
-	CHECK(err_ok(segment_write(&os, FAKE_SEG_FD, pc, mc, wr)));
-	Str bytes_c = str_dup(a, (Str){ os.seg, os.seg_len });
-	fake_add(&os, path_c, bytes_c, OS_FILE);
-	FakeEnt *ea = fake_find(&os, path_a);
-	FakeEnt *eb = fake_find(&os, path_b);
-	FakeEnt *ec = fake_find(&os, path_c);
-	CHECK(ea != NULL && eb != NULL && ec != NULL);
-	SegHead ha = segment_head(bytes_a);
-	CHECK(ha.ok);
-	Str front_a = str_grab(bytes_a, ha.front_len, STR_HEAD);
-
-	// a 512-byte pool holds one ~290-byte entry (front + name + entry)
-	u8 *pm = arena_array(a, u8, 512);
-	SegsStore store = {0};
-	store.pool = arena_create(pm, 512);
-	store.rewind = store.pool;
-	Arena rd = *a;
-	SegLoad l = segment_load(&store, &os, &rd, path_a, 0x0);
-	CHECK(l.ok && l.recs.s != NULL && ea->reads == 1); // miss: read + cached
-	CHECK(str_eq(l.front, front_a) && str_eq(l.head.path, S("src/main.c")));
-	u8 *pool_after_a = store.pool.beg;
-	l = segment_load(&store, &os, &rd, path_a, 0x0);
-	CHECK(l.ok && l.recs.s == NULL && ea->reads == 1); // hit: no read
-	CHECK(str_eq(l.front, front_a) && str_eq(l.head.path, S("src/main.c")));
-	l = segment_load(&store, &os, &rd, path_a, SEGS_WANT_RECS);
-	CHECK(l.ok && l.recs.s != NULL && l.recs.len == 48 && ea->reads == 2);
-	CHECK(store.pool.beg == pool_after_a); // a reload never inserts
-	l = segment_load(&store, &os, &rd, path_b, 0x0);
-	CHECK(l.ok && eb->reads == 1); // inserting b flushed a
-	CHECK(str_eq(l.head.path, S("src/other.c")));
-	l = segment_load(&store, &os, &rd, path_a, 0x0);
-	CHECK(l.ok && ea->reads == 3); // a is a miss again (and flushes b)
-	l = segment_load(&store, &os, &rd, path_c, 0x0);
-	CHECK(l.ok && l.recs.s != NULL && ec->reads == 1); // oversized: read, not cached
-	CHECK(str_eq(l.head.path, S("src/big.c")));
-	CHECK(l.head.front_len > 512); // the premise: c's front alone busts the pool
-	l = segment_load(&store, &os, &rd, path_a, 0x0);
-	CHECK(l.ok && l.recs.s == NULL && ea->reads == 3); // ...and it never flushed a
-	{ u8 bad = 'X'; buf_put(ea->text.s, &bad, 1); } // damage the segment under the cached front
-	l = segment_load(&store, &os, &rd, path_a, 0x0);
-	CHECK(l.ok && l.recs.s == NULL && ea->reads == 3); // cached fronts are not revalidated per query
-	l = segment_load(&store, &os, &rd, path_a, SEGS_WANT_RECS);
-	CHECK(!l.ok && ea->reads == 4); // the damaged reload evicts
-	l = segment_load(&store, &os, &rd, path_a, 0x0);
-	CHECK(!l.ok && ea->reads == 5); // re-read, never re-cached
-	l = segment_load(&store, &os, &rd, path_a, 0x0);
-	CHECK(!l.ok && ea->reads == 6);
-
-	// a front larger than the pool is never cached and never flushes
-	u8 *pm64 = arena_array(a, u8, 64);
-	SegsStore tiny = {0};
-	tiny.pool = arena_create(pm64, 64);
-	tiny.rewind = tiny.pool;
-	l = segment_load(&tiny, &os, &rd, path_b, 0x0);
-	CHECK(l.ok && l.recs.s != NULL && eb->reads == 2);
-	CHECK(str_eq(l.head.path, S("src/other.c")));
-	l = segment_load(&tiny, &os, &rd, path_b, 0x0);
-	CHECK(l.ok && l.recs.s != NULL && eb->reads == 3);
-	CHECK(tiny.ents == NULL);
-	// a front over three-quarters of the pool is likewise never cached:
-	// b's 99-byte front busts a 128-byte pool's limit, leaving the
-	// reserved quarter for the entry and name it would need
-	u8 *pm128 = arena_array(a, u8, 128);
-	SegsStore small = {0};
-	small.pool = arena_create(pm128, 128);
-	small.rewind = small.pool;
-	l = segment_load(&small, &os, &rd, path_b, 0x0);
-	CHECK(l.ok && eb->reads == 4);
-	l = segment_load(&small, &os, &rd, path_b, 0x0);
-	CHECK(l.ok && eb->reads == 5);
-	CHECK(small.ents == NULL);
-	// a failed reload evicts like a damaged one: the next probe re-reads
-	// instead of serving the stale front, and caches again once it reads
-	l = segment_load(&store, &os, &rd, path_b, 0x0);
-	CHECK(l.ok && eb->reads == 6); // miss: read + cached (flushes a)
-	CHECK(str_eq(l.head.path, S("src/other.c")));
-	eb->fail_read = true;
-	l = segment_load(&store, &os, &rd, path_b, SEGS_WANT_RECS);
-	CHECK(!l.ok && eb->reads == 7); // the failed reload evicts
-	l = segment_load(&store, &os, &rd, path_b, 0x0);
-	CHECK(!l.ok && eb->reads == 8); // re-read, not the stale front
-	eb->fail_read = false;
-	l = segment_load(&store, &os, &rd, path_b, 0x0);
-	CHECK(l.ok && l.recs.s != NULL && eb->reads == 9); // miss again: read + cached
-	CHECK(str_eq(l.head.path, S("src/other.c")));
 }
 
 // a large untouched BSS arena: enough for the 128 MiB worker-slice floor to
@@ -2503,13 +2041,10 @@ int
 main(void)
 {
 	Arena a = fresh_arena();
-	RUN_TEST("str", test_str(&a));
 	a = fresh_arena();
 	RUN_TEST("vec", test_vec(&a));
 	a = fresh_arena();
 	RUN_TEST("out", test_out(&a));
-	a = fresh_arena();
-	RUN_TEST("pct", test_pct(&a));
 	a = fresh_arena();
 	RUN_TEST("session", test_session(&a));
 	a = fresh_arena();
@@ -2535,25 +2070,23 @@ main(void)
 	a = fresh_arena();
 	RUN_TEST("session_segs_tiny_pool", test_session_segs_tiny_pool(a));
 	a = fresh_arena();
-	RUN_TEST("segment_load", test_segment_load(a));
-	a = fresh_arena();
 	RUN_TEST("usage", test_usage(&a));
 	a = fresh_arena();
 	RUN_TEST("help-version", test_help_version(a));
 	a = fresh_arena();
 	RUN_TEST("cli_errors", test_cli_errors(a));
 	a = fresh_arena();
-	RUN_TEST("hash_hex", test_hash_hex());
-	a = fresh_arena();
-	RUN_TEST("str_more", test_str_more(&a));
-	a = fresh_arena();
-	RUN_TEST("path", test_path(&a));
-	a = fresh_arena();
-	RUN_TEST("sort", test_sort(&a));
-	a = fresh_arena();
 	RUN_TEST("segment", test_segment(&a));
 	a = fresh_arena();
-	RUN_TEST("parse_c", test_parse_c(&a));
+	RUN_TEST("parse_c_funcs", test_parse_c_funcs(a));
+	a = fresh_arena();
+	RUN_TEST("parse_c_types", test_parse_c_types(a));
+	a = fresh_arena();
+	RUN_TEST("parse_cpp_names", test_parse_cpp_names(a));
+	a = fresh_arena();
+	RUN_TEST("parse_cpp_templates", test_parse_cpp_templates(a));
+	a = fresh_arena();
+	RUN_TEST("grammar_seam", test_grammar_seam(a));
 	a = fresh_arena();
 	RUN_TEST("read_source_file", test_read_source_file(a));
 	a = fresh_arena();

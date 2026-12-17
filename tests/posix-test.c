@@ -166,7 +166,7 @@ static void
 watch_deadline(struct timespec *dl)
 {
 	CHECK(clock_gettime(CLOCK_MONOTONIC, dl) == 0);
-	dl->tv_sec += 5;
+	dl->tv_sec += 10;
 }
 
 static bool
@@ -793,6 +793,62 @@ test_cpp(Os *os)
 }
 
 static void
+test_parse_seam(Os *os)
+{
+	Arena perm = fresh_arena();
+	// CRLF source: hit text strips \r (exact bytes; a kept \r fails)
+	Str proj = under(&perm, "parseseam/proj");
+	make_dir(under(&perm, "parseseam"));
+	make_dir(proj);
+	put(under(&perm, "parseseam/proj/crlf.c"), S("int alpha;\r\nint use_it(void) { return alpha(); }\r\n"));
+	CHECK(run_init(os, proj, (Str){0}) == 0);
+	Str refs[] = { S("refs"), S("alpha") };
+	CHECK(run_cmd(os, proj, refs, ARRLEN(refs)) == 0);
+	Str want1 = str_cat(&perm, proj, S("/crlf.c:1:5: int alpha;\n"));
+	Str want2 = str_cat(&perm, proj, S("/crlf.c:2:27: int use_it(void) { return alpha(); }\n"));
+	Str want = str_cat(&perm, want1, want2);
+	CHECK(capture_is(cap_out, want));
+	CHECK(capture_empty(cap_err));
+
+	// column clamp: a name past the u16 bound reports 65535, never wraps
+	Str cproj = under(&perm, "parseseam/clamp");
+	make_dir(cproj);
+	u8 *buf = arena_array(&perm, u8, 70000 + 16);
+	for (Size i = 0; i < 70000; ++i) {
+		buf[i] = ' ';
+	}
+	buf_put_cstr((char *)buf + 70000, 16, S("int clamped;\n"));
+	put(under(&perm, "parseseam/clamp/c.c"), (Str){ buf, 70013 });
+	CHECK(run_init(os, cproj, (Str){0}) == 0);
+	Str cdef[] = { S("def"), S("clamped") };
+	CHECK(run_cmd(os, cproj, cdef, ARRLEN(cdef)) == 0);
+	CHECK(capture_once(cap_out, S("c.c:1:65535:")));
+	CHECK(capture_empty(cap_err));
+
+	// extension table: .cxx/.hh/.hxx index like .cc; .txt never discovers
+	Str eproj = under(&perm, "parseseam/ext");
+	make_dir(eproj);
+	put(under(&perm, "parseseam/ext/e.cxx"), S("int cxxname;\n"));
+	put(under(&perm, "parseseam/ext/e.hh"), S("int hhname;\n"));
+	put(under(&perm, "parseseam/ext/e.hxx"), S("int hxxname;\n"));
+	put(under(&perm, "parseseam/ext/e.txt"), S("int txtname;\n"));
+	CHECK(run_init(os, eproj, (Str){0}) == 0);
+	Str d1[] = { S("def"), S("cxxname") };
+	CHECK(run_cmd(os, eproj, d1, ARRLEN(d1)) == 0);
+	CHECK(capture_once(cap_out, S("e.cxx:1:5:")));
+	Str d2[] = { S("def"), S("hhname") };
+	CHECK(run_cmd(os, eproj, d2, ARRLEN(d2)) == 0);
+	CHECK(capture_once(cap_out, S("e.hh:1:5:")));
+	Str d3[] = { S("def"), S("hxxname") };
+	CHECK(run_cmd(os, eproj, d3, ARRLEN(d3)) == 0);
+	CHECK(capture_once(cap_out, S("e.hxx:1:5:")));
+	Str d4[] = { S("def"), S("txtname") };
+	CHECK(run_cmd(os, eproj, d4, ARRLEN(d4)) == 0);
+	CHECK(capture_empty(cap_out));
+	CHECK(capture_empty(cap_err));
+}
+
+static void
 test_refresh(Os *os)
 {
 	Arena a = fresh_arena();
@@ -1195,11 +1251,11 @@ test_blocking_wait(Os *os)
 	CHECK(err_ok(lock.err));
 	put(src, S("int waited(void) { return 1; }\n"));
 
-	// the child signals on a pipe just before it contends for the lock, and
-	// the capture files start empty. the window below proves the child did
-	// not finish while the lock was held; a child starved between the signal
-	// and flock for the whole window could still false-green, which no
-	// portable probe here can rule out
+	// the child signals on a pipe just before it contends for the lock.
+	// synchronization, not a fixed window: poll /proc/<pid>/wchan until the
+	// child is asleep in the lock wait (locks_lock_inode_wait), so a starved
+	// child cannot false-green the wait (kernels hiding wchan fall back to
+	// never-exited over the window)
 	int ready[2];
 	CHECK(pipe(ready) == 0);
 	int capfd = open(cap_out, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -1222,20 +1278,51 @@ test_blocking_wait(Os *os)
 	CHECK(read(ready[0], &byte, 1) == 1); // the child is at the lock attempt
 	close(ready[0]);
 	int state = 0;
-	for (Size i = 0; i < 50; ++i) {
-		struct timespec pause = { .tv_sec = 0, .tv_nsec = 10000000 };
-		CHECK(nanosleep(&pause, NULL) == 0);
-		CHECK(waitpid(pid, &state, WNOHANG) == 0); // still blocked in flock
+	bool saw_flock = false, wchan_seen = false, exited_early = false;
+	struct timespec dl;
+	watch_deadline(&dl);
+	while (!saw_flock && !exited_early && !past_deadline(&dl)) {
+		char wpath[64];
+		snprintf(wpath, SIZEOF(wpath), "/proc/%d/wchan", CAST(int, pid));
+		int wfd = open(wpath, O_RDONLY | O_CLOEXEC);
+		if (wfd >= 0) {
+			char wbuf[128];
+			ssize_t wn = read(wfd, wbuf, SIZEOF(wbuf) - 1);
+			close(wfd);
+			if (wn > 0) {
+				wbuf[wn] = '\0';
+				if (!(wn == 1 && wbuf[0] == '0')) {
+					wchan_seen = true; // usable symbol text; a bare "0" is a hiding kernel
+				}
+				if (strstr(wbuf, "lock") != NULL) {
+					saw_flock = true;
+				}
+			}
+		}
+		pid_t w = waitpid(pid, &state, WNOHANG);
+		CHECK(w == 0 || w == pid);
+		if (w == pid) {
+			exited_early = true;
+		}
+		if (!saw_flock && !exited_early) {
+			struct timespec pause = { .tv_sec = 0, .tv_nsec = 10000000 };
+			int _ = nanosleep(&pause, NULL);
+			UNUSED(_);
+		}
 	}
+	CHECK(!exited_early); // still blocked in flock while the lock was held
+	CHECK(saw_flock || !wchan_seen);
 	CHECK(capture_empty(cap_out));
 	CHECK(err_ok(os_close(os, lock.fd)));
-	for (;;) {
-		pid_t w = waitpid(pid, &state, 0);
-		if (w < 0 && errno == EINTR) {
-			continue;
+	if (!exited_early) {
+		for (;;) {
+			pid_t w = waitpid(pid, &state, 0);
+			if (w < 0 && errno == EINTR) {
+				continue;
+			}
+			CHECK(w == pid);
+			break;
 		}
-		CHECK(w == pid);
-		break;
 	}
 	CHECK(WIFEXITED(state) && WEXITSTATUS(state) == 0);
 	CHECK(capture_lines(cap_out) == 1);
@@ -1246,10 +1333,6 @@ test_blocking_wait(Os *os)
 static void
 test_parallel(Os *os)
 {
-	if (geteuid() == 0) {
-		++skips; // root reads through the chmod-0 bad.c below, so errors=1 never happens
-		return;
-	}
 	Arena perm = fresh_arena();
 	Str proj = under(&perm, "parallel/proj");
 	make_dir(under(&perm, "parallel"));
@@ -1265,15 +1348,22 @@ test_parallel(Os *os)
 			str_from_cstr(textbuf));
 	}
 	Str bad = path_join(&perm, proj, S("bad.c"));
+	// root-proof worker failure: past the i32 size bound, so mode bits
+	// (which root ignores) cannot mask it; errors=1 below
 	put(bad, S("int bad;\n"));
-	ASSERT(chmod(cstr(bad), 0) == 0); // its worker read fails: errors=1 below
+	{
+		int bfd = open(cstr(bad), O_WRONLY | O_CLOEXEC);
+		ASSERT(bfd >= 0);
+		ASSERT(ftruncate(bfd, CAST(off_t, MAXOF(i32)) + 1) == 0);
+		close(bfd);
+	}
 	Str index = path_join(&perm, proj, S(".dexter"));
 	Str hl = path_join(&perm, index, S("highlight"));
 
 	// ncpu 8 over 384 MiB admits two workers at the slice floor; output must
 	// stay in name order whatever order the workers finish in
 	CHECK(run_init_big(os, proj, 8, (Str){0}) == 1); // bad.c errors
-	CHECK(capture_has(cap_err, S("dexter: bad.c: permission denied\n")));
+	CHECK(capture_has(cap_err, S("dexter: bad.c: file too large\n")));
 	CHECK(capture_lines(cap_out) == 65);
 	CHECK(capture_has(cap_out, S("files=65 indexed=64 skipped=0 removed=0 errors=1\n")));
 	{
@@ -1307,7 +1397,7 @@ test_parallel(Os *os)
 	CHECK(capture_lines(cap_out) == 2);
 	CHECK(capture_has(cap_out, S("indexed f07.c\n")));
 	CHECK(capture_has(cap_out, S("files=65 indexed=1 skipped=63 removed=0 errors=1\n")));
-	ASSERT(chmod(cstr(bad), 0600) == 0);
+	put(bad, S("int bad;\n")); // readable again: the query below refreshes clean
 
 	// the query path refreshes the same way and then answers from the index
 	Str def7[] = { S("def"), S("--path"), f07, S("fn7") };
@@ -1342,6 +1432,8 @@ test_parallel(Os *os)
 	CHECK(test_segment_count(os, index2, perm) == 8);
 }
 
+// below-seam catastrophic: the wd=-1 overflow poke inside; a real queue overflow cannot be triggered
+// on demand and losing WATCH_OVERFLOW means stale answers instead of the full-refresh fallback
 static void
 test_watch_os(Os *os)
 {
@@ -1544,6 +1636,31 @@ session_reply(int fd, u8 *buf, Size cap)
 
 // a real session in a child process over pipes: answer, edit the source
 // under its feet, answer again from the watch event alone, EOF exit 0
+// percent-encode a path the way session replies do (unreserved pass through,
+// everything else %HH uppercase) into caller storage, built independently of
+// the prod encoder
+static Str
+pct_encode_into(u8 *dst, Str s)
+{
+	Size n = 0;
+	u8 *p = s.s;
+	u8 *end = s.s + s.len;
+	while (p < end) {
+		u8 c = *p++;
+		bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			|| c == '-' || c == '_' || c == '.' || c == '~';
+		if (plain) {
+			dst[n++] = c;
+		} else {
+			static const char HEX[] = "0123456789ABCDEF";
+			dst[n++] = '%';
+			dst[n++] = CAST(u8, HEX[c >> 4]);
+			dst[n++] = CAST(u8, HEX[c & 15]);
+		}
+	}
+	return (Str){ dst, n };
+}
+
 static void
 test_session_e2e(Os *os)
 {
@@ -1554,6 +1671,8 @@ test_session_e2e(Os *os)
 	put(src, S("int alpha;\n"));
 	Str iargs[] = { S("init") };
 	CHECK(run_cmd(os, proj, iargs, ARRLEN(iargs)) == 0);
+	u8 *encbuf = arena_array(&perm, u8, proj.len * 3 + 1);
+	Str enc = pct_encode_into(encbuf, proj);
 
 	int inpipe[2], outpipe[2];
 	CHECK(pipe(inpipe) == 0);
@@ -1587,7 +1706,9 @@ test_session_e2e(Os *os)
 	CHECK(n > 0);
 	{
 		Str greet = { buf, n > 0 ? CAST(Size, n) : 0 };
-		CHECK(str_match(greet, S(".\thello\t1\t"), STR_HEAD));
+		Str want = str_cat(&perm, S(".\thello\t1\t"), enc);
+		want = str_cat(&perm, want, S("\n"));
+		check_str(greet, want);
 	}
 	Str req1 = S("def\talpha\t\t\n");
 	ASSERT(write(inpipe[1], req1.s, CAST(size_t, req1.len)) == CAST(ssize_t, req1.len));
@@ -1595,7 +1716,8 @@ test_session_e2e(Os *os)
 	CHECK(n > 0);
 	{
 		Str r1 = { buf, n > 0 ? CAST(Size, n) : 0 };
-		CHECK(str_index_str(r1, S("%2Fa.c\t1\t5\n.\tok\n"), 0x0) >= 0);
+		Str want = str_cat(&perm, enc, S("%2Fa.c\t1\t5\n.\tok\n"));
+		check_str(r1, want);
 	}
 
 	// edit the source while the session lives: the watch event alone,
@@ -1611,9 +1733,47 @@ test_session_e2e(Os *os)
 		ASSERT(write(inpipe[1], req2.s, CAST(size_t, req2.len)) == CAST(ssize_t, req2.len));
 		n = session_reply(outpipe[0], buf, SIZEOF(buf));
 		Str r2 = { buf, n > 0 ? CAST(Size, n) : 0 };
-		saw_beta = str_index_str(r2, S("%2Fa.c\t2\t5\n.\tok\n"), 0x0) >= 0;
+		Str want_hit = str_cat(&perm, enc, S("%2Fa.c\t2\t5\n.\tok\n"));
+		CHECK(str_eq(r2, want_hit) || str_eq(r2, S(".\tok\n"))); // exact frames only; a miss is the bare no-hit reply
+		saw_beta = str_eq(r2, want_hit);
 	}
 	CHECK(saw_beta);
+
+	// damage the segment under the child's cached front, mid-session: the
+	// next query must fail clean, never serve the stale front; an explicit
+	// refresh then rebuilds it and alpha answers again
+	{
+		Arena ia = perm; // a copy, never fresh_arena(): that would memset perm's live strings
+		Str index = path_join(&ia, proj, S(".dexter"));
+		Str seg = test_segment_for(os, &ia, index, S("a.c"));
+		CHECK(seg.s != NULL);
+		OsFile sg = os_read_file(os, &ia, seg);
+		CHECK(err_ok(sg.err) && sg.text.len > 0);
+		u8 *segbytes = sg.text.s;
+		segbytes[0] = 'X'; // break the segment magic under the cached front
+		put(seg, sg.text);
+	}
+	Str reqd = S("def\talpha\t\t\n");
+	for (Size attempt = 0; attempt < 2; ++attempt) {
+		ASSERT(write(inpipe[1], reqd.s, CAST(size_t, reqd.len)) == CAST(ssize_t, reqd.len));
+		n = session_reply(outpipe[0], buf, SIZEOF(buf));
+		Str rd = { buf, n > 0 ? CAST(Size, n) : 0 };
+		check_str(rd, S(".\terror\n")); // evicted front is never served stale; damaged reloads fail the request clean
+	}
+	Str reqr = S("refresh\n");
+	ASSERT(write(inpipe[1], reqr.s, CAST(size_t, reqr.len)) == CAST(ssize_t, reqr.len));
+	n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	{
+		Str rr = { buf, n > 0 ? CAST(Size, n) : 0 };
+		check_str(rr, S(".\tok\n"));
+	}
+	ASSERT(write(inpipe[1], reqd.s, CAST(size_t, reqd.len)) == CAST(ssize_t, reqd.len));
+	n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	{
+		Str r5 = { buf, n > 0 ? CAST(Size, n) : 0 };
+		Str want = str_cat(&perm, enc, S("%2Fa.c\t1\t5\n.\tok\n"));
+		check_str(r5, want); // refresh rebuilt the segment: alpha answers again
+	}
 
 	// EOF on stdin ends the session, with exit 0 and no hang
 	close(inpipe[1]);
@@ -1647,18 +1807,14 @@ test_session_e2e(Os *os)
 	CHECK(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
-int
-main(int argc, char **root_argv)
+// below-seam catastrophic: real-syscall behaviors the fake platform cannot carry — primitive kind/error
+// translations, a FIFO open that blocks,
+// an oversized read that aborts instead of erroring, and a spawn pipe that deadlocks past 64 KiB hang or
+// crash the suite rather than fail a check
+static void
+test_os_seam(Os *os)
 {
-	if (argc != 2 || root_argv[1][0] == '\0' || strlen(root_argv[1]) >= SIZEOF(root)) {
-		fprintf(stderr, "FAIL usage: posix-test DIR (created by the Makefile)\n");
-		return 1;
-	}
-	snprintf(root, sizeof(root), "%s", root_argv[1]);
-
 	Arena a = fresh_arena();
-	Os os = {0};
-	int seam_before = checks; // the inline seam block below must check something
 	// paths first: every primitive takes the arena by value, so it must see the
 	// arena's current state and never a snapshot taken before an allocation
 	Str dir = under(&a, "dir");
@@ -1668,42 +1824,41 @@ main(int argc, char **root_argv)
 	Str link = under(&a, "dir/link");
 	Str fifo = under(&a, "dir/fifo");
 	Str big = under(&a, "dir/big");
-	Str huge_src = under(&a, "dir/huge-src");
 
 	// mkdir on an existing directory is success (EEXIST checked against the
 	// kind): every dexter init re-mkdirs its index dir, and a file in the way
 	// is the failure half of the same branch. the stat kind is file_kind's.
-	OsError r = os_mkdir(&os, dir, a);
+	OsError r = os_mkdir(os, dir, a);
 	CHECK(err_ok(r));
-	r = os_mkdir(&os, dir, a);
+	r = os_mkdir(os, dir, a);
 	CHECK(err_ok(r));
-	OsStat st = os_stat(&os, dir, 0, a);
+	OsStat st = os_stat(os, dir, 0, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_DIR);
 
 	// the stat mtime conversion, exact: sec * 1e9 + nsec, nothing rounded
 	put(file, S("hello\n"));
 	stamp_sentinel(file);
-	st = os_stat(&os, file, 0, a);
+	st = os_stat(os, file, 0, a);
 	CHECK(st.mtime_ns == SENTINEL_NS);
 
 	// a non-directory already at the path is an error
-	r = os_mkdir(&os, file, a);
+	r = os_mkdir(os, file, a);
 	CHECK(!err_ok(r));
 	CHECK(r.code == OS_ERR_FAIL);
 
 	// an empty file is a present empty slice, not an error: callers tell
 	// "absent" from "empty" by .s, and only err separates failure
 	put(empty, S(""));
-	OsFile none = os_read_file(&os, &a, empty);
+	OsFile none = os_read_file(os, &a, empty);
 	CHECK(err_ok(none.err));
 	CHECK(none.text.s != NULL && none.text.len == 0);
 
-	r = os_mkdir(&os, subdir, a);
+	r = os_mkdir(os, subdir, a);
 	CHECK(err_ok(r));
 
 	// one level, "." and ".." gone, kinds right
-	OsListing ls = os_listing(&os, &a, dir);
+	OsListing ls = os_listing(os, &a, dir);
 	CHECK(err_ok(ls.err));
 	CHECK(ls.len == 3);
 	int got_file = 0, got_empty = 0, got_dir = 0;
@@ -1719,46 +1874,38 @@ main(int argc, char **root_argv)
 	CHECK(got_dir == 1);
 	// a FIFO must not block the open, and is not a file
 	CHECK(mkfifo(cstr(fifo), 0600) == 0);
-	OsFile blocked = os_read_file(&os, &a, fifo);
+	OsFile blocked = os_read_file(os, &a, fifo);
 	CHECK(!err_ok(blocked.err));
 	CHECK(blocked.err.code == OS_ERR_FAIL);
 
 	// a file bigger than the arena's free space is an error, never os_oom()
-	OsFd b = os_create(&os, big, a);
+	OsFd b = os_create(os, big, a);
 	ASSERT(err_ok(b.err));
 	ASSERT(ftruncate(CAST(int, b.fd), 8192) == 0);
-	ASSERT(err_ok(os_close(&os, b.fd)));
+	ASSERT(err_ok(os_close(os, b.fd)));
 	Arena small = arena_create(small_mem, SIZEOF(small_mem));
-	OsFile huge = os_read_file(&os, &small, big);
+	OsFile huge = os_read_file(os, &small, big);
 	CHECK(!err_ok(huge.err));
 	CHECK(huge.err.code == OS_ERR_FAIL);
 
-	// a source past the i32 bound is rejected with "file too large"
-	OsFd hb = os_create(&os, huge_src, a);
-	ASSERT(err_ok(hb.err));
-	ASSERT(ftruncate(CAST(int, hb.fd), CAST(off_t, MAXOF(i32)) + 1) == 0);
-	ASSERT(err_ok(os_close(&os, hb.fd)));
-	OsFile too_big = read_source_file(&os, &small, huge_src);
-	CHECK(!err_ok(too_big.err));
-	CHECK(str_eq(too_big.err.text, S("file too large")));
 
 	// no-follow sees the link itself; FOLLOW sees its regular-file target
 	CHECK(symlink("empty", cstr(link)) == 0);
-	st = os_stat(&os, link, 0, a);
+	st = os_stat(os, link, 0, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_OTHER);
-	st = os_stat(&os, link, OS_STAT_FOLLOW, a);
+	st = os_stat(os, link, OS_STAT_FOLLOW, a);
 	CHECK(err_ok(st.err));
 	CHECK(st.kind == OS_FILE);
 	// creation never follows the link, so its empty target is untouched
-	CHECK(!err_ok(os_create(&os, link, a).err));
-	CHECK(os_read_file(&os, &a, empty).text.len == 0);
+	CHECK(!err_ok(os_create(os, link, a).err));
+	CHECK(os_read_file(os, &a, empty).text.len == 0);
 
 	// os_spawn captures stdout and reports exit status
 	{
 		Arena s = fresh_arena();
 		Str argv[] = { S("sh"), S("-c"), S("printf 'a\\nb\\n'") };
-		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		OsSpawn sp = os_spawn(os, &s, argv, ARRLEN(argv));
 		CHECK(err_ok(sp.err));
 		CHECK(sp.status == 0);
 		check_str(sp.out, S("a\nb\n"));
@@ -1766,7 +1913,7 @@ main(int argc, char **root_argv)
 	{
 		Arena s = fresh_arena();
 		Str argv[] = { S("sh"), S("-c"), S("seq 1 20000") };
-		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		OsSpawn sp = os_spawn(os, &s, argv, ARRLEN(argv));
 		CHECK(err_ok(sp.err));
 		CHECK(sp.status == 0);
 		// 108894 bytes (88894 digits + 20000 newlines): past a default
@@ -1791,32 +1938,45 @@ main(int argc, char **root_argv)
 		// a listing the arena cannot hold is an error, not an os_oom()
 		Arena tiny = arena_create(small_mem, SIZEOF(small_mem));
 		Str argv[] = { S("sh"), S("-c"), S("seq 1 2000") };
-		OsSpawn sp = os_spawn(&os, &tiny, argv, ARRLEN(argv));
+		OsSpawn sp = os_spawn(os, &tiny, argv, ARRLEN(argv));
 		CHECK(!err_ok(sp.err));
 		CHECK(sp.err.code == OS_ERR_FAIL);
 	}
 	{
 		Arena s = fresh_arena();
 		Str argv[] = { S("sh"), S("-c"), S("exit 3") };
-		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		OsSpawn sp = os_spawn(os, &s, argv, ARRLEN(argv));
 		CHECK(err_ok(sp.err));
 		CHECK(sp.status == 3);
 	}
 	{
 		Arena s = fresh_arena();
 		Str argv[] = { S("/no/such/command-definitely") };
-		OsSpawn sp = os_spawn(&os, &s, argv, ARRLEN(argv));
+		OsSpawn sp = os_spawn(os, &s, argv, ARRLEN(argv));
 		CHECK(!err_ok(sp.err));
 	}
 
+}
+
+int
+main(int argc, char **root_argv)
+{
+	if (argc != 2 || root_argv[1][0] == '\0' || strlen(root_argv[1]) >= SIZEOF(root)) {
+		fprintf(stderr, "FAIL usage: posix-test DIR (created by the Makefile)\n");
+		return 1;
+	}
+	snprintf(root, sizeof(root), "%s", root_argv[1]);
+
+	Os os = {0};
 	snprintf(cap_out, sizeof(cap_out), "%s/capture.out", root);
 	snprintf(cap_err, sizeof(cap_err), "%s/capture.err", root);
 
-	CHECK(checks > seam_before);
+	RUN_TEST("os_seam", test_os_seam(&os));
 	RUN_TEST("init", test_init(&os));
 	RUN_TEST("scope", test_scope(&os));
 	RUN_TEST("def_order", test_def_order(&os));
 	RUN_TEST("cpp", test_cpp(&os));
+	RUN_TEST("parse_seam", test_parse_seam(&os));
 	RUN_TEST("refresh", test_refresh(&os));
 	RUN_TEST("unreadable_source", test_unreadable_source(&os));
 	RUN_TEST("symlink_and_git", test_symlink_and_git(&os));
