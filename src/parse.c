@@ -64,6 +64,7 @@ node_span(Str src, TSNode n)
 	return str_grab(str_shave(src, beg, STR_HEAD), len, STR_HEAD);
 }
 
+// avoid using this, prefer hoisting the Str yourself
 static bool
 type_is(TSNode n, Str t)
 {
@@ -413,7 +414,8 @@ parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 	if (ts_node_is_null(n) || n.id == skip.id) {
 		return;
 	}
-	if (type_is(n, S("function_definition"))) {
+	Str kind = str_from_cstr(ts_node_type(n));
+	if (str_eq(kind, S("function_definition"))) {
 		TSNode decl = parse_field(n, S("declarator"));
 		TSNode name = decl_name(decl);
 		Str fname = ts_node_is_null(name) ? (Str){0} : node_span(c->src, name);
@@ -431,9 +433,7 @@ parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 			TSNode ch = ts_node_named_child(n, CAST(u32, i));
 			parse_walk(c, ch, name, ch.id == ty.id ? scope : fname);
 		}
-		return;
-	}
-	if (type_is(n, S("declaration"))) {
+	} else if (str_eq(kind, S("declaration"))) {
 		// every declarator declares something; a function declarator without a
 		// body is a prototype, and an extern variable is a declaration too
 		bool ext = declaration_extern(c, n);
@@ -443,8 +443,10 @@ parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 			const char *fname = ts_node_field_name_for_child(n, CAST(u32, i));
 			if (fname != NULL && str_eq(str_from_cstr(fname), S("declarator"))) {
 				if (type_is(ch, S("operator_cast"))) {
-					emit_named(c, operator_cast_name(c, ch), ch,
-						PK_FUNC, PA_DECL, scope);
+					emit_named(
+						c, operator_cast_name(c, ch), ch,
+						PK_FUNC, PA_DECL, scope
+					);
 					parse_walk(c, ch, (TSNode){0}, scope);
 				} else {
 					TSNode name = decl_name(ch);
@@ -458,24 +460,20 @@ parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 				parse_walk(c, ch, skip, scope);
 			}
 		}
-		return;
-	}
-	if (type_is(n, S("field_declaration"))) {
+	} else if (str_eq(kind, S("field_declaration"))) {
 		TSNode decl = parse_field(n, S("declarator"));
 		TSNode name = decl_name(decl);
 		bool method = declarator_is_method(decl);
-		parse_emit(c, name, method ? PK_FUNC : PK_FIELD,
-			method ? PA_DECL : PA_DEF, scope);
+		parse_emit(
+			c, name, method ? PK_FUNC : PK_FIELD,
+			method ? PA_DECL : PA_DEF, scope
+		);
 		walk_children(c, n, name, scope);
-		return;
-	}
-	if (type_is(n, S("parameter_declaration"))) {
+	} else if (str_eq(kind, S("parameter_declaration"))) {
 		TSNode name = decl_name(parse_field(n, S("declarator")));
 		parse_emit(c, name, PK_PARAM, PA_DEF, scope);
 		walk_children(c, n, name, scope);
-		return;
-	}
-	if (type_is(n, S("type_definition"))) {
+	} else if (str_eq(kind, S("type_definition"))) {
 		TSNode name = decl_name(parse_field(n, S("declarator")));
 		Str tname = ts_node_is_null(name) ? (Str){0} : node_span(c->src, name);
 		parse_emit(c, name, PK_TYPE, PA_DEF, scope);
@@ -496,16 +494,13 @@ parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 				parse_walk(c, ch, name, scope);
 			}
 		}
-		return;
-	}
-	if (type_is(n, S("alias_declaration"))) {
+	} else if (str_eq(kind, S("alias_declaration"))) {
 		TSNode name = parse_field(n, S("name"));
 		parse_emit(c, name, PK_TYPE, PA_DEF, scope);
 		walk_children(c, n, name, scope);
-		return;
-	}
-	if (type_is(n, S("struct_specifier")) || type_is(n, S("union_specifier")) ||
-	    type_is(n, S("class_specifier"))) {
+	} else if (str_eq(kind, S("struct_specifier")) || str_eq(kind, S("union_specifier")) ||
+	           str_eq(kind, S("class_specifier")))
+	{
 		TSNode body = parse_field(n, S("body"));
 		TSNode name = parse_field(n, S("name"));
 		// an explicit specialization (`class Box<double>`) takes its
@@ -520,57 +515,40 @@ parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 		// body is the definition; the tag itself keeps the enclosing scope
 		parse_emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
 		walk_children(c, n, name, tag);
-		return;
-	}
-	if (type_is(n, S("enum_specifier"))) {
+	} else if (str_eq(kind, S("enum_specifier"))) {
 		TSNode body = parse_field(n, S("body"));
 		TSNode name = parse_field(n, S("name"));
 		parse_emit(c, name, PK_TYPE, ts_node_is_null(body) ? PA_DECL : PA_DEF, scope);
 		walk_children(c, n, name, scope);
-		return;
-	}
-	if (type_is(n, S("enumerator"))) {
+	} else if (str_eq(kind, S("enumerator"))) {
 		TSNode name = parse_field(n, S("name"));
 		parse_emit(c, name, PK_ENUM, PA_DEF, scope);
 		walk_children(c, n, name, scope);
-		return;
-	}
-	if (type_is(n, S("preproc_def")) || type_is(n, S("preproc_function_def"))) {
+	} else if (str_eq(kind, S("preproc_def")) || str_eq(kind, S("preproc_function_def"))) {
 		TSNode name = parse_field(n, S("name"));
 		parse_emit(c, name, PK_MACRO, PA_DEF, scope);
 		walk_children(c, n, name, scope);
-		return;
-	}
-	if (type_is(n, S("template_parameter_list"))) {
-		return;
-	}
-	if (type_is(n, S("call_expression"))) {
+	} else if (str_eq(kind, S("template_parameter_list"))) {
+		NOP();
+	} else if (str_eq(kind, S("call_expression"))) {
 		TSNode fn = parse_field(n, S("function"));
 		handle_call(c, fn, scope);
 		walk_children(c, n, fn, scope);
-		return;
-	}
-	if (type_is(n, S("assignment_expression"))) {
+	} else if (str_eq(kind, S("assignment_expression"))) {
 		TSNode left = parse_field(n, S("left"));
 		handle_assign(c, left, scope);
 		walk_children(c, n, left, scope);
-		return;
-	}
-	if (type_is(n, S("update_expression"))) {
+	} else if (str_eq(kind, S("update_expression"))) {
 		TSNode arg = parse_field(n, S("argument"));
 		handle_assign(c, arg, scope);
 		walk_children(c, n, arg, scope);
-		return;
-	}
-	if (type_is(n, S("field_expression"))) {
+	} else if (str_eq(kind, S("field_expression"))) {
 		TSNode arg = parse_field(n, S("argument"));
 		parse_emit(c, parse_field(n, S("field")), PK_FIELD, PA_USE, scope);
 		if (!ts_node_is_null(arg)) {
 			parse_walk(c, arg, skip, scope);
 		}
-		return;
-	}
-	if (type_is(n, S("qualified_identifier"))) {
+	} else if (str_eq(kind, S("qualified_identifier"))) {
 		TSNode tail = qual_tail(n);
 		// a definition site already recorded this tail (decl_name's node)
 		if (node_has_error(n) || (!ts_node_is_null(skip) && tail.id == skip.id)) {
@@ -578,14 +556,13 @@ parse_walk(ParseCtx *c, TSNode n, TSNode skip, Str scope)
 		}
 		emit_both(c, tail, n, PK_NAME, PA_USE, scope);
 		walk_targs(c, n, scope);
-		return;
-	}
-	if (type_is(n, S("identifier")) || type_is(n, S("type_identifier")) ||
-	    type_is(n, S("field_identifier"))) {
+	} else if (str_eq(kind, S("identifier")) || str_eq(kind, S("type_identifier")) ||
+	           str_eq(kind, S("field_identifier")))
+	{
 		parse_emit(c, n, PK_NAME, PA_USE, scope);
-		return;
+	} else {
+		walk_children(c, n, skip, scope);
 	}
-	walk_children(c, n, skip, scope);
 }
 
 // the record's name index is the name-table offset only after segment_write

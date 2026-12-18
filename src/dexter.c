@@ -22,6 +22,7 @@ typedef intptr_t   iptr;
 #define S(X)         ((Str){ (u8 *)(X), SIZEOF(X) - 1 })
 #define SC(X)        { (u8 *)(X), SIZEOF(X) - 1 }
 #define UNUSED(X)    ((void)(X))
+#define NOP()        ((void)0)
 
 #ifdef __GNUC__
 	#define ASSERT(X)  ((X) ? (void)0 : __builtin_unreachable())
