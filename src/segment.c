@@ -269,6 +269,9 @@ segment_data_ok(Str bytes, SegHead h)
 		return false;
 	}
 	const u8 *recs = table + CAST(Size, h.name_count) * SIZEOF(i32);
+	i32 prev_off = 0, prev_line = 0;
+	u16 prev_col = 0;
+	u8 prev_kind = 0, prev_attr = 0;
 	for (Size i = 0; i < CAST(Size, h.rec_count); ++i) {
 		const u8 *rec = recs + i * SEG_REC_LEN;
 		i32 off = load_i32le(rec);
@@ -283,6 +286,32 @@ segment_data_ok(Str bytes, SegHead h)
 		if (rec[14] > PK_PARAM || rec[15] >= 8) {
 			return false;
 		}
+		i32 line = load_i32le(rec + 8);
+		u16 col = load_u16le(rec + 12);
+		// queries binary-search a name's record run, so sorted record
+		// order (the rec_cmp tuple, scope excluded) is load-bearing
+		if (i > 0) {
+			bool before = false;
+			if (off != prev_off) {
+				before = off < prev_off;
+			} else if (line != prev_line) {
+				before = line < prev_line;
+			} else if (col != prev_col) {
+				before = col < prev_col;
+			} else if (rec[14] != prev_kind) {
+				before = rec[14] < prev_kind;
+			} else {
+				before = rec[15] < prev_attr;
+			}
+			if (before) {
+				return false;
+			}
+		}
+		prev_off = off;
+		prev_line = line;
+		prev_col = col;
+		prev_kind = rec[14];
+		prev_attr = rec[15];
 	}
 	return true;
 }

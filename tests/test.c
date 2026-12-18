@@ -695,6 +695,29 @@ test_segment(Arena *a)
 	CHECK(os.seg_len == recs_off + 3 * 16); // header+path+blob+offsets+3 records, nothing past
 	CHECK(segment_data_ok(bytes, h));
 
+	// records out of (name, line, col, kind, attr) order are damage, one
+	// flip per field: the first foo (line 5) ahead of the second (line
+	// 30) at line 31 inverts it
+	os.seg[recs_off + 16 + 8] = 31;
+	CHECK(!segment_data_ok(bytes, h));
+	os.seg[recs_off + 16 + 8] = 5;
+	CHECK(segment_data_ok(bytes, h));
+	os.seg[recs_off + 32 + 0] = 0; // second foo claims bar's offset, after foo
+	CHECK(!segment_data_ok(bytes, h));
+	os.seg[recs_off + 32 + 0] = 4;
+	os.seg[recs_off + 16 + 8] = 30; // equal line, col 3 ahead of col 2
+	CHECK(!segment_data_ok(bytes, h));
+	os.seg[recs_off + 16 + 12] = 2; // equal line and col, kind 3 ahead of kind 2
+	os.seg[recs_off + 16 + 14] = 3;
+	CHECK(!segment_data_ok(bytes, h));
+	os.seg[recs_off + 16 + 14] = 2; // equal to kind, attr 1 ahead of attr 0
+	os.seg[recs_off + 16 + 15] = 1;
+	CHECK(!segment_data_ok(bytes, h));
+	os.seg[recs_off + 16 + 8] = 5;
+	os.seg[recs_off + 16 + 12] = 3;
+	os.seg[recs_off + 16 + 15] = 0;
+	CHECK(segment_data_ok(bytes, h));
+
 	// a scope offset outside the blob is damage segment_data_ok rejects
 	os.seg[recs_off + 4] = 0xfe; os.seg[recs_off + 5] = 0xff;
 	os.seg[recs_off + 6] = 0xff; os.seg[recs_off + 7] = 0xff; // scope = -2
@@ -1187,6 +1210,28 @@ test_grammar_seam(Arena scratch)
 		CHECK(str_index_str(err, S("dexter: cannot load grammar for C (libtree-sitter-c): "), 0x0) >= 0);
 		CHECK(str_index_str(err, S("dexter: no tree-sitter grammar available"), 0x0) >= 0);
 	}
+}
+
+// a name in the middle of the sorted records answers with exactly its own
+// run, in record order: names before and after it must not leak in, and its
+// first hit must not be skipped
+static void
+test_query_run(Arena scratch)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int aaa;\nint mid;\nint zzz;\nint mid;\n"), OS_FILE);
+	Str iargs[] = { S("init"), S("/p") };
+	CHECK(fake_run_args(&os, scratch, iargs, ARRLEN(iargs)) == 0);
+	Str rargs[] = { S("refs"), S("mid") };
+	CHECK(fake_run_args(&os, scratch, rargs, ARRLEN(rargs)) == 0);
+	check_str(captured1(&os), S("/p/a.c:2:5: int mid;\n/p/a.c:4:5: int mid;\n"));
+	Str dargs[] = { S("def"), S("aaa") };
+	CHECK(fake_run_args(&os, scratch, dargs, ARRLEN(dargs)) == 0);
+	check_str(captured1(&os), S("/p/a.c:1:5: int aaa;\n"));
+	Str zargs[] = { S("def"), S("zzz") };
+	CHECK(fake_run_args(&os, scratch, zargs, ARRLEN(zargs)) == 0);
+	check_str(captured1(&os), S("/p/a.c:3:5: int zzz;\n"));
 }
 
 static void
@@ -2112,6 +2157,8 @@ main(void)
 	RUN_TEST("parse_cpp_names", test_parse_cpp_names(a));
 	a = fresh_arena();
 	RUN_TEST("parse_cpp_templates", test_parse_cpp_templates(a));
+	a = fresh_arena();
+	RUN_TEST("query_run", test_query_run(a));
 	a = fresh_arena();
 	RUN_TEST("grammar_seam", test_grammar_seam(a));
 	a = fresh_arena();

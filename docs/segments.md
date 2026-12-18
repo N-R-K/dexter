@@ -99,7 +99,10 @@ record count, name-blob size, source size, source mtime ns, u64 source
 content hash and path hash) — then the root-relative path, the name blob
 (NUL-terminated names), one i32 offset per name, and fixed 16-byte records
 `{i32 name offset, i32 scope offset (-1 = none), i32 line, u16 col, u8 kind,
-u8 attr}`. The header keeps the path so a hash collision can be detected —
+u8 attr}`, written sorted by `(name offset, line, col, kind, attr)`. That
+order is a load-bearing invariant: `segment_data_ok` validates it and the
+read path binary-searches it. The header keeps the path so a hash collision
+can be detected —
 the refresh compares the recorded path and path hash against the file's. The
 wire layout's source of truth is `src/segment.c`, not this file.
 
@@ -156,8 +159,9 @@ diagnostic and no partial results; the diagnostic points at `dexter init`.
 
 A query reads each segment whole with `os_read_file` (not pread): segments
 are small and a whole-file read is the shortest complete change. It
-binary-searches the name table for the name, then linearly scans the records
-for that name's blob offset. Hits print `<absolute path>:<line>:<col>:
+binary-searches the name table for the name, binary-searches the records to
+the first record of that name's contiguous run, and emits that run. Hits
+print `<absolute path>:<line>:<col>:
 <text>` with text from the source file (empty when the source is gone or
 shorter than the record's line). Paths are absolute. Hits come out in
 listing and record order, unsorted; an empty result exits 0. A segment that

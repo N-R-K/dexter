@@ -45,6 +45,24 @@ src_line(Str src, LineVec lines, Size line)
 	return text;
 }
 
+// the first record index whose name offset is not less than `want`, in
+// records sorted by name offset (segment_data_ok rejects any other order)
+static Size
+recs_lower_bound(Str recs, Size nrecs, i32 want)
+{
+	Size lo = 0;
+	Size hi = nrecs;
+	while (lo < hi) {
+		Size mid = lo + (hi - lo) / 2;
+		if (load_i32le(recs.s + mid * SEG_REC_LEN) < want) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
+
 // true when the segment could be used and the answer is complete; false on
 // stale format or damage that leaves the answer incomplete
 static bool
@@ -74,10 +92,10 @@ seg_query(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str que
 			lines = src_line_map(&scratch, src.text);
 		}
 	}
-	for (Size i = 0; i < nrecs; ++i) {
+	for (Size i = recs_lower_bound(recs, nrecs, want); i < nrecs; ++i) {
 		const u8 *rec = recs.s + i * SEG_REC_LEN;
 		if (load_i32le(rec) != want) {
-			continue;
+			break;
 		}
 		u8 attr = rec[15];
 		if (attr >= 8) {
@@ -158,10 +176,10 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 				return ret;
 			}
 		}
-		for (Size i = 0; i < CAST(Size, l.head.rec_count); ++i) {
+		for (Size i = recs_lower_bound(l.recs, CAST(Size, l.head.rec_count), hit.off); i < CAST(Size, l.head.rec_count); ++i) {
 			const u8 *rec = l.recs.s + i * SEG_REC_LEN;
 			if (load_i32le(rec) != hit.off) {
-				continue;
+				break;
 			}
 			u16 col = load_u16le(rec + 12);
 			Size at = cli.at_col;
@@ -211,9 +229,12 @@ resolve_at(Os *os, Str seg_dir, Str buf_rel, Cli cli, OsListing ls, SegsStore *s
 				continue;
 			}
 		}
-		for (Size j = 0; j < CAST(Size, l.head.rec_count); ++j) {
+		for (Size j = recs_lower_bound(l.recs, CAST(Size, l.head.rec_count), hit.off); j < CAST(Size, l.head.rec_count); ++j) {
 			const u8 *rec = l.recs.s + j * SEG_REC_LEN;
-			if (load_i32le(rec) != hit.off || rec[15] != PA_DEF) {
+			if (load_i32le(rec) != hit.off) {
+				break;
+			}
+			if (rec[15] != PA_DEF) {
 				continue;
 			}
 			i32 soff = load_i32le(rec + 4);
