@@ -83,15 +83,11 @@ seg_query(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str que
 	}
 
 	Str abs = path_join(&scratch, root, head.path);
-	// session hits carry no source text, so the source file is never read
+	// session hits carry no source text; a CLI hit pays for its own file's text
+	// on the first record that emits, so a masked query leaves the rest unread
 	OsFile src = {0};
 	LineVec lines = {0};
-	if (mode == LOOKUP_CLI) {
-		src = read_source_file(os, &scratch, abs);
-		if (err_ok(src.err)) {
-			lines = src_line_map(&scratch, src.text);
-		}
-	}
+	bool want_src = mode == LOOKUP_CLI;
 	for (Size i = recs_lower_bound(recs, nrecs, want); i < nrecs; ++i) {
 		const u8 *rec = recs.s + i * SEG_REC_LEN;
 		if (load_i32le(rec) != want) {
@@ -122,6 +118,13 @@ seg_query(Os *os, Str root, Out *out, Str front, SegHead head, Str recs, Str que
 			out_i64(out, load_u16le(rec + 12));
 			out_str(out, S("\n"));
 		} else {
+			if (want_src) {
+				src = read_source_file(os, &scratch, abs);
+				if (err_ok(src.err)) {
+					lines = src_line_map(&scratch, src.text);
+				}
+				want_src = false;
+			}
 			out_str(out, abs);
 			out_str(out, S(":"));
 			out_i64(out, line);

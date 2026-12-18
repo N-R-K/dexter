@@ -43,7 +43,7 @@ root is re-resolved from the file exactly as a one-shot query resolves it.
   is one `<enc-path>` line naming `ROOT/.dexter/highlight`, then the
   terminator.
 - Hit text is not sent — the client never needed it, and dropping it drops
-  the per-hit source-file read `query_seg` does for the CLI.
+  the source-file read `seg_query` does for the CLI.
 - Nothing but protocol bytes reaches fd 1: refresh logging uses a silent
   sink; diagnostics go to stderr.
 - Lines are capped at 8192 bytes plus newline; an overlong line is drained

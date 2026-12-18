@@ -1234,6 +1234,41 @@ test_query_run(Arena scratch)
 	check_str(captured1(&os), S("/p/a.c:3:5: int zzz;\n"));
 }
 
+// a hit's text is read only from a file that actually emits, and once per
+// segment however many hits it has: `alpha` is defined in a.c and only
+// assigned twice in b.c, so `def alpha` must leave b.c's text unread even
+// though b.c's name table mentions alpha, and `refs alpha`, which emits from
+// both files, must read each of them once
+static void
+test_hit_text_reads(Arena scratch)
+{
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	fake_add(&os, S("/p/b.c"), S("void f(void) { alpha = 1; alpha = 2; }\n"), OS_FILE);
+	Str iargs[] = { S("init"), S("/p") };
+	CHECK(fake_run_args(&os, scratch, iargs, ARRLEN(iargs)) == 0);
+	FakeEnt *ae = fake_find(&os, S("/p/a.c"));
+	FakeEnt *be = fake_find(&os, S("/p/b.c"));
+	CHECK(ae != NULL && be != NULL);
+	Size ra = ae->reads, rb = be->reads; // init parsed both sources
+	Str dargs[] = { S("def"), S("alpha") };
+	CHECK(fake_run_args(&os, scratch, dargs, ARRLEN(dargs)) == 0);
+	check_str(captured1(&os), S("/p/a.c:1:5: int alpha;\n"));
+	CHECK(ae->reads == ra + 1); // the emitting file is read once
+	CHECK(be->reads == rb);     // a segment that emits nothing is not read
+	// refs emits from both files, so each is read once however many hits it
+	// has; hit order across files is listing order, which the fixture does
+	// not fix, so only b.c's two hits are looked for by content
+	Str rargs[] = { S("refs"), S("alpha") };
+	CHECK(fake_run_args(&os, scratch, rargs, ARRLEN(rargs)) == 0);
+	Str refs = captured1(&os);
+	CHECK(str_index_str(refs, S("/p/b.c:1:16: void f"), 0x0) >= 0);
+	CHECK(str_index_str(refs, S("/p/b.c:1:27: void f"), 0x0) >= 0);
+	CHECK(ae->reads == ra + 2);
+	CHECK(be->reads == rb + 1);
+}
+
 static void
 session_fixture_init(Os *os, Arena base, Str want)
 {
@@ -2159,6 +2194,8 @@ main(void)
 	RUN_TEST("parse_cpp_templates", test_parse_cpp_templates(a));
 	a = fresh_arena();
 	RUN_TEST("query_run", test_query_run(a));
+	a = fresh_arena();
+	RUN_TEST("hit_text_reads", test_hit_text_reads(a));
 	a = fresh_arena();
 	RUN_TEST("grammar_seam", test_grammar_seam(a));
 	a = fresh_arena();
