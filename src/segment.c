@@ -424,7 +424,7 @@ segs_clear(SegsStore *store)
 // fills first the scan still counts and flags bad_attr, so the
 // caller can bound a flush-and-retry by defs_bytes (segs_insert)
 static PluckRes
-segs_pluck_defs(SegsStore *store, Str recs)
+segs_pluck_defs(SegsStore *store, u8 *restrict recs, Size recs_len)
 {
 	Size avail = store->pool.end - store->pool.beg;
 	u8 *copy = arena_array_soft(&store->pool, u8, avail);
@@ -433,8 +433,8 @@ segs_pluck_defs(SegsStore *store, Str recs)
 	u8 *end = copy + avail;
 	Size total = 0;
 	bool bad_attr = false;
-	Size nrecs = recs.len / SEG_REC_LEN;
-	u8 *rec = recs.s;
+	Size nrecs = recs_len / SEG_REC_LEN;
+	u8 *restrict rec = recs; // pool block and caller recs never alias
 	for (Size i = 0; i < nrecs; ++i) {
 		if (rec[15] >= 8) {
 			bad_attr = true;
@@ -476,7 +476,7 @@ segs_insert(SegsStore *store, Str name, Str front, SegHead head, Str recs)
 	// hard allocs, which the size bound guarantees fit the empty pool
 	Arena tail = store->pool;
 	Str pfront = str_dup_soft(&store->pool, front);
-	PluckRes r = segs_pluck_defs(store, srecs);
+	PluckRes r = segs_pluck_defs(store, srecs.s, srecs.len);
 	if (r.bad_attr) {
 		arena_rewind(&store->pool, tail.beg);
 		return; // damaged records: never cached, so queries keep checking them whole-file
@@ -493,7 +493,7 @@ segs_insert(SegsStore *store, Str name, Str front, SegHead head, Str recs)
 	if (e == NULL) {
 		segs_clear(store);
 		pfront = str_dup(&store->pool, front);
-		r = segs_pluck_defs(store, srecs);
+		r = segs_pluck_defs(store, srecs.s, srecs.len);
 		ASSERT(r.ok);
 		e = segs_walk(store, nh.hash, SEGS_WALK_INSERT);
 	}
