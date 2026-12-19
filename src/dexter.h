@@ -262,11 +262,13 @@ typedef struct { Str text; bool ok; } ScopeHit;
 typedef struct { u64 hash; bool ok; } SegHash;
 
 // one segment load: `recs.s == NULL` when records weren't loaded,
-// non-NULL (len 0 allowed) when they were
+// non-NULL (len 0 allowed) when they were; `defs` is the PA_DEF records
+// retained in the session pool, NULL when none are retained
 typedef struct {
 	Str     front; // NULL when !ok
 	SegHead head;
 	Str     recs;  // NULL when not loaded; non-NULL (possibly len 0) when loaded
+	Str     defs;
 	bool    ok;
 } SegLoad;
 

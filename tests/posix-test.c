@@ -1877,9 +1877,13 @@ test_session_e2e(Os *os)
 	}
 	CHECK(saw_beta);
 
-	// damage the segment under the child's cached front, mid-session: the
-	// next query must fail clean, never serve the stale front; an explicit
-	// refresh then rebuilds it and alpha answers again
+	// damage the segment under the child's cached front, mid-session. a
+	// `def` is accepted-stale here: it answers from the plucked PA_DEF
+	// records without re-reading the segment (the known limit in
+	// session.md). every other path still detects the damage: `refs`
+	// reloads the records whole-file, fails head validation and evicts
+	// the front, so the next `def` probes a damaged segment and errors;
+	// an explicit refresh then rebuilds it and alpha answers again
 	{
 		Arena ia = perm; // a copy, never fresh_arena(): that would memset perm's live strings
 		Str index = path_join(&ia, proj, S(".dexter"));
@@ -1892,11 +1896,25 @@ test_session_e2e(Os *os)
 		put(seg, sg.text);
 	}
 	Str reqd = S("def\talpha\t\t\n");
-	for (Size attempt = 0; attempt < 2; ++attempt) {
-		ASSERT(write(inpipe[1], reqd.s, CAST(size_t, reqd.len)) == CAST(ssize_t, reqd.len));
-		n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	ASSERT(write(inpipe[1], reqd.s, CAST(size_t, reqd.len)) == CAST(ssize_t, reqd.len));
+	n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	{
 		Str rd = { buf, n > 0 ? CAST(Size, n) : 0 };
-		check_str(rd, S(".\terror\n")); // evicted front is never served stale; damaged reloads fail the request clean
+		Str want = str_cat(&perm, enc, S("%2Fa.c\t1\t5\n.\tok\n"));
+		check_str(rd, want); // stale plucked defs served under external damage: accepted limit (session.md)
+	}
+	Str reqrefs = S("refs\talpha\t\t\n");
+	ASSERT(write(inpipe[1], reqrefs.s, CAST(size_t, reqrefs.len)) == CAST(ssize_t, reqrefs.len));
+	n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	{
+		Str rd = { buf, n > 0 ? CAST(Size, n) : 0 };
+		check_str(rd, S(".\terror\n")); // records reload fails head validation and evicts the front
+	}
+	ASSERT(write(inpipe[1], reqd.s, CAST(size_t, reqd.len)) == CAST(ssize_t, reqd.len));
+	n = session_reply(outpipe[0], buf, SIZEOF(buf));
+	{
+		Str rd = { buf, n > 0 ? CAST(Size, n) : 0 };
+		check_str(rd, S(".\terror\n")); // front evicted; the probe reload fails too
 	}
 	Str reqr = S("refresh\n");
 	ASSERT(write(inpipe[1], reqr.s, CAST(size_t, reqr.len)) == CAST(ssize_t, reqr.len));

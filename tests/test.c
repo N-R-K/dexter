@@ -2002,9 +2002,10 @@ test_session_segs_refresh(Arena scratch)
 	}
 }
 
-// a session over a 64 KiB arena: the pool carve is too small for two
-// fronts, so each insert flushes the other and every query re-probes —
-// contract is correct answers at one extra probe per file over baseline
+// a session over a 64 KiB arena: the pool carve is too small for one
+// front+defs payload (over the three-quarters bound), so inserts cache
+// nothing and every query re-probes — contract is correct answers at
+// one extra probe per file over baseline
 static void
 test_session_segs_tiny_pool(Arena scratch)
 {
@@ -2059,11 +2060,54 @@ test_session_segs_tiny_pool(Arena scratch)
 		fake_feed(&os1, S("def\tnosuch\t\t\ndef\tnosuch\t\t\n"));
 		CHECK(session_run_feed(&os1, gen) == 0);
 		check_str(captured1(&os1), S(".\thello\t1\t%2Fp\n.\tok\n.\tok\n"));
-		// contract: the tiny pool evicts on every insert, costing exactly one
-		// extra probe per file over the normal-arena baseline
+		// contract: the tiny pool caches nothing (payloads over the bound),
+		// costing exactly one extra probe per file over the normal-arena
+		// baseline
 		CHECK(sa->reads - a0 == (a1e->reads - a1) + 1);
 		CHECK(sb->reads - b0 == (b1e->reads - b1) + 1);
 	}
+}
+
+// a warm `def` is answered from the segment's plucked PA_DEF records: two
+// identical defs in one session cost one cold def's segment reads (the
+// second reads nothing), and an edit landing between queries invalidates
+// the pluck with the front — no stale def survives a dirty refresh
+static void
+test_session_pluck(Arena scratch)
+{
+	Arena gen = scratch;
+	Arena *a = &gen;
+	Os os = {0};
+	fake_add(&os, S("/p"), S(""), OS_DIR);
+	fake_add(&os, S("/p/a.c"), S("int alpha;\n"), OS_FILE);
+	session_fixture_init(&os, *a, S("indexed a.c\nfiles=1 indexed=1 skipped=0 removed=0 errors=0\n"));
+	FakeEnt *sa = fake_seg_ent(&os, *a, S("a.c"));
+	FakeEnt *src = fake_find(&os, S("/p/a.c"));
+	CHECK(sa != NULL && src != NULL);
+	Size a0 = sa->reads;
+	fake_feed(&os, S("def\talpha\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	Size one_def = sa->reads - a0;
+	CHECK(one_def > 0);
+	fake_feed(&os, S("def\talpha\t\t\ndef\talpha\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(".\thello\t1\t%2Fp\n%2Fp%2Fa.c\t1\t5\n.\tok\n%2Fp%2Fa.c\t1\t5\n.\tok\n"));
+	CHECK(sa->reads - a0 == 2 * one_def); // contract: the warm def reads no segment
+
+	// the edit's watch event is held past startup and the first query, so
+	// alpha is plucked and answered before it lands; the dirty refresh then
+	// drops the front and its pluck together, and beta answers instead
+	src->text = S("int beta; \n"); // same size and stat: startup skips it
+	os.hold_watch = 2;
+	fake_watch_push(&os, S("/p/a.c"), WATCH_CHANGED);
+	fake_feed(&os, S("def\talpha\t\t\ndef\tbeta\t\t\ndef\talpha\t\t\n"));
+	CHECK(session_run_feed(&os, *a) == 0);
+	check_str(captured1(&os), S(
+		".\thello\t1\t%2Fp\n"
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
+		"%2Fp%2Fa.c\t1\t5\n.\tok\n"
+		".\tok\n"));
 }
 
 // a planted regular *.seg with a non-canonical name is invisible to the
@@ -2174,6 +2218,8 @@ main(void)
 	RUN_TEST("session_segs_refresh", test_session_segs_refresh(a));
 	a = fresh_arena();
 	RUN_TEST("session_segs_tiny_pool", test_session_segs_tiny_pool(a));
+	a = fresh_arena();
+	RUN_TEST("session_pluck", test_session_pluck(a));
 	a = fresh_arena();
 	RUN_TEST("session_planted_seg", test_session_planted_seg(a));
 	a = fresh_arena();

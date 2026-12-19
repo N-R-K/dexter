@@ -78,8 +78,9 @@ and queues its files as deletions.
 The startup mapping is carved once: `perm` (128 MiB when at least 512 MiB
 remains, else a quarter) holds everything retained — session struct, sorted
 file table and stats, grammar table, input buffer, watch backend state — at
-roughly 2 MiB per 10k files; the `SegsStore` front-cache pool (64 MiB under
-the same threshold, else an eighth) sits between `perm` and `work`; `work` is
+roughly 2 MiB per 10k files; the `SegsStore` front-and-plucked-defs cache
+pool (64 MiB under the same threshold, else an eighth) sits between `perm`
+and `work`; `work` is
 the remainder and is rewound per request. The three ranges are disjoint; the
 refresh asserts `perm` against `work`, which is what makes the streams safe:
 allocations through a copied arena that shares a front with a live stream
@@ -113,10 +114,17 @@ Known limits:
   watch-registration snapshot).
 - Edits arriving over filesystems without local events (a remote NFS mount)
   can be missed until `refresh` or an overflow.
-- Segment front matter is cached in the session pool across queries (records
-  are read whole-file when a cached front contains the name); a cached front
-  is not revalidated between queries — a segment that fails `segment_head`
-  is never cached, and damage under an already-cached front surfaces on a
-  records reload, which evicts the front so later probes re-read.
+- Segment front matter and its plucked `PA_DEF` records are cached in the
+  session pool across queries: a segment's defs are plucked when a whole
+  segment is read, and a `def` whose segment was plucked is answered from the retained
+  slice without re-reading the segment. Cached entries are not revalidated
+  between queries — a segment damaged or rewritten externally under a
+  retained front/pluck serves stale defs until the `refresh` verb (which
+  clears the store), a source-dirty invalidation, or a records-reload
+  failure evicts it; `.dexter/seg/` is not watched (a future direction).
+  A segment that fails `segment_head` is never cached. `refs`, `callers`
+  and `assign` are unchanged: records are read whole-file when a cached
+  front contains the name, and damage under a cached front surfaces on
+  that reload, which evicts the front so later probes re-read.
 - `highlight` is regenerated whole after any change — O(all segments),
   accepted for v1.

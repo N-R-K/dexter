@@ -84,8 +84,8 @@ into arena-owned records before the parser objects are destroyed.
 | `env` | raw environment values, borrowed; `env.DEXTER_NTHREADS` has `s == NULL` when unset |
 
 A session carves the mapping into three disjoint ranges — `perm`, the
-`SegsStore` front-cache pool, then `work`; the pool's `Arena` and rewind
-point live in `Session.segs`, and the sizes and the safety rules are in
+`SegsStore` front-and-plucked-defs cache pool, then `work`; the pool's
+`Arena` and rewind point live in `Session.segs`, and the sizes and the safety rules are in
 [session.md](session.md#arena-lifetimes).
 
 One environment value is read: `DEXTER_NTHREADS`, handed raw in `ctx.env`

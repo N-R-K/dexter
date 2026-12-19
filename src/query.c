@@ -390,7 +390,13 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				if (hit.off < 0) {
 					continue;
 				}
-				SegLoad l = p.recs.s != NULL ? p : segment_load(store, os, &tmp, seg_path, SEGS_WANT_RECS);
+				SegLoad l = p;
+				if (attr_mask == Q_DEF && p.defs.s != NULL) { // defs retained in memory
+					l.head.rec_count = p.defs.len / SEG_REC_LEN;
+					l.recs = p.defs;
+				} else {
+					l = p.recs.s != NULL ? p : segment_load(store, os, &tmp, seg_path, SEGS_WANT_RECS);
+				}
 				if (!l.ok) {
 					valid = false;
 					continue;
@@ -421,7 +427,13 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 			if (hit.off < 0) {
 				continue;
 			}
-			SegLoad l = p.recs.s != NULL ? p : segment_load(store, os, &tmp, seg_path, SEGS_WANT_RECS);
+			SegLoad l = p;
+			if (attr_mask == Q_DEF && p.defs.s != NULL) { // defs retained in memory
+				l.head.rec_count = p.defs.len / SEG_REC_LEN;
+				l.recs = p.defs;
+			} else {
+				l = p.recs.s != NULL ? p : segment_load(store, os, &tmp, seg_path, SEGS_WANT_RECS);
+			}
 			if (!l.ok) {
 				valid = false;
 				continue;
