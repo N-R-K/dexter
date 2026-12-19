@@ -7,7 +7,7 @@ _Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 // caches nothing. whole records are never stored — a hit reloads them
 // whole-file — but a segment's front and its PA_DEF records are cached
 // together (see segs_insert), so a warm `def` answers from memory.
-// invalidation clears `valid` (a tombstone); insert revives the node in place.
+// invalidation evicts the entry (a tombstone); insert revives it in place.
 // a full pool flushes every entry; a front plus its defs larger than
 // three quarters of the pool never caches (and never flushes it)
 struct SegEntry {
@@ -392,6 +392,18 @@ segs_lookup(SegsStore *store, Str name)
 	return e != NULL && e->valid ? e : NULL;
 }
 
+// an invalid entry holds no slices: tombstone nodes persist in the trie,
+// so zeroing here makes a revive that forgets a slice yield {0} instead
+// of resurrecting the previous file's bytes
+static void
+segs_evict(SegEntry *e)
+{
+	e->front = (Str){0};
+	e->defs = (Str){0};
+	e->head = (SegHead){0};
+	e->valid = false;
+}
+
 static void
 segs_invalidate(SegsStore *store, Str name)
 {
@@ -399,8 +411,7 @@ segs_invalidate(SegsStore *store, Str name)
 	ASSERT(nh.ok);
 	SegEntry *e = segs_walk(store, nh.hash, 0x0);
 	if (e != NULL) {
-		e->valid = false;
-		e->defs = (Str){0};
+		segs_evict(e);
 	}
 }
 
@@ -519,14 +530,14 @@ segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags)
 	OsFile seg = os_read_file(os, a, seg_path);
 	if (!err_ok(seg.err)) {
 		if (had) {
-			entry->valid = false; // a failed reload evicts the stale front
+			segs_evict(entry); // a failed reload evicts the stale entry
 		}
 		return ret;
 	}
 	SegHead h = segment_head(seg.text);
 	if (!h.ok) {
 		if (had) {
-			entry->valid = false;
+			segs_evict(entry);
 		}
 		return ret;
 	}

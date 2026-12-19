@@ -24,6 +24,3 @@ Format, routing and the self-improving rule: root
 - `segment_head` bounds `rec_count` against the record bytes, so parse it on
   the whole segment, never a front-only slice; to cache a head, carry it and
   re-slice `head.path` into the cached front bytes.
-- Revive refreshes every per-entry slice before `valid`: tombstone nodes
-  persist in the trie, so a `front`/`defs`/`head` not overwritten
-  resurrects the previous file's bytes.
