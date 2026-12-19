@@ -261,9 +261,9 @@ typedef struct { Str text; bool ok; } ScopeHit;
 // not exactly 16 uppercase hex digits + `.seg`
 typedef struct { u64 hash; bool ok; } SegHash;
 
-// one segment load: `recs.s == NULL` when records weren't loaded,
-// non-NULL (len 0 allowed) when they were; `defs` is the PA_DEF records
-// retained in the session pool, NULL when none are retained
+// one segment load: `defs` is set only when served from a cache
+// entry, to its retained PA_DEF records (len 0 = none in segment);
+// NULL otherwise. per-field `front`/`recs` below
 typedef struct {
 	Str     front; // NULL when !ok
 	SegHead head;

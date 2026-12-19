@@ -2,19 +2,16 @@
 
 _Static_assert(SIZEOF(Rec) == SEG_REC_LEN, "Rec is the on-disk record");
 
-// session-owned front-matter cache: a 4-ary hash-trie keyed by the segment
-// name's parsed hash, nodes in an append-only pool; {0} (rewind.beg NULL)
-// caches nothing. whole records are never stored — a hit reloads them
-// whole-file — but a segment's front and its PA_DEF records are cached
-// together (see segs_insert), so a warm `def` answers from memory.
-// invalidation evicts the entry (a tombstone); insert revives it in place.
-// a full pool flushes every entry; a front plus its defs larger than
-// three quarters of the pool never caches (and never flushes it)
+// session-owned cache: a 4-ary hash-trie keyed by the segment name's
+// parsed hash, nodes in an append-only pool; {0} (rewind.beg NULL)
+// caches nothing. a valid entry holds front + PA_DEF records as one
+// payload (see segs_insert); invalidation leaves a tombstone node
+// insert revives in place
 struct SegEntry {
 	struct SegEntry *child[4];
 	u64      hash;
 	Str      front;
-	Str      defs; // plucked PA_DEF records, NULL when none retained
+	Str      defs; // PA_DEF records; len 0 retained, {0} when invalid
 	SegHead  head;
 	bool     valid;
 };
@@ -422,12 +419,10 @@ segs_clear(SegsStore *store)
 	store->root = NULL;
 }
 
-// scan a freshly read segment's records once, copying its PA_DEF records
-// into one block: the whole remaining pool, soft-allocated up front and
-// trimmed by rewind to the cursor on success — so the happy path needs
-// no size ahead. when the block fills first, the rest of the scan only
-// counts, and the caller decides from defs_bytes whether a flush-and-
-// retry can fit (see segs_insert)
+// the block is the whole remaining pool, soft-allocated up front
+// and rewound to the cursor, so no size is needed ahead; when it
+// fills first the scan still counts and flags bad_attr, so the
+// caller can bound a flush-and-retry by defs_bytes (segs_insert)
 static PluckRes
 segs_pluck_defs(SegsStore *store, Str recs)
 {
@@ -441,10 +436,10 @@ segs_pluck_defs(SegsStore *store, Str recs)
 	Size nrecs = recs.len / SEG_REC_LEN;
 	u8 *rec = recs.s;
 	for (Size i = 0; i < nrecs; ++i) {
-		if (rec[15] >= 8) { // an attr outside the attribute set is damage
+		if (rec[15] >= 8) {
 			bad_attr = true;
 		}
-		if (rec[15] == PA_DEF) { // attr is the last byte of a record
+		if (rec[15] == PA_DEF) {
 			total += SEG_REC_LEN;
 			if (dst + SEG_REC_LEN <= end) {
 				for (Size k = 0; k < SEG_REC_LEN; ++k) {
@@ -489,7 +484,7 @@ segs_insert(SegsStore *store, Str name, Str front, SegHead head, Str recs)
 	Size cache_cap = store->rewind.end - store->rewind.beg;
 	if (front.len + r.defs_bytes > cache_cap/4*3) {
 		arena_rewind(&store->pool, tail.beg);
-		return; // oversized: never cached, and never flushes the pool
+		return;
 	}
 	SegEntry *e = NULL;
 	if (pfront.s != NULL && r.ok) {
@@ -499,11 +494,11 @@ segs_insert(SegsStore *store, Str name, Str front, SegHead head, Str recs)
 		segs_clear(store);
 		pfront = str_dup(&store->pool, front);
 		r = segs_pluck_defs(store, srecs);
-		ASSERT(r.ok); // the bound above: front plus defs fit the empty pool
+		ASSERT(r.ok);
 		e = segs_walk(store, nh.hash, SEGS_WALK_INSERT);
 	}
 	e->front = pfront;
-	e->defs = r.defs; // len 0 retained too: the segment has no defs
+	e->defs = r.defs;
 	// head.path is the one field slicing the caller's buffer: re-aim it at
 	// the pool copy (a front-only slice cannot re-parse: segment_head
 	// bounds rec_count against the record bytes a front does not hold)
@@ -530,7 +525,7 @@ segment_load(SegsStore *store, Os *os, Arena *a, Str seg_path, int flags)
 	OsFile seg = os_read_file(os, a, seg_path);
 	if (!err_ok(seg.err)) {
 		if (had) {
-			segs_evict(entry); // a failed reload evicts the stale entry
+			segs_evict(entry);
 		}
 		return ret;
 	}

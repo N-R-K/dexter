@@ -391,7 +391,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 					continue;
 				}
 				SegLoad l = p;
-				if (attr_mask == Q_DEF && p.defs.s != NULL) { // defs retained in memory
+				if (attr_mask == Q_DEF && p.defs.s != NULL) {
 					l.head.rec_count = p.defs.len / SEG_REC_LEN;
 					l.recs = p.defs;
 				} else {
@@ -428,7 +428,7 @@ lookup_prepared(Os *os, AppCtx *ctx, Str root, Str index, Cli cli, u8 attr_mask,
 				continue;
 			}
 			SegLoad l = p;
-			if (attr_mask == Q_DEF && p.defs.s != NULL) { // defs retained in memory
+			if (attr_mask == Q_DEF && p.defs.s != NULL) {
 				l.head.rec_count = p.defs.len / SEG_REC_LEN;
 				l.recs = p.defs;
 			} else {

@@ -114,17 +114,14 @@ Known limits:
   watch-registration snapshot).
 - Edits arriving over filesystems without local events (a remote NFS mount)
   can be missed until `refresh` or an overflow.
-- Segment front matter and its plucked `PA_DEF` records are cached in the
-  session pool across queries: a segment's defs are plucked when a whole
-  segment is read, and a `def` whose segment was plucked is answered from the retained
-  slice without re-reading the segment. Cached entries are not revalidated
-  between queries — a segment damaged or rewritten externally under a
-  retained front/pluck serves stale defs until the `refresh` verb (which
-  clears the store), a source-dirty invalidation, or a records-reload
-  failure evicts it; `.dexter/seg/` is not watched (a future direction).
-  A segment that fails `segment_head` is never cached. `refs`, `callers`
-  and `assign` are unchanged: records are read whole-file when a cached
-  front contains the name, and damage under a cached front surfaces on
-  that reload, which evicts the front so later probes re-read.
+- Segment front matter and its `PA_DEF` records are retained in the
+  session pool across queries, and `def` answers from the retained
+  records without re-reading the segment. Entries are not
+  revalidated: external damage or rewrite under a retained entry
+  serves stale `def`s until `refresh`, a source-dirty invalidation,
+  or a failed records reload evicts it — `.dexter/seg/` is not
+  watched. `refs`, `callers` and `assign` still read records
+  whole-file on a cached front that contains the name, so damage
+  there surfaces on the reload (a head/read failure evicts).
 - `highlight` is regenerated whole after any change — O(all segments),
   accepted for v1.
