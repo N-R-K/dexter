@@ -1,10 +1,8 @@
 #!/bin/sh
-# Reject commit messages past the git-commit skill's limits: subject
-# (first line) 100 columns, body lines 72. Comment lines and
-# single-token lines (URLs, hashes) are exempt. Load the git-commit
-# skill before writing a commit.
 awk '
+	BEGIN { model = ENVIRON["PROSPERO_MODEL"] }
 	/^#/ { next }
+	/^Assisted-by:/ { if ($2 == model) t = 1 }
 	{
 		limit = NR == 1 ? 100 : 72
 		if (length($0) > limit && $0 ~ /[ \t]/) {
@@ -13,6 +11,10 @@ awk '
 		}
 	}
 	END {
+		if (model != "" && !t) {
+			printf "commit-msg: missing trailer Assisted-by: %s\n", model > "/dev/stderr"
+			bad = 1
+		}
 		if (bad) print "commit-msg: load the `git-commit` skill before writing a commit" > "/dev/stderr"
 		exit bad
 	}
