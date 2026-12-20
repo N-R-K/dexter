@@ -1,5 +1,8 @@
 include Makefile
 
+# drop the release strip: sanitizer reports need the symbol table
+LDFLAGS := $(filter-out -s,$(LDFLAGS))
+
 WARNINGS += -Wshadow -Wconversion
 # Each binary is one translation unit that #includes its parts, so only the
 # compiler knows what it is built from: -MMD -MP makes it write that list to
@@ -14,7 +17,7 @@ TSAN = -O1 -g -DDEBUG -fsanitize=thread -fno-omit-frame-pointer
 # one target per suite, so `make -j test` runs them together
 SUITES = tests/test tests/posix-test tests/posix-test-tsan
 
-.PHONY: test unit lint analyze analyze-gcc analyze-clang-tidy hooks dev-clean smoke vim-test vim-test-main vim-test-slow $(addsuffix .run,$(SUITES))
+.PHONY: test test-lite lint analyze analyze-gcc analyze-clang-tidy hooks dev-clean smoke vim-test vim-test-main vim-test-slow $(addsuffix .run,$(SUITES))
 
 dexter-debug: src/dexter.h $(wildcard src/*.c)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(DEBUG) $(DEPS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
@@ -33,7 +36,7 @@ tests/posix-test-tsan: tests/posix-test.c tests/harness.c src/dexter.h $(wildcar
 test: $(addsuffix .run,$(SUITES)) smoke vim-test
 
 # the fast loop while editing: the fake-platform suite alone; test stays the gate
-unit: tests/test.run
+test-lite: tests/test.run
 
 # one rule for all of them: make skips implicit rule search for a .PHONY target,
 # so a plain `%.run: %` would quietly run nothing. The fresh directory goes to

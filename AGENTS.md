@@ -49,7 +49,7 @@ not the file name:
 ## Build and test
 
 	make   # ./dexter, release
-	make -sf etc/dev.mk unit   # fake-platform suite only, the fast edit loop; gate is below
+	make -sf etc/dev.mk test-lite   # fake-platform suite only, the fast edit loop; gate is below
 	make -sf etc/dev.mk -j4 test lint analyze   # full gate: all test suites + CLI/Vim smoke, diff reminders, strict static analysis
 
 Success is silent: the tests print nothing and exit 0.

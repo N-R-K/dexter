@@ -1,22 +1,25 @@
 CC ?= cc
 CFLAGS ?= -O2
+LDFLAGS ?= -s
 WARNINGS = -std=c11 -Wall -Wextra -Wno-unused-function
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-# the grammars are dlopen'd at runtime, hence -ldl
-TS_CFLAGS = $(shell pkg-config --cflags tree-sitter 2>/dev/null)
-TS_LIBS = $(shell pkg-config --libs tree-sitter 2>/dev/null) -ldl -pthread
+TS_CFLAGS != pkg-config --cflags tree-sitter
+TS_LIBS != pkg-config --libs tree-sitter
 
 CPPFLAGS += $(TS_CFLAGS)
 LDLIBS += $(TS_LIBS)
+
+SRC != find src -name '*.c' -or -name '*.h' | grep -v -e 'main_.*' -e 'watcher_.*'
 
 .PHONY: all clean install install-vim
 
 all: dexter
 
-dexter: src/main_posix.c src/dexter.h $(wildcard src/*.c)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS)
+# the grammars are dlopen'd at runtime, hence -ldl
+dexter: src/main_posix.c src/watcher_inotify.c $(SRC)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(LDFLAGS) -o $@ src/main_posix.c $(LDLIBS) -ldl -pthread
 
 install: dexter
 	install -d $(DESTDIR)$(PREFIX)/bin
