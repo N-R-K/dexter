@@ -62,7 +62,7 @@ segment_write(Os *os, iptr fd, Parsed parsed, SegMeta meta, Arena scratch)
 	sort_rec(&parsed.recs);
 
 	Out *out = out_create(&scratch, os, fd, 1 << 14);
-	out_str(out, S("DXTRDEV1"));
+	out_str(out, S("DXTRSEGC"));
 	out_i32le(out, SEG_FORMAT);
 	out_i32le(out, SEG_CODEC);
 	out_i64le(out, meta.path.len);
@@ -109,7 +109,7 @@ segment_head(Str bytes)
 	if (bytes.len < SEG_HEADER_LEN) {
 		return ret;
 	}
-	if (!str_eq(str_grab(bytes, SEG_MAGIC_LEN, STR_HEAD), S("DXTRDEV1"))) {
+	if (!str_eq(str_grab(bytes, SEG_MAGIC_LEN, STR_HEAD), S("DXTRSEGC"))) {
 		return ret;
 	}
 	const u8 *p = bytes.s;

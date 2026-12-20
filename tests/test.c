@@ -657,7 +657,7 @@ test_segment(Arena *a)
 
 	SegHead h = segment_head((Str){ os.seg, os.seg_len });
 	CHECK(h.ok);
-	CHECK(h.format == 4); // the on-disk format version, pinned as a literal
+	CHECK(h.format == 0); // the on-disk format version, pinned as a literal
 	CHECK(h.name_count == 2);
 	CHECK(h.rec_count == 3);
 	CHECK(h.src_size == 123);

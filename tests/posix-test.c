@@ -1116,13 +1116,17 @@ test_refresh(Os *os)
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_lines(cap_out) == 1);
 	CHECK(capture_once(cap_out, S("b.c:1:5:")));
+	damaged = os_read_file(os, &bad, seg_b); // fresh valid segment: only the format is stale
 	for (Size i = 8; i < 12; ++i) {
-		damaged.text.s[i] = 0;
+		damaged.text.s[i] = i == 8 ? 4 : 0; // old format 4, not SEG_FORMAT (0)
 	}
 	put(seg_b, damaged.text);
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_lines(cap_out) == 1);
 	CHECK(capture_once(cap_out, S("b.c:1:5:")));
+	OsFile now = os_read_file(os, &bad, seg_b);
+	SegHead rebuilt = segment_head(now.text);
+	CHECK(rebuilt.ok && rebuilt.format == SEG_FORMAT); // stale format rebuilt under the current one
 	put(path_join(&a, index, S("format")), S("OLD"));
 	CHECK(run_cmd(os, proj, def_added, ARRLEN(def_added)) == 0);
 	CHECK(capture_lines(cap_out) == 1);

@@ -248,7 +248,7 @@ enum {
 	SEG_MAGIC_LEN = 8,
 	SEG_HEADER_LEN = 80,
 	SEG_REC_LEN = 16,
-	SEG_FORMAT = 4,
+	SEG_FORMAT = 0,
 	SEG_CODEC = 0,
 };
 

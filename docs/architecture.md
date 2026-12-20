@@ -250,7 +250,7 @@ is answered by vendoring that grammar's `parser.c`, not by changing code.
 | incremental highlight regeneration | later; `highlight` regenerates whole after any change — see [session.md](session.md) |
 | kqueue/IOCP watch backends | later; the five watch primitives are backend-neutral, so each is one more `main_<platform>.c` |
 | `os_exit` (a fatal path that must flush first) | with that path |
-| naming the *calling function* of a call site in `callers` output | declined; the scope field landed (`SEG_FORMAT=3`, `--at` resolution) |
+| naming the *calling function* of a call site in `callers` output | declined; the scope field and `--at` resolution landed since |
 
 ## Open questions
 

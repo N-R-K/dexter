@@ -392,7 +392,7 @@ try
     Coords(getqflist()), 'refreshed ref coords')
   # exactly one segment rebuilt, growing by the delta records: one new name
   # (6 blob bytes + 4 offset) and two 16-byte records (delta def, alpha call).
-  # format-4 layout: bump this with SEG_FORMAT (pinned in tests/test.c too)
+  # format-0 layout: bump this with SEG_FORMAT (pinned in tests/test.c too)
   var segsizes_after: list<number> = []
   for segf in segfiles
     segsizes_after->add(getfsize(segf))

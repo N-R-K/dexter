@@ -93,8 +93,9 @@ an ignore file.
 
 ## The segment
 
-An 80-byte header — magic `DXTRDEV1`, format version (i32, `SEG_FORMAT=4`),
-codec (i32, 0 = none), then i64 lengths/counts (path length, name count,
+An 80-byte header — magic `DXTRSEGC` (8-byte field), format version
+(i32, `SEG_FORMAT=0`), codec (i32, 0 = none), then i64 lengths/counts
+(path length, name count,
 record count, name-blob size, source size, source mtime ns, u64 source
 content hash and path hash) — then the root-relative path, the name blob
 (NUL-terminated names), one i32 offset per name, and fixed 16-byte records
