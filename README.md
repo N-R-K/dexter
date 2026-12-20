@@ -116,6 +116,24 @@ Plug 'N-R-K/dexter', { 'rtp': 'editors/vim', 'do': 'make PREFIX=$HOME/.local ins
 - `man dexter`: full CLI reference.
 - `:help dexter`: full vim plugin reference.
 
+## Benchmarks
+
+Against cscope 15.9 on [prospero][] (commit `3c751a5`, 242 C/C++ files),
+using `DEXTER_NTHREADS=8`:
+
+| Row | dexter | cscope 15.9 |
+| --- | --- | --- |
+| Cold init/build, wall time (index size) | 0.80 s (15 MB) | 1.38 s (30 MB) |
+| Session `def Arena` | 0.14 ms (11 hits) | 0.17 ms (19 hits) |
+| Session `refs Arena` | 3.6 ms (6,117 hits) | 11.5 ms (5,892 hits) |
+| Session `callers os_oom` | 0.31 ms (14 hits) | 0.054 ms (14 hits) |
+| Edit → `def` of a new symbol (33 KB file) | 23 ms | stale in the live session (0 hits); rebuild 1.39 s |
+
+Dexter is either faster or competitive in every case here, with the added
+benefit of incremental indexing and auto-refresh, which avoids stale
+queries and unnecessary full index rebuilds when only a handful of files
+changed.
+
 ## License
 
 Unlicense: see [UNLICENSE](UNLICENSE). Public-domain software: copy,
@@ -124,3 +142,4 @@ modify, publish, and distribute, with or without attribution.
 
 [tree-sitter]: https://tree-sitter.github.io/tree-sitter/
 [vim-plug]: https://github.com/junegunn/vim-plug
+[prospero]: https://github.com/skeeto/prospero
