@@ -23,5 +23,3 @@ norms". Doc-specific repeats land here:
 
 - Add a new doc by adding its row above in the same change, with the
   branches that should trigger reading it — an unindexed file is invisible.
-- Mark emphasis in `etc/dexter.1` with the GNU line macros (`.B`, `.I`,
-  `.BR`, `.IR`, `.BI`, `.RB`, e.g.), one per source line; no `\f` escapes.

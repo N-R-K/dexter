@@ -78,10 +78,11 @@ vim-test-main vim-test-slow: vim-test-%: dexter-debug
 
 # Reminders the compiler cannot give, over the change at hand: a clean run is
 # silent, and whatever it prints is worth acting on before a commit. Run
-# together with `analyze` in one invocation (see AGENTS.md); the script
-# itself never fails
+# together with `analyze` in one invocation (see AGENTS.md). lint.sh never
+# fails; lint-man.sh fails on the rule it owns
 lint: hooks
 	@./etc/lint.sh
+	@./etc/lint-man.sh
 
 analyze:
 	@$(MAKE) -k --no-print-directory -f etc/dev.mk analyze-gcc analyze-clang-tidy

@@ -16,11 +16,6 @@ is the index that owns the fuller trigger table when editing docs:
 - Task touches Vim: [docs/vim-plugin.md](docs/vim-plugin.md) (internals:
   `editors/vim/` glue, highlight cache, smoke test; user surface in
   `editors/vim/doc/dexter.txt`) — disclosed, never loaded for core work.
-- Reading or editing `src/`: [src/AGENTS.md](src/AGENTS.md) — `nrk-style`
-  governs the code there: load the skill before reading or writing
-  code there. Loaded on entry to `src/`.
-- Reading or writing C in `tests/`: [tests/AGENTS.md](tests/AGENTS.md) — same rule,
-  C only (`vim-smoke.*` is shell/Vim). Loaded on entry to `tests/`.
 
 ## Code map
 
@@ -56,13 +51,10 @@ Success is silent: the tests print nothing and exit 0.
 Failure prints diagnostics, so keep suites and recipes that way.
 
 ***ALWAYS run the full gate before a new commit*** and act on
-what it prints. `lint` reads the unstaged diff (HEAD's own patch on a clean tree)
-and names the NRK arena pitfalls the compiler cannot judge (see the
-nrk-style skill); `analyze` runs strict alongside it: gcc `-fanalyzer` and
-clang-tidy (config `etc/.clang-tidy`) over `src/main_posix.c`, `-Werror` in
-dev.mk only, never production. The script exits 0 whatever it finds, but
-`analyze` fails on analyzer findings and on a missing clang-tidy, so its exit
-status is the signal too.
+what it prints. `lint` reads the unstaged diff (HEAD's own patch on a clean
+tree) and checks for style violations and common anti-patterns. False positives
+are possible, so investigate on a case-by-case basis, don't act on `lint` flags
+blindly. `analyze` runs gcc `-fanalyzer` and clang-tidy.
 
 Tests validate the code and must never dictate how it is written: a valid change
 that breaks a test means the test is wrong.
@@ -73,12 +65,11 @@ Cross-tree norms only — each tree's code repeats live with that tree:
 `src/` in [src/AGENTS.md](src/AGENTS.md), `tests/` in
 [tests/AGENTS.md](tests/AGENTS.md), docs in [docs/AGENTS.md](docs/AGENTS.md).
 One line each, imperative and positive, stating the target behaviour,
-no war story. This section is
-self-improving: when a change fixes a repeatable mistake, add its
-one-liner to the owning file in the same change — the fix is not done
-until the repeat is prevented.
+no war story. This section is self-improving: when a change fixes a repeatable
+mistake, add its one-liner to the owning file in the same change — the fix is
+not done until the repeat is prevented.
 
-- Load the `git-commit` skill before writing any commit message.
+- `-Werror` in dev.mk only, never production.
 
 ## Keeping the docs true
 
