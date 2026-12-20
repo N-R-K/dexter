@@ -1,0 +1,6 @@
+- update year in source code copyright notices, man pages etc
+- update version string in code
+- check all user facing docs to see if anything needs updating
+- run all tests
+- create a commit with the message: "release v{N}"
+- create an *annotated* tag, same message as above

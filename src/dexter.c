@@ -67,7 +67,7 @@ static const Str CLI_USAGE = S(
 );
 
 static const Str CLI_VERSION = S(
-	"dexter v0.0.0\n"
+	"dexter v0.1.0\n"
 	"Copyright (C) 2026 NRK.\n"
 	"License: public domain (Unlicense) <https://unlicense.org>\n"
 	"Upstream: <https://github.com/N-R-K/dexter>\n"

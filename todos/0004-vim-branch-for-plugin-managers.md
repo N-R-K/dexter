@@ -18,12 +18,13 @@ session protocol in `src/session.c` (`cmd_session`) and
 `vim-highlight` (`cmd_vim_highlight` in `src/query.c`) reaching
 `sync_maybe_highlight` in `src/sync.c` via `sync_refresh_disc`.
 
-Prerequisite, blocking: tagged releases and a release checklist do not
-exist yet (no tags at filing). The checklist will be added manually
-when the time comes; there is deliberately no separate ticket for it.
-Work this ticket at the first tagged release, as a step in that
-checklist. Filing it creates no branch now. The full-source tag
-naming scheme is unknown until the release process settles;
+Prerequisite, blocking at filing: tagged releases and a release
+checklist did not exist yet (no tags at filing); the checklist would
+be added manually when the time came, with deliberately no separate
+ticket for it. Update 2026-12-20: `v0.1.0` is tagged and the
+checklist is `etc/release.md`, but this ticket is deferred past that
+release by decision — no `vim` branch was cut for it. The full-source
+tag naming scheme was unknown until the release process settled;
 `vX.Y.Z` below is an assumed example.
 
 Approach, decided at filing: orphan branch with incremental commits,
